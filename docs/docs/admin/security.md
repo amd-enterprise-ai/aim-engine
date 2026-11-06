@@ -40,6 +40,7 @@ The operator runs with a ClusterRole (`aim-engine-manager-role`) that grants:
 - Create/manage Gateway API HTTPRoutes
 - Read storage classes
 - Read DRA ResourceSlices and DeviceClasses (`resource.k8s.io`), to see GPUs published by the AMD GPU DRA driver and whether a DeviceClass serves `amd.com/gpu` requests from them. The operator caches only the ResourceSlices of the `gpu.amd.com` driver.
+- Create/manage DRA ResourceClaimTemplates (`resource.k8s.io`), one per AIMService that allocates GPUs through DRA
 
 ### Helper Roles
 
