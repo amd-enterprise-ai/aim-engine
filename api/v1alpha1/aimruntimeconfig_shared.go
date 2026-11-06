@@ -173,6 +173,13 @@ type AIMServiceRuntimeConfig struct {
 	// +optional
 	PodMetricsCollector *AIMPodMetricsCollectorConfig `json:"podMetricsCollector,omitempty"`
 
+	// AcceleratorAllocation selects how inference pods request GPUs: as
+	// device-plugin resources such as amd.com/gpu, or through Dynamic Resource
+	// Allocation (DRA). Services served as an LLMInferenceService use the
+	// device plugin.
+	// +optional
+	AcceleratorAllocation *AIMAcceleratorAllocationConfig `json:"acceleratorAllocation,omitempty"`
+
 	// Tolerations for inference pods. Runtime config lists also apply to the
 	// model download and discovery Jobs. An AIMService's list replaces the
 	// runtime config's, a namespace config's replaces the cluster's, and an
@@ -252,6 +259,39 @@ type AIMPodMetricsCollectorConfig struct {
 	// LLMInferenceService-served services always use AIMEngine.
 	// +optional
 	Provider AIMPodMetricsCollectorProvider `json:"provider,omitempty"`
+}
+
+// AcceleratorAllocationMode is how inference pods request GPUs.
+// +kubebuilder:validation:Enum=Auto;DRA;DevicePlugin
+type AcceleratorAllocationMode string
+
+const (
+	// AcceleratorAllocationAuto uses DRA when a node with the AMD GPU DRA
+	// driver has the profile's GPUs, and the device plugin otherwise. A
+	// service that already runs keeps the mode it runs with.
+	AcceleratorAllocationAuto AcceleratorAllocationMode = "Auto"
+	// AcceleratorAllocationDRA requests GPUs through ResourceClaims for the
+	// AMD GPU DRA driver. Only AMD GPU profiles support it.
+	AcceleratorAllocationDRA AcceleratorAllocationMode = "DRA"
+	// AcceleratorAllocationDevicePlugin requests GPUs as device-plugin
+	// resources such as amd.com/gpu.
+	AcceleratorAllocationDevicePlugin AcceleratorAllocationMode = "DevicePlugin"
+)
+
+// AIMAcceleratorAllocationConfig selects how inference pods request GPUs.
+type AIMAcceleratorAllocationConfig struct {
+	// Mode is Auto (the default), DRA or DevicePlugin.
+	// +optional
+	Mode AcceleratorAllocationMode `json:"mode,omitempty"`
+}
+
+// AIMDRAConfig configures GPU allocation through Dynamic Resource Allocation.
+type AIMDRAConfig struct {
+	// DeviceClassName is the DeviceClass that AMD GPU ResourceClaims request
+	// devices from. Defaults to gpu.amd.com, the class the AMD GPU DRA driver
+	// installs.
+	// +optional
+	DeviceClassName string `json:"deviceClassName,omitempty"`
 }
 
 type AIMModelConfig struct {
@@ -465,6 +505,12 @@ type AIMRuntimeConfigCommon struct {
 	// This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services.
 	// +optional
 	Model *AIMModelConfig `json:"model,omitempty"`
+
+	// DRA configures GPU allocation through Dynamic Resource Allocation for
+	// services whose accelerator allocation mode resolves to DRA.
+	// This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services.
+	// +optional
+	DRA *AIMDRAConfig `json:"dra,omitempty"`
 
 	// Artifact controls artifact-level defaults such as eviction policy.
 	// This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services.
