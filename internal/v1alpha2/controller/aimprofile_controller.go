@@ -28,6 +28,7 @@ import (
 	kservev1alpha1 "github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	kservev1alpha2 "github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
@@ -86,6 +87,7 @@ type AIMProfileReconciler struct {
 // +kubebuilder:rbac:groups=serving.kserve.io,resources=servingruntimes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=serving.kserve.io,resources=llminferenceserviceconfigs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=resource.k8s.io,resources=resourceslices,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
@@ -237,6 +239,10 @@ func (r *AIMProfileReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	// The kind can only be watched when its CRD is installed.
 	if r.LLMInferenceService.Enabled {
 		b = b.Owns(&kservev1alpha2.LLMInferenceServiceConfig{})
+	}
+	// AMD GPU DRA ResourceSlices change which nodes match, like node changes.
+	if utils.ResourceSliceAPIAvailable(mgr.GetRESTMapper()) {
+		b = b.Watches(&resourcev1.ResourceSlice{}, nodeHandler, builder.WithPredicates(utils.AMDGPUResourceSlicePredicate()))
 	}
 	return b.Named(profileControllerName).Complete(r)
 }
