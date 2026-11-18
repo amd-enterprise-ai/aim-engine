@@ -212,6 +212,7 @@ rules:
 - apiGroups:
   - resource.k8s.io
   resources:
+  - deviceclasses
   - resourceslices
   verbs:
   - get
