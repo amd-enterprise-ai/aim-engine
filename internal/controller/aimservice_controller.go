@@ -55,6 +55,7 @@ import (
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/utils"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha1/aimservice"
 	profileservice "github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/aimservice"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/serving"
 )
@@ -85,6 +86,12 @@ type AIMServiceReconciler struct {
 	// LLMInferenceService enables serving AIMServices through a KServe
 	// LLMInferenceService.
 	LLMInferenceService serving.LLMInferenceServiceSupport
+
+	// OpenTelemetryCollectorServed reports whether the cluster serves the
+	// OpenTelemetryCollector API. When true the controller creates and watches
+	// the metrics collector sidecar config of autoscaled predictors; the watch
+	// cannot start against a missing API.
+	OpenTelemetryCollectorServed bool
 
 	profileReconciler controllerutils.DomainReconciler[*aimv1alpha2.AIMService, *aimv1alpha1.AIMServiceStatus, profileservice.ServiceFetchResult, profileservice.ServiceObservation]
 	profilePipeline   *controllerutils.Pipeline[*aimv1alpha2.AIMService, *aimv1alpha1.AIMServiceStatus, profileservice.ServiceFetchResult, profileservice.ServiceObservation]
@@ -219,10 +226,11 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	recorder := mgr.GetEventRecorderFor("aim-" + serviceName + "-controller")
 
 	r.profileReconciler = &profileservice.ProfileServiceReconciler{
-		Scheme:              r.Scheme,
-		Recorder:            recorder,
-		APIReader:           mgr.GetAPIReader(),
-		LLMInferenceService: r.LLMInferenceService,
+		Scheme:                       r.Scheme,
+		Recorder:                     recorder,
+		APIReader:                    mgr.GetAPIReader(),
+		LLMInferenceService:          r.LLMInferenceService,
+		OpenTelemetryCollectorServed: r.OpenTelemetryCollectorServed,
 	}
 	r.profilePipeline = &controllerutils.Pipeline[
 		*aimv1alpha2.AIMService,
@@ -256,6 +264,9 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&batchv1.Job{})
+	if r.OpenTelemetryCollectorServed {
+		b = b.Owns(aimservice.NewOTelCollectorMetadata(), builder.OnlyMetadata)
+	}
 
 	// The kinds can only be watched when their CRDs are installed.
 	if r.LLMInferenceService.Enabled {

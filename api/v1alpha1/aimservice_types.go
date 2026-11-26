@@ -908,6 +908,11 @@ const (
 	// manages replicas when a ScaledObject with at least one trigger exists, so
 	// the declared bounds are never enforced. Drives ConfigValid=False.
 	AIMServiceReasonAutoscalingRequiresMetrics = "AutoscalingRequiresMetrics"
+	// AIMServiceReasonOpenTelemetryCollectorUnavailable indicates the service
+	// scales on pod metrics but the cluster does not serve the
+	// opentelemetry.io/v1beta1 OpenTelemetryCollector API, so no metrics
+	// collector sidecar can feed the scaler. Drives ConfigValid=False.
+	AIMServiceReasonOpenTelemetryCollectorUnavailable = "OpenTelemetryCollectorUnavailable"
 
 	// Scale-from-zero activation signal (ActivationMetricAvailable).
 	// AIMServiceReasonActivationMetricAvailable indicates the HPA reports the
@@ -945,12 +950,6 @@ const (
 	// LLMInferenceServices over TLS (enableLLMInferenceServiceTLS), which AIM
 	// images do not support. Drives ConfigValid=False.
 	AIMServiceReasonLLMInferenceServiceTLSEnabled = "LLMInferenceServiceTLSEnabled"
-
-	// AIMServiceReasonOpenTelemetryCollectorUnavailable indicates an
-	// autoscaled LLMInferenceService-served service on a cluster without the
-	// opentelemetry.io/v1beta1 OpenTelemetryCollector kind, which carries its
-	// metric collector sidecar. Drives ConfigValid=False.
-	AIMServiceReasonOpenTelemetryCollectorUnavailable = "OpenTelemetryCollectorUnavailable"
 
 	// AIMServiceReasonOpenTelemetryCollectorAvailable indicates the cluster
 	// serves the OpenTelemetryCollector kind an autoscaled
