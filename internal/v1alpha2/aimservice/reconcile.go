@@ -1797,6 +1797,7 @@ func (r *ProfileServiceReconciler) DecorateStatus(
 	setProfileContractCondition(cm, obs)
 	deleteInapplicableLLMConditions(cm, obs)
 	v1alpha1service.ClearRecoveredOTelCollectorCondition(cm, obs.service, obs.otelCollectorServed, obs.otelCollector)
+	v1alpha1service.ClearHPACondition(cm, obs.service)
 
 	if obs.profileName != "" && obs.profileReadyForService() {
 		status.ResolvedProfile = &aimv1alpha1.AIMResolvedReference{
