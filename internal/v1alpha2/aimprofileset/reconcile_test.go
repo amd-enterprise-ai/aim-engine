@@ -493,6 +493,76 @@ func TestPlanResources_RetainsManagedProfilesWhenBaseImageIsMissing(t *testing.T
 	}
 }
 
+func TestPlanResources_PropagatesLabelsToDerivedProfiles(t *testing.T) {
+	t.Parallel()
+
+	labels := map[string]string{"example.com/team": "inference"}
+	spec := aimv1alpha1.AIMProfileSetSpec{VersionPolicy: aimv1alpha1.ProfileVersionPolicyAll}
+	runtimeConfig := &aimv1alpha1.AIMRuntimeConfigCommon{}
+	runtimeConfig.LabelPropagation = &aimv1alpha1.AIMRuntimeConfigLabelPropagationSpec{
+		Enabled: true,
+		Match:   []string{"example.com/team"},
+	}
+	runtimeConfigResult := controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]{Value: runtimeConfig}
+	candidates := controllerutils.FetchResult[[]profileSetCandidate]{Value: []profileSetCandidate{{
+		ProfileCopyCandidate: aimprofile.ProfileCopyCandidate{
+			Name:         "source",
+			YAMLContract: profileyaml.DefaultContract(),
+			Spec: aimv1alpha2.AIMProfileSpecCommon{
+				AimId:     "qwen/Qwen3-32B",
+				ModelId:   "qwen/Qwen3-32B",
+				ProfileId: "tp2",
+			},
+		},
+		contractResolved: true,
+	}}}
+
+	t.Run("AIMProfileSet", func(t *testing.T) {
+		set := &aimv1alpha2.AIMProfileSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "profiles", Namespace: "team-a", UID: "set-uid", Labels: labels},
+			Spec:       spec,
+		}
+		reconciler := &ProfileSetReconciler{}
+		rc := controllerutils.ReconcileContext[*aimv1alpha2.AIMProfileSet]{Object: set}
+		obs := reconciler.ComposeState(context.Background(), rc, ProfileSetFetchResult{
+			set:           set,
+			runtimeConfig: runtimeConfigResult,
+			candidates:    candidates,
+		})
+		plan := reconciler.PlanResources(context.Background(), rc, obs)
+		controllerutils.PropagateLabelsForResult(set, &plan, reconciler.GetApplyOptions(obs).LabelPropagation)
+		assertDerivedProfileLabelled(t, plan)
+	})
+
+	t.Run("AIMClusterProfileSet", func(t *testing.T) {
+		set := &aimv1alpha2.AIMClusterProfileSet{
+			ObjectMeta: metav1.ObjectMeta{Name: "profiles", UID: "set-uid", Labels: labels},
+			Spec:       spec,
+		}
+		reconciler := &ClusterProfileSetReconciler{}
+		rc := controllerutils.ReconcileContext[*aimv1alpha2.AIMClusterProfileSet]{Object: set}
+		obs := reconciler.ComposeState(context.Background(), rc, ClusterProfileSetFetchResult{
+			set:           set,
+			runtimeConfig: runtimeConfigResult,
+			candidates:    candidates,
+		})
+		plan := reconciler.PlanResources(context.Background(), rc, obs)
+		controllerutils.PropagateLabelsForResult(set, &plan, reconciler.GetApplyOptions(obs).LabelPropagation)
+		assertDerivedProfileLabelled(t, plan)
+	})
+}
+
+func assertDerivedProfileLabelled(t *testing.T, plan controllerutils.PlanResult) {
+	t.Helper()
+	applied := plan.GetToApply()
+	if len(applied) != 1 {
+		t.Fatalf("len(toApply) = %d, want 1 derived profile", len(applied))
+	}
+	if got := applied[0].GetLabels()["example.com/team"]; got != "inference" {
+		t.Fatalf("derived %T label example.com/team = %q, want inference", applied[0], got)
+	}
+}
+
 func TestBuildDesiredNamespaceProfiles_MarksCopiesWithProfileSource(t *testing.T) {
 	t.Parallel()
 
