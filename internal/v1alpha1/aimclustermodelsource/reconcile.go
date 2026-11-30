@@ -38,6 +38,7 @@ import (
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha1/aimruntimeconfig"
 )
 
 // ClusterModelSourceReconciler implements domain reconciliation for AIMClusterModelSource.
@@ -66,6 +67,10 @@ type ClusterModelSourceFetch struct {
 
 	// filterResults contains per-filter registry query results
 	filterResults []FilterResult
+
+	// runtimeConfig is the cluster runtime config named default. A source has no
+	// field to name another one, and the models it creates use default as well.
+	runtimeConfig controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]
 }
 
 func (r *ClusterModelSourceReconciler) FetchRemoteState(
@@ -79,7 +84,10 @@ func (r *ClusterModelSourceReconciler) FetchRemoteState(
 		"source", source.Name,
 	))
 
-	fetch := ClusterModelSourceFetch{source: source}
+	fetch := ClusterModelSourceFetch{
+		source:        source,
+		runtimeConfig: aimruntimeconfig.FetchMergedRuntimeConfig(ctx, c, aimruntimeconfig.DefaultRuntimeConfigName, ""),
+	}
 
 	// 1. List all cluster models (not just this source's) so existing images are respected.
 	fetch.existingModels = controllerutils.FetchList(ctx, c,
@@ -133,6 +141,7 @@ func (fetch ClusterModelSourceFetch) GetComponentHealth() []controllerutils.Comp
 	return []controllerutils.ComponentHealth{
 		existingModelsHealth,
 		filterHealth,
+		fetch.runtimeConfig.ToUpstreamComponentHealth("RuntimeConfig", aimruntimeconfig.GetRuntimeConfigHealth),
 	}
 }
 
@@ -323,6 +332,13 @@ func (r *ClusterModelSourceReconciler) PlanResources(
 	// Never delete. Removing a filter or a declaration leaves its model behind
 	// for an operator to remove deliberately.
 	return result
+}
+
+// GetApplyOptions propagates labels only to the models planned in this pass, so
+// a discovered model gets them when it is created and a declared model on every
+// sync.
+func (r *ClusterModelSourceReconciler) GetApplyOptions(obs ClusterModelSourceObservation) controllerutils.ApplyOptions {
+	return aimruntimeconfig.GetApplyOptions(obs.runtimeConfig.Value)
 }
 
 // ============================================================================
