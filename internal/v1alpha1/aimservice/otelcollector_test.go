@@ -76,6 +76,43 @@ func otelCollectorNames(t *testing.T, service *aimv1alpha2.AIMService) (deployme
 	return isvcName + constants.PredictorServiceSuffix, isvcName
 }
 
+func TestManagesPredictorOTelCollector(t *testing.T) {
+	collector := func(provider aimv1alpha1.AIMPodMetricsCollectorProvider) *aimv1alpha1.AIMPodMetricsCollectorConfig {
+		return &aimv1alpha1.AIMPodMetricsCollectorConfig{Provider: provider}
+	}
+	runtimeConfig := func(provider aimv1alpha1.AIMPodMetricsCollectorProvider) *aimv1alpha1.AIMRuntimeConfigCommon {
+		return &aimv1alpha1.AIMRuntimeConfigCommon{
+			AIMServiceRuntimeConfig: aimv1alpha1.AIMServiceRuntimeConfig{PodMetricsCollector: collector(provider)},
+		}
+	}
+	aimEngine := aimv1alpha1.AIMPodMetricsCollectorProviderAIMEngine
+	kserve := aimv1alpha1.AIMPodMetricsCollectorProviderKServe
+
+	tests := []struct {
+		name          string
+		serviceConfig *aimv1alpha1.AIMPodMetricsCollectorConfig
+		runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon
+		want          bool
+	}{
+		{name: "unset defaults to KServe"},
+		{name: "runtime config selects AIMEngine", runtimeConfig: runtimeConfig(aimEngine), want: true},
+		{name: "runtime config selects KServe", runtimeConfig: runtimeConfig(kserve)},
+		{name: "runtime config without a provider defaults to KServe", runtimeConfig: runtimeConfig("")},
+		{name: "service selects AIMEngine", serviceConfig: collector(aimEngine), want: true},
+		{name: "service overrides the runtime config", serviceConfig: collector(kserve), runtimeConfig: runtimeConfig(aimEngine)},
+		{name: "service without a provider inherits the runtime config", serviceConfig: collector(""), runtimeConfig: runtimeConfig(aimEngine), want: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := autoscaledService(validVLLMMetric())
+			service.Spec.PodMetricsCollector = tt.serviceConfig
+			if got := managesPredictorOTelCollector(service, tt.runtimeConfig); got != tt.want {
+				t.Errorf("managesPredictorOTelCollector = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestOTelCollectorMetricNames(t *testing.T) {
 	scaleToZeroOnly := NewService("svc").Build()
 	scaleToZeroOnly.Spec.MinReplicas = ptr.To(int32(0))

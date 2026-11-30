@@ -1,0 +1,66 @@
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: v0.2.7-collector-aim
+  labels:
+    requires: upgrade-workflow
+spec:
+  description: |
+    After an upgrade that sets podMetricsCollector.provider=AIMEngine in the
+    chart's AIMClusterRuntimeConfig, AIM Engine took over the collector KServe
+    created for the autoscaled service: the InferenceService no longer declares
+    the metrics, and the AIMService controls the collector, whose sidecar has
+    the restricted container security context. The lane's identity diff shows
+    that the predictor pods were kept.
+  timeouts:
+    assert: 300s
+  steps:
+    - name: AIM Engine took over the autoscaled service's collector
+      try:
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: upgrade-autoscaled-service
+              status:
+                status: Running
+                (conditions[?type == 'OpenTelemetryCollectorReady'] | length(@)): 0
+        - assert:
+            resource:
+              apiVersion: serving.kserve.io/v1beta1
+              kind: InferenceService
+              metadata:
+                labels:
+                  aim.eai.amd.com/service: upgrade-autoscaled-service
+              spec:
+                predictor:
+                  (autoScaling == null): true
+        - assert:
+            resource:
+              apiVersion: opentelemetry.io/v1beta1
+              kind: OpenTelemetryCollector
+              metadata:
+                labels:
+                  aim.eai.amd.com/service: upgrade-autoscaled-service
+                (ownerReferences[?controller] | [0].kind): AIMService
+                (ownerReferences[?controller] | [0].name): upgrade-autoscaled-service
+              spec:
+                mode: sidecar
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop:
+                      - ALL
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                labels:
+                  aim.eai.amd.com/service: upgrade-autoscaled-service
+                  app.kubernetes.io/component: inference
+              status:
+                (conditions[?type == 'Ready']):
+                  - status: "True"
+

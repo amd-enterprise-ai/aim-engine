@@ -254,10 +254,11 @@ func DetectOpenTelemetryCollectorAPI(client discovery.DiscoveryInterface) (bool,
 }
 
 // ManagesPredictorOTelCollector reports whether AIM Engine creates the
-// collector of autoscaled InferenceService predictors in place of KServe
-// (Helm value scaleFromZero.restrictedCollectorSidecar).
-func ManagesPredictorOTelCollector() bool {
-	return managesPredictorOTelCollector()
+// collector of the service's autoscaled InferenceService predictor in place of
+// KServe (podMetricsCollector.provider=AIMEngine on the service or its merged
+// runtime config).
+func ManagesPredictorOTelCollector(service *aimv1alpha2.AIMService, runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon) bool {
+	return managesPredictorOTelCollector(service, runtimeConfig)
 }
 
 // FetchOTelCollector fetches the metadata of the collector named after the
@@ -413,12 +414,14 @@ func ComputeRuntimeStatus(
 // ConfigureReplicasAndAutoscaling writes the replica count, autoscaling
 // annotations, and KEDA metrics onto the InferenceService based on the
 // AIMService spec (Replicas → fixed, MinReplicas/MaxReplicas/AutoScaling → KEDA
-// autoscaling, unset → single replica).
+// autoscaling, unset → single replica). managesCollector keeps the metrics off
+// the InferenceService when AIM Engine creates the predictor collector.
 func ConfigureReplicasAndAutoscaling(
 	isvc *servingv1beta1.InferenceService,
 	service *aimv1alpha2.AIMService,
+	managesCollector bool,
 ) {
-	configureReplicasAndAutoscaling(isvc, service)
+	configureReplicasAndAutoscaling(isvc, service, managesCollector)
 }
 
 // ScaledObjectGVK is the KEDA ScaledObject kind PlanScaledObject returns.

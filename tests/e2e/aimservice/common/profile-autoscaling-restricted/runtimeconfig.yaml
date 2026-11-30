@@ -1,7 +1,7 @@
 # Namespace runtime config from the Restricted Pod Security guide
 # (docs/docs/guides/restricted-pod-security.md). The inference container runs
-# as a non-root user; the metrics collector sidecar brings its own security
-# context.
+# as a non-root user. podMetricsCollector makes AIM Engine create the metrics
+# collector, whose sidecar brings its own security context.
 apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMRuntimeConfig
 metadata:
@@ -18,6 +18,8 @@ spec:
     allowPrivilegeEscalation: false
     capabilities:
       drop: [ALL]
+  podMetricsCollector:
+    provider: AIMEngine
   env:
     - name: HOME
       value: /tmp

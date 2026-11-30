@@ -10,7 +10,7 @@ spec:
     candidate and runs without restarts. The services moved to the profile
     pipeline before the upgrade, and the service created after it with only
     spec.model.name, stay on it. KServe controls the autoscaled service's
-    collector again. The PVCs, adapter and discovered model whose
+    collector. The PVCs, adapter and discovered model whose
     owner references the candidate moved to v1alpha2 still exist, although
     v0.2.7 doesn't serve that version.
   timeouts:
@@ -68,10 +68,12 @@ spec:
               status:
                 reconcilerPipeline: profile
 
-    # v0.2.7 passes the metrics to the InferenceService again, so KServe
-    # updates the collector AIM Engine created and becomes its controller. The
-    # lane compares the predictor pods with the ones before the rollback.
-    - name: KServe took the autoscaled service's collector back
+    # v0.2.7 passes the metrics to the InferenceService. In the lane that set
+    # podMetricsCollector.provider=AIMEngine, KServe updates the collector AIM
+    # Engine created and becomes its controller again; in the default lane it
+    # kept its collector. The lane compares the predictor pods with the ones
+    # before the rollback.
+    - name: KServe controls the autoscaled service's collector
       try:
         - script:
             timeout: 3m

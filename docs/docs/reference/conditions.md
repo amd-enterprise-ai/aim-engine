@@ -259,7 +259,7 @@ When valid, this check is silent — no condition or component-health entry is e
 
 ### OpenTelemetryCollectorReady
 
-Reports a problem with the `OpenTelemetryCollector` that AIM Engine creates to feed the pod metrics of `spec.autoScaling.metrics` to KEDA. The OpenTelemetry Operator injects the collector as a sidecar into the serving pods. AIM Engine creates the collector of LLMInferenceService-served services, and of InferenceService-served services when the Helm value `scaleFromZero.restrictedCollectorSidecar` is `true`; otherwise KServe creates it and this condition is not set. AIM Engine checks at startup whether the cluster serves the `opentelemetry.io/v1beta1` `OpenTelemetryCollector` API.
+Reports a problem with the `OpenTelemetryCollector` that AIM Engine creates to feed the pod metrics of `spec.autoScaling.metrics` to KEDA. The OpenTelemetry Operator injects the collector as a sidecar into the serving pods. AIM Engine creates the collector of LLMInferenceService-served services, and of InferenceService-served services whose [`podMetricsCollector.provider`](../concepts/runtime-config.md#pod-metrics-collector) is `AIMEngine`; otherwise KServe creates it and this condition is not set. AIM Engine checks at startup whether the cluster serves the `opentelemetry.io/v1beta1` `OpenTelemetryCollector` API.
 
 | Status | Reason | Description |
 |---|---|---|

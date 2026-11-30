@@ -35,6 +35,8 @@ spec:
     allowPrivilegeEscalation: false
     capabilities:
       drop: [ALL]
+  podMetricsCollector:
+    provider: AIMEngine   # only for autoscaled services; see Autoscaling Sidecar
 ```
 
 ## HOME and USER
@@ -84,15 +86,15 @@ If Pod Security admission refuses the workload Pod, the service is `Failed`, and
 
 ## Autoscaling Sidecar
 
-A service that [autoscales](scaling-and-autoscaling.md#autoscaling-with-keda) on `spec.autoScaling.metrics` gets an OpenTelemetry collector sidecar container, `otc-container`, in each inference Pod. By default KServe configures this sidecar for InferenceService-served services, without a security context, so Pod Security admission refuses the Pod. To run these services in a namespace that enforces `restricted`, install AIM Engine with the Helm value `scaleFromZero.restrictedCollectorSidecar=true`, and install the OpenTelemetry Operator first. AIM Engine then creates the collector, as it always does for LLMInferenceService-served services, and the sidecar runs without privilege escalation and drops all capabilities. See [Metrics collector for autoscaled services](../admin/upgrading.md#metrics-collector-for-autoscaled-services) for what changes when you set the value on an existing installation.
+A service that [autoscales](scaling-and-autoscaling.md#autoscaling-with-keda) on `spec.autoScaling.metrics` gets an OpenTelemetry collector sidecar container, `otc-container`, in each inference Pod. By default KServe configures this sidecar for InferenceService-served services, without a security context, so Pod Security admission refuses the Pod. To run these services in a namespace that enforces `restricted`, set [`podMetricsCollector.provider: AIMEngine`](../concepts/runtime-config.md#pod-metrics-collector) in the runtime config of the namespace, as in the example above, and install the OpenTelemetry Operator. AIM Engine then creates the collector, as it always does for LLMInferenceService-served services, and the sidecar runs without privilege escalation and drops all capabilities. See [Metrics collector for autoscaled services](../admin/upgrading.md#metrics-collector-for-autoscaled-services) for what changes when you set the provider for running services.
 
 `spec.securityContext` does not apply to the sidecar; it gets `runAsNonRoot`, the user and the seccomp profile from `spec.podSecurityContext`. Set these fields in `spec.podSecurityContext`, as in the example above, and not only in `spec.securityContext`. Otherwise Pod Security admission refuses the Pod because of the sidecar.
 
 ## Limitations
 
-Without `scaleFromZero.restrictedCollectorSidecar=true`, autoscaled InferenceService-served services cannot run in a namespace that enforces `restricted`; see [Autoscaling Sidecar](#autoscaling-sidecar).
+Without `podMetricsCollector.provider: AIMEngine`, autoscaled InferenceService-served services cannot run in a namespace that enforces `restricted`; see [Autoscaling Sidecar](#autoscaling-sidecar).
 
-With the value set, the `aim-template-migration` tool of v0.2.7 can move an autoscaled service to a profile and keep its InferenceService, so that the model does not restart (see [Move template services](../admin/upgrading.md#move-template-services)). Until the next change to the spec of such a service, KServe keeps the collector of that InferenceService, and the sidecar of a new inference Pod has no security context. In a namespace that enforces `restricted`, Pod Security admission refuses such a Pod, for example when the service scales out. After the next change to the spec of the service, AIM Engine replaces the collector.
+With the provider set, the `aim-template-migration` tool of v0.2.7 can move an autoscaled service to a profile and keep its InferenceService, so that the model does not restart (see [Move template services](../admin/upgrading.md#move-template-services)). Until the next change to the spec of such a service, KServe keeps the collector of that InferenceService, and the sidecar of a new inference Pod has no security context. In a namespace that enforces `restricted`, Pod Security admission refuses such a Pod, for example when the service scales out. After the next change to the spec of the service, AIM Engine replaces the collector.
 
 ## Troubleshooting
 

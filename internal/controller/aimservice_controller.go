@@ -267,16 +267,14 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ConfigMap{}).
 		Owns(&batchv1.Job{})
 	if r.OpenTelemetryCollectorServed {
-		b = b.Owns(aimservice.NewOTelCollectorMetadata(), builder.OnlyMetadata)
-		if aimservice.ManagesPredictorOTelCollector() {
-			// A KServe-created collector is controlled by the InferenceService,
-			// so Owns does not see it; the handover waits on its deletion.
-			b = b.Watches(
+		// A KServe-created collector is controlled by the InferenceService, so
+		// Owns does not see it; the handover waits on its deletion.
+		b = b.Owns(aimservice.NewOTelCollectorMetadata(), builder.OnlyMetadata).
+			Watches(
 				aimservice.NewOTelCollectorMetadata(),
 				handler.EnqueueRequestsFromMapFunc(r.findServicesForInferenceServiceChild),
 				builder.OnlyMetadata,
 			)
-		}
 	}
 
 	// The kinds can only be watched when their CRDs are installed.

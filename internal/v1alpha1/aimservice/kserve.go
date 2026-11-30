@@ -78,7 +78,7 @@ func fetchHPA(
 }
 
 // configureReplicasAndAutoscaling sets up replica counts and autoscaling configuration.
-func configureReplicasAndAutoscaling(isvc *servingv1beta1.InferenceService, service *aimv1alpha2.AIMService) {
+func configureReplicasAndAutoscaling(isvc *servingv1beta1.InferenceService, service *aimv1alpha2.AIMService, managesCollector bool) {
 	// Check if autoscaling is configured (new fields take precedence)
 	hasAutoscaling := service.Spec.AutoScaling != nil ||
 		service.Spec.MinReplicas != nil ||
@@ -103,7 +103,7 @@ func configureReplicasAndAutoscaling(isvc *servingv1beta1.InferenceService, serv
 		// authority on trigger shape. When AIM Engine manages the predictor
 		// collector (see planOTelCollector), the metrics stay off the
 		// InferenceService so KServe creates no collector of its own.
-		if service.Spec.AutoScaling != nil && !managesPredictorOTelCollector() {
+		if service.Spec.AutoScaling != nil && !managesCollector {
 			isvc.Spec.Predictor.AutoScaling = convertToKServeAutoScaling(service.Spec.AutoScaling)
 		}
 	} else if service.Spec.Replicas != nil {

@@ -155,8 +155,8 @@ type ServiceFetchResult struct {
 	// otelCollector is the metrics collector sidecar config of the serving
 	// workload, named otelCollectorName. It is fetched only when AIM Engine
 	// manages it (managesOTelCollector: always for an LLMInferenceService,
-	// and for an InferenceService when scaleFromZero.restrictedCollectorSidecar
-	// is set) and the cluster serves the OpenTelemetryCollector API.
+	// and for an InferenceService with podMetricsCollector.provider=AIMEngine)
+	// and the cluster serves the OpenTelemetryCollector API.
 	otelCollectorServed  bool
 	managesOTelCollector bool
 	otelCollectorName    string
@@ -778,23 +778,6 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 	}
 	result.staleAutoscaling = fetchStaleAutoscaling(ctx, reader, service, result.hpa, result.servesLLM)
 
-	// Fetch the workload's collector so the planner can create it, take it
-	// over from KServe, or remove it when autoscaling no longer needs it.
-	result.otelCollectorServed = r.OpenTelemetryCollectorServed
-	result.managesOTelCollector = r.OpenTelemetryCollectorServed
-	if !result.servesLLM {
-		result.managesOTelCollector = v1alpha1service.ManagesPredictorOTelCollector()
-	}
-	if isvcName, err := v1alpha1service.GenerateInferenceServiceName(service.Name, service.Namespace); err == nil {
-		result.otelCollectorName = isvcName + constants.PredictorServiceSuffix
-		if result.servesLLM {
-			result.otelCollectorName = llmDeploymentName(isvcName)
-		}
-		if result.managesOTelCollector && result.otelCollectorServed {
-			result.otelCollector = v1alpha1service.FetchOTelCollector(ctx, c, service.Namespace, result.otelCollectorName)
-		}
-	}
-
 	// Resolve the profile using whichever of the four supported shapes the
 	// AIMService spec authored (name, model, model+selector, selector). The
 	// resolver desugars spec.model.name into selector.modelRef.name, forces
@@ -890,6 +873,23 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 		service.Namespace,
 		result.mergedRuntimeConfig.Value,
 	)
+
+	// Fetch the workload's collector so the planner can create it, take it
+	// over from KServe, or remove it when autoscaling no longer needs it.
+	result.otelCollectorServed = r.OpenTelemetryCollectorServed
+	result.managesOTelCollector = r.OpenTelemetryCollectorServed
+	if !result.servesLLM {
+		result.managesOTelCollector = v1alpha1service.ManagesPredictorOTelCollector(service, result.mergedRuntimeConfig.Value)
+	}
+	if isvcName, err := v1alpha1service.GenerateInferenceServiceName(service.Name, service.Namespace); err == nil {
+		result.otelCollectorName = isvcName + constants.PredictorServiceSuffix
+		if result.servesLLM {
+			result.otelCollectorName = llmDeploymentName(isvcName)
+		}
+		if result.managesOTelCollector && result.otelCollectorServed {
+			result.otelCollector = v1alpha1service.FetchOTelCollector(ctx, c, service.Namespace, result.otelCollectorName)
+		}
+	}
 
 	// Fetch the HTTPRoute (only exists when routing is enabled on the service or
 	// AIMRuntimeConfig).

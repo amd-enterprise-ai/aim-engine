@@ -51,6 +51,9 @@ jobs:
             scenario: v0.2.7
             setup_dir: tests/e2e/upgrade-compatibility/v0.2.7/setup
             verify_dir: tests/e2e/upgrade-compatibility/v0.2.7/verify
+            # Upgrades with podMetricsCollector unset, so KServe keeps the
+            # autoscaled service's collector.
+            collector_verify_dir: tests/e2e/upgrade-compatibility/v0.2.7/collector-kserve
           - name: v0.2.7-helm
             slug: v027helm
             repository: amd-enterprise-ai/aim-engine
@@ -62,6 +65,9 @@ jobs:
             # Installs, upgrades and rolls back the CRDs chart, and upgrades the
             # operator with --reuse-values, as docs/docs/admin/upgrading.md does.
             crds_install: helm
+            # Upgrades with podMetricsCollector.provider=AIMEngine, so AIM Engine
+            # takes the autoscaled service's collector over from KServe.
+            collector_verify_dir: tests/e2e/upgrade-compatibility/v0.2.7/collector-aim
     concurrency:
       group: test-upgrade-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ matrix.slug }}
       cancel-in-progress: true
@@ -584,13 +590,12 @@ jobs:
           if [[ "${{ matrix.crds_install }}" == helm ]]; then
             # The command of docs/docs/admin/upgrading.md#5-upgrade-the-operator.
             # --reuse-values keeps the baseline image, so set the one built in this run.
-            # restrictedCollectorSidecar covers the takeover of KServe's collector.
             helm upgrade aim-engine dist/chart \
               --namespace aim-system \
               --reuse-values \
               --set manager.image.repository="${CANDIDATE_IMAGE_REPOSITORY}" \
               --set manager.image.tag="${CANDIDATE_IMAGE_TAG}" \
-              --set scaleFromZero.restrictedCollectorSidecar=true
+              --set clusterRuntimeConfig.spec.podMetricsCollector.provider=AIMEngine
           else
             helm upgrade aim-engine dist/chart \
               --namespace aim-system \
@@ -603,8 +608,7 @@ jobs:
               --set manager.runtimeProjectionMode=Both \
               --set acceleratorDetector.enable=false \
               --set clusterModelSource.enable=false \
-              --set scaleFromZero.gatewayProvider=none \
-              --set scaleFromZero.restrictedCollectorSidecar=true
+              --set scaleFromZero.gatewayProvider=none
           fi
 
       - name: Check the release manifest names AIMClusterRuntimeConfig at v1alpha2
@@ -666,6 +670,20 @@ jobs:
             --report-format JSON \
             --report-name verify \
             --report-path "${UPGRADE_REPORT_DIR}/verify"
+
+      - name: Verify the autoscaled service's collector with Chainsaw
+        if: matrix.scenario == 'v0.2.7'
+        run: |
+          mkdir -p "${UPGRADE_REPORT_DIR}/collector"
+          chainsaw test \
+            --test-dir "${{ matrix.collector_verify_dir }}" \
+            --config tests/chainsaw/config/kind-ci.yaml \
+            --namespace "${UPGRADE_NAMESPACE}" \
+            --skip-delete \
+            --parallel 1 \
+            --report-format JSON \
+            --report-name collector \
+            --report-path "${UPGRADE_REPORT_DIR}/collector"
 
       - name: Verify generic identity, backfill, and stable convergence
         if: matrix.scenario == 'generic'

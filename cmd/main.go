@@ -27,7 +27,6 @@ import (
 	"flag"
 	"fmt"
 	"os"
-	"strconv"
 
 	"go.uber.org/zap/zapcore"
 	"k8s.io/client-go/discovery"
@@ -387,15 +386,9 @@ func setupControllers(
 	if err != nil {
 		return fmt.Errorf("discover the OpenTelemetryCollector API: %w", err)
 	}
-	if v := os.Getenv(constants.EnvAIMRestrictedCollectorSidecar); v != "" {
-		if _, err := strconv.ParseBool(v); err != nil {
-			return fmt.Errorf("parse %s: %w", constants.EnvAIMRestrictedCollectorSidecar, err)
-		}
-	}
 	setupLog.Info("Resolved OpenTelemetryCollector API support",
 		"groupVersionKind", aimservice.OpenTelemetryCollectorGVK().String(),
-		"served", otelCollectorServed,
-		"managesPredictorCollector", aimservice.ManagesPredictorOTelCollector())
+		"served", otelCollectorServed)
 
 	if err := (&sharedcontroller.AIMServiceReconciler{
 		Client:                       mgr.GetClient(),

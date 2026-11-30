@@ -166,6 +166,13 @@ type AIMServiceRuntimeConfig struct {
 	// +optional
 	ScaleFromZero *AIMScaleFromZeroConfig `json:"scaleFromZero,omitempty"`
 
+	// PodMetricsCollector configures the metrics collector sidecar of services
+	// that autoscale on spec.autoScaling.metrics. An AIMService's value
+	// overrides the runtime config's, and a namespace config's overrides the
+	// cluster's.
+	// +optional
+	PodMetricsCollector *AIMPodMetricsCollectorConfig `json:"podMetricsCollector,omitempty"`
+
 	// Tolerations for inference pods. Runtime config lists also apply to the
 	// model download and discovery Jobs. An AIMService's list replaces the
 	// runtime config's, a namespace config's replaces the cluster's, and an
@@ -212,6 +219,39 @@ type AIMServiceRuntimeConfig struct {
 	// +listType=map
 	// +listMapKey=name
 	Env []corev1.EnvVar `json:"env,omitempty"`
+}
+
+// AIMPodMetricsCollectorProvider selects who creates the OpenTelemetryCollector
+// of an autoscaled InferenceService predictor.
+// +kubebuilder:validation:Enum=KServe;AIMEngine
+type AIMPodMetricsCollectorProvider string
+
+const (
+	// AIMPodMetricsCollectorProviderKServe leaves the collector to KServe,
+	// which creates it from the opentelemetryCollector settings of its
+	// inferenceservice-config. The sidecar has no container security context.
+	AIMPodMetricsCollectorProviderKServe AIMPodMetricsCollectorProvider = "KServe"
+
+	// AIMPodMetricsCollectorProviderAIMEngine makes AIM Engine create the
+	// collector, with a sidecar that passes the Pod Security Standard
+	// restricted.
+	AIMPodMetricsCollectorProviderAIMEngine AIMPodMetricsCollectorProvider = "AIMEngine"
+)
+
+// AIMPodMetricsCollectorConfig configures the OpenTelemetry collector sidecar
+// that sends the pod metrics of spec.autoScaling.metrics to KEDA.
+type AIMPodMetricsCollectorConfig struct {
+	// Provider selects who creates the OpenTelemetryCollector of an autoscaled
+	// InferenceService predictor. KServe (the default) creates it from the
+	// opentelemetryCollector settings of its inferenceservice-config, and the
+	// sidecar has no container security context. AIMEngine creates it with a
+	// sidecar that drops all capabilities and disallows privilege escalation,
+	// so the predictor pods pass the Pod Security Standard restricted; this
+	// requires the OpenTelemetry Operator. Changing the provider of a running
+	// service hands the collector over without restarting its pods.
+	// LLMInferenceService-served services always use AIMEngine.
+	// +optional
+	Provider AIMPodMetricsCollectorProvider `json:"provider,omitempty"`
 }
 
 type AIMModelConfig struct {

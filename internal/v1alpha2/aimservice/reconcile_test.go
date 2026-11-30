@@ -3574,8 +3574,12 @@ func TestPlanResources_PodMetricsEmitOTelCollector(t *testing.T) {
 			}
 		}
 		for _, obj := range pr.GetToApply() {
-			if _, ok := obj.(*servingv1beta1.InferenceService); ok {
+			if isvc, ok := obj.(*servingv1beta1.InferenceService); ok {
 				isvcs++
+				// KServe creates its own collector from these metrics.
+				if declared := isvc.Spec.Predictor.AutoScaling != nil; declared == obs.managesOTelCollector {
+					t.Errorf("InferenceService declares the metrics to KServe = %v, want %v", declared, !obs.managesOTelCollector)
+				}
 			}
 		}
 		return collectors, isvcs

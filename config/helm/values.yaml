@@ -193,6 +193,10 @@ clusterRuntimeConfig:
   #     annotations: {}
   #   model:
   #     autoDiscovery: true
+  #   podMetricsCollector:
+  #     # AIMEngine creates the collector sidecar of autoscaled InferenceService
+  #     # predictors so they pass Pod Security restricted; default KServe.
+  #     provider: AIMEngine
   #   env: []
   #   labelPropagation:
   #     enabled: true
@@ -235,15 +239,6 @@ scaleFromZero:
   # sidecars AIM Engine creates export to. Point it at the same
   # keda-otel-add-on instance as scalerAddress.
   receiverEndpoint: keda-otel-scaler.keda.svc:4317
-
-  # -- Create the OpenTelemetryCollector of autoscaled InferenceService
-  # predictors in AIM Engine instead of KServe. AIM Engine's collector gives
-  # the metrics sidecar the container settings that the Pod Security Standard
-  # restricted requires, so set this to run autoscaled services in namespaces
-  # that enforce it. Requires the OpenTelemetry Operator. When false, KServe
-  # creates the collector from its inferenceservice-config. AIM Engine always
-  # creates the collector of LLMInferenceService-served services.
-  restrictedCollectorSidecar: false
 
   # -- Seconds per GiB added to the default cooldown period
   #

@@ -16,10 +16,7 @@ manager:
 # kind-create installs the Envoy platform policy and one standalone collector
 # in keda. Helm configures the matching controller contract but must not render
 # a second collector in aim-system.
-# The restricted Pod Security e2e test needs the collector sidecar that AIM
-# Engine creates; the other autoscaling tests pass with either collector.
 scaleFromZero:
   gatewayProvider: envoyGateway
-  restrictedCollectorSidecar: true
   gatewayMetricsCollector:
     management: external

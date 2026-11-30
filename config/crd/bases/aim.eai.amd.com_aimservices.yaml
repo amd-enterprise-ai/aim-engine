@@ -1200,6 +1200,22 @@ spec:
                     - message: precision is immutable
                       rule: self == oldSelf
                 type: object
+              podMetricsCollector:
+                description: |-
+                  PodMetricsCollector configures the metrics collector sidecar of services
+                  that autoscale on spec.autoScaling.metrics. An AIMService's value
+                  overrides the runtime config's, and a namespace config's overrides the
+                  cluster's.
+                properties:
+                  provider:
+                    description: |-
+                      Provider selects who creates the OpenTelemetryCollector of an autoscaled
+                      InferenceService predictor.
+                    enum:
+                    - KServe
+                    - AIMEngine
+                    type: string
+                type: object
               podSecurityContext:
                 description: |-
                   PodSecurityContext for inference pods. An AIMService's value replaces
@@ -4214,6 +4230,22 @@ spec:
                     x-kubernetes-validations:
                     - message: precision is immutable
                       rule: self == oldSelf
+                type: object
+              podMetricsCollector:
+                description: |-
+                  PodMetricsCollector configures the metrics collector sidecar of services
+                  that autoscale on spec.autoScaling.metrics. An AIMService's value
+                  overrides the runtime config's, and a namespace config's overrides the
+                  cluster's.
+                properties:
+                  provider:
+                    description: |-
+                      Provider selects who creates the OpenTelemetryCollector of an autoscaled
+                      InferenceService predictor.
+                    enum:
+                    - KServe
+                    - AIMEngine
+                    type: string
                 type: object
               podSecurityContext:
                 description: |-

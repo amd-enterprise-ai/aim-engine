@@ -27,7 +27,6 @@ import (
 	"fmt"
 	"os"
 	"slices"
-	"strconv"
 	"strings"
 	"time"
 
@@ -106,12 +105,19 @@ func kedaOTelReceiverEndpoint() string {
 }
 
 // managesPredictorOTelCollector reports whether AIM Engine creates the
-// collector of autoscaled InferenceService predictors instead of KServe, as
-// set by EnvAIMRestrictedCollectorSidecar. AIM Engine always creates the
+// collector of an autoscaled InferenceService predictor instead of KServe:
+// podMetricsCollector.provider is AIMEngine on the service or, when the service
+// sets no provider, on its merged runtime config. AIM Engine always creates the
 // collector of an LLMInferenceService workload, for which KServe creates none.
-func managesPredictorOTelCollector() bool {
-	enabled, _ := strconv.ParseBool(os.Getenv(constants.EnvAIMRestrictedCollectorSidecar))
-	return enabled
+func managesPredictorOTelCollector(service *aimv1alpha2.AIMService, runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon) bool {
+	provider := aimv1alpha1.AIMPodMetricsCollectorProviderKServe
+	if runtimeConfig != nil && runtimeConfig.PodMetricsCollector != nil && runtimeConfig.PodMetricsCollector.Provider != "" {
+		provider = runtimeConfig.PodMetricsCollector.Provider
+	}
+	if service.Spec.PodMetricsCollector != nil && service.Spec.PodMetricsCollector.Provider != "" {
+		provider = service.Spec.PodMetricsCollector.Provider
+	}
+	return provider == aimv1alpha1.AIMPodMetricsCollectorProviderAIMEngine
 }
 
 // otelCollectorMetricNames returns the scraped metrics that the collector
