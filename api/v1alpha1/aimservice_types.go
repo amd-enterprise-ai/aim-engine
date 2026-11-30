@@ -844,6 +844,14 @@ const (
 	// responsibility, so the condition is informational only and never
 	// participates in the Ready rollup. Present only when baseRefs are set.
 	AIMServiceConditionProfileContractIntact = "ProfileContractIntact"
+
+	// AIMServiceConditionPodMetricsForwarded reports user metrics in
+	// spec.autoScaling.metrics that set query without metricNames. The
+	// metrics collector sidecar forwards only metricNames, so the triggers of
+	// those metrics receive no data. It is informational only and never
+	// participates in the Ready rollup. Present only while such a metric
+	// exists, with status False.
+	AIMServiceConditionPodMetricsForwarded = "PodMetricsForwarded"
 )
 
 // Condition reasons for AIMService
@@ -919,6 +927,14 @@ const (
 	// cannot create the collector that injects the metrics sidecar into new
 	// predictor pods.
 	AIMServiceReasonOpenTelemetryCollectorHandoverStuck = "OpenTelemetryCollectorHandoverStuck"
+	// AIMServiceReasonOpenTelemetryCollectorPending indicates AIM Engine
+	// holds back the serving workload until the OpenTelemetryCollector that
+	// injects the metrics sidecar exists, so the first pods get the sidecar.
+	AIMServiceReasonOpenTelemetryCollectorPending = "OpenTelemetryCollectorPending"
+	// AIMServiceReasonQueryMetricsNotListed indicates a user metric sets query
+	// without metricNames, so the collector sidecar forwards none of the
+	// metrics that the query reads (PodMetricsForwarded=False).
+	AIMServiceReasonQueryMetricsNotListed = "QueryMetricsNotListed"
 
 	// Scale-from-zero activation signal (ActivationMetricAvailable).
 	// AIMServiceReasonActivationMetricAvailable indicates the HPA reports the

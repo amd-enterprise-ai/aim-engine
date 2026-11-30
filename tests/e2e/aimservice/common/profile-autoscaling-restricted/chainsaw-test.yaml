@@ -5,7 +5,8 @@
 # An autoscaled predictor gets an OpenTelemetry collector sidecar that feeds
 # its pod metrics to KEDA. The test namespace enforces the Pod Security
 # Standard restricted, so the predictor pods are admitted only if the sidecar
-# and the inference container both comply:
+# and the inference container both comply. The operator must run with
+# scaleFromZero.restrictedCollectorSidecar=true (hack/kind/operator-values.yaml):
 #
 #   AIMRuntimeConfig default (restricted security contexts, as in the guide)
 #   AIMModel (aim-dummy image discovery -> CPU AIMProfile)

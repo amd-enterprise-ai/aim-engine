@@ -253,84 +253,80 @@ func DetectOpenTelemetryCollectorAPI(client discovery.DiscoveryInterface) (bool,
 	return detectOpenTelemetryCollectorAPI(client)
 }
 
-// FetchOTelCollector fetches the collector named after the predictor
-// Deployment, or returns an empty result when the cluster does not serve the
-// OpenTelemetryCollector API.
+// ManagesPredictorOTelCollector reports whether AIM Engine creates the
+// collector of autoscaled InferenceService predictors in place of KServe
+// (Helm value scaleFromZero.restrictedCollectorSidecar).
+func ManagesPredictorOTelCollector() bool {
+	return managesPredictorOTelCollector()
+}
+
+// FetchOTelCollector fetches the metadata of the collector named after the
+// Deployment whose pods inject it.
 func FetchOTelCollector(
 	ctx context.Context,
 	c client.Client,
-	service *aimv1alpha2.AIMService,
-	served bool,
+	namespace, name string,
 ) controllerutils.FetchResult[*metav1.PartialObjectMetadata] {
-	return fetchOTelCollector(ctx, c, service, served)
+	return fetchOTelCollector(ctx, c, namespace, name)
 }
 
-// PlanOTelCollector plans the hardened collector sidecar of an autoscaled
-// predictor, including the handover from a collector KServe created. Plan it
-// in the same pass as the InferenceService so the collector exists before
-// KServe creates predictor pods.
+// PlanOTelCollector plans the collector sidecar of the pods of deploymentName,
+// including the handover from a collector KServe created for the
+// InferenceService. Pass an empty inferenceService for an LLMInferenceService
+// workload.
 func PlanOTelCollector(
 	planResult *controllerutils.PlanResult,
 	service *aimv1alpha2.AIMService,
+	deploymentName string,
 	inferenceService controllerutils.FetchResult[*servingv1beta1.InferenceService],
 	collector controllerutils.FetchResult[*metav1.PartialObjectMetadata],
-	served bool,
 ) {
-	planOTelCollector(planResult, service, inferenceService, collector, served, time.Now())
+	planOTelCollector(planResult, service, deploymentName, inferenceService, collector, time.Now())
+}
+
+// OTelCollectorPending reports whether the service needs a collector that does
+// not exist yet or is still terminating, so a workload that does not exist yet
+// must wait for it.
+func OTelCollectorPending(
+	service *aimv1alpha2.AIMService,
+	collector controllerutils.FetchResult[*metav1.PartialObjectMetadata],
+) bool {
+	return otelCollectorPending(service, collector)
 }
 
 // OTelCollectorComponentHealth reports an autoscaled service whose pod metric
 // triggers cannot receive data (ConfigValid=False when the
 // OpenTelemetryCollector API is not served, Degraded when the collector stays
-// terminating). Returns a zero ComponentHealth otherwise.
+// terminating, Progressing while a new workload waits for it). Returns a zero
+// ComponentHealth otherwise.
 func OTelCollectorComponentHealth(
 	service *aimv1alpha2.AIMService,
 	served bool,
 	collector controllerutils.FetchResult[*metav1.PartialObjectMetadata],
+	workloadExists bool,
 ) controllerutils.ComponentHealth {
-	return otelCollectorComponentHealth(service, served, collector, time.Now())
+	return otelCollectorComponentHealth(service, served, collector, workloadExists, time.Now())
 }
 
 // ClearRecoveredOTelCollectorCondition removes the OpenTelemetryCollectorReady
-// condition once OTelCollectorComponentHealth reports nothing. Call it from
-// DecorateStatus.
+// condition once AIM Engine no longer manages the collector or
+// OTelCollectorComponentHealth reports nothing, keeping a failed apply until
+// the collector exists. Call it from DecorateStatus.
 func ClearRecoveredOTelCollectorCondition(
 	cm *controllerutils.ConditionManager,
 	service *aimv1alpha2.AIMService,
-	served bool,
+	managed, served bool,
 	collector controllerutils.FetchResult[*metav1.PartialObjectMetadata],
+	workloadExists bool,
 ) {
-	clearRecoveredOTelCollectorCondition(cm, service, served, collector, time.Now())
+	clearRecoveredOTelCollectorCondition(cm, service, managed, served, collector, workloadExists, time.Now())
 }
 
-// DetectScaledObjectAPI reports whether the API server serves the
-// keda.sh/v1alpha1 ScaledObject kind. A missing group version is a confident
-// "not installed" (false, nil); any other discovery failure is returned.
-func DetectScaledObjectAPI(client discovery.DiscoveryInterface) (bool, error) {
-	return detectScaledObjectAPI(client)
-}
-
-// FetchScaledObject fetches the metadata of the ScaledObject named after the
-// predictor Deployment, or returns an empty result when the cluster does not
-// serve the ScaledObject API.
-func FetchScaledObject(
-	ctx context.Context,
-	c client.Client,
-	service *aimv1alpha2.AIMService,
-	served bool,
-) controllerutils.FetchResult[*metav1.PartialObjectMetadata] {
-	return fetchScaledObject(ctx, c, service, served)
-}
-
-// PlanScaledObjectRemoval deletes the ScaledObject that the service controls
-// once the service no longer asks for one. Call it when PlanScaledObject
-// returns nil.
-func PlanScaledObjectRemoval(
-	planResult *controllerutils.PlanResult,
-	service *aimv1alpha2.AIMService,
-	scaledObject controllerutils.FetchResult[*metav1.PartialObjectMetadata],
-) {
-	planScaledObjectRemoval(planResult, service, scaledObject)
+// SetPodMetricsForwardedCondition publishes (or removes) the informational
+// PodMetricsForwarded condition for user metrics that set query without
+// metricNames. Call it from DecorateStatus.
+func SetPodMetricsForwardedCondition(cm *controllerutils.ConditionManager, service *aimv1alpha2.AIMService) {
+	setPodMetricsForwardedCondition(cm, service)
 }
 
 // ComputeRuntimeStatus derives replica counts and the formatted Replicas

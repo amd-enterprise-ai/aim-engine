@@ -392,9 +392,16 @@ const (
 	EnvAIMKEDAOTelScalerAddress = "AIM_KEDA_OTEL_SCALER_ADDRESS"
 
 	// EnvAIMKEDAOTelReceiverEndpoint overrides the keda-otel-add-on OTLP
-	// receiver endpoint that predictor metric collector sidecars export to.
-	// Format host:port.
+	// receiver endpoint that the metric collector sidecars AIM Engine creates
+	// export to. Format host:port.
 	EnvAIMKEDAOTelReceiverEndpoint = "AIM_KEDA_OTEL_RECEIVER_ENDPOINT"
+
+	// EnvAIMRestrictedCollectorSidecar makes AIM Engine create the
+	// OpenTelemetryCollector of autoscaled InferenceService predictors in
+	// place of KServe, with the sidecar security context that the Pod Security
+	// Standard restricted requires. Parsed with strconv.ParseBool; unset or
+	// false leaves the collector to KServe.
+	EnvAIMRestrictedCollectorSidecar = "AIM_RESTRICTED_COLLECTOR_SIDECAR"
 
 	// EnvAIMCooldownSecondsPerGiMemory tunes the per-GiB multiplier used
 	// to derive scale-to-zero cooldownPeriod from the predictor's memory

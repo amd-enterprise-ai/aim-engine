@@ -96,12 +96,11 @@ type AIMServicePodMetric struct {
 	// +optional
 	ServerAddress string `json:"serverAddress,omitempty"`
 
-	// MetricNames lists scraped pod metrics that the collector sidecar forwards
-	// to the KEDA OpenTelemetry scaler, in addition to the metric that the query
-	// reads. If query is not set, the first name is the query. The collector
-	// forwards all scraped metrics only when a metric omits metricNames and its
-	// query is not a metric name, optionally with a {label="value"} selector and
-	// wrapped in sum, avg, min, max or count.
+	// MetricNames lists the scraped pod metrics that the collector sidecar
+	// forwards to the KEDA OpenTelemetry scaler. List every metric that the
+	// query reads: the sidecar forwards no other metric, so a metric with a
+	// query but no metricNames receives no data (PodMetricsForwarded=False).
+	// If query is not set, the first name is the query.
 	// Example: ["vllm:num_requests_running"]
 	// +optional
 	MetricNames []string `json:"metricNames,omitempty"`

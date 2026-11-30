@@ -109,6 +109,8 @@ env_block = (
     f"{child_indent}  value: {{{{ .Values.scaleFromZero.scalerAddress | quote }}}}\n"
     f"{child_indent}- name: AIM_KEDA_OTEL_RECEIVER_ENDPOINT\n"
     f"{child_indent}  value: {{{{ .Values.scaleFromZero.receiverEndpoint | quote }}}}\n"
+    f"{child_indent}- name: AIM_RESTRICTED_COLLECTOR_SIDECAR\n"
+    f"{child_indent}  value: {{{{ .Values.scaleFromZero.restrictedCollectorSidecar | quote }}}}\n"
     f"{child_indent}- name: AIM_COOLDOWN_SECONDS_PER_GI_MEMORY\n"
     f"{child_indent}  value: {{{{ .Values.scaleFromZero.cooldownSecondsPerGiMemory | quote }}}}\n"
     f"{child_indent}- name: AIM_GATEWAY_ACTIVATION_SCOPE\n"

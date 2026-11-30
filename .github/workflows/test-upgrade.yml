@@ -584,11 +584,13 @@ jobs:
           if [[ "${{ matrix.crds_install }}" == helm ]]; then
             # The command of docs/docs/admin/upgrading.md#5-upgrade-the-operator.
             # --reuse-values keeps the baseline image, so set the one built in this run.
+            # restrictedCollectorSidecar covers the takeover of KServe's collector.
             helm upgrade aim-engine dist/chart \
               --namespace aim-system \
               --reuse-values \
               --set manager.image.repository="${CANDIDATE_IMAGE_REPOSITORY}" \
-              --set manager.image.tag="${CANDIDATE_IMAGE_TAG}"
+              --set manager.image.tag="${CANDIDATE_IMAGE_TAG}" \
+              --set scaleFromZero.restrictedCollectorSidecar=true
           else
             helm upgrade aim-engine dist/chart \
               --namespace aim-system \
@@ -601,7 +603,8 @@ jobs:
               --set manager.runtimeProjectionMode=Both \
               --set acceleratorDetector.enable=false \
               --set clusterModelSource.enable=false \
-              --set scaleFromZero.gatewayProvider=none
+              --set scaleFromZero.gatewayProvider=none \
+              --set scaleFromZero.restrictedCollectorSidecar=true
           fi
 
       - name: Check the release manifest names AIMClusterRuntimeConfig at v1alpha2

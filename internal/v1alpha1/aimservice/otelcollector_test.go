@@ -25,6 +25,7 @@ package aimservice
 import (
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -84,10 +85,9 @@ func TestOTelCollectorMetricNames(t *testing.T) {
 	noTarget.PodMetric.Target = nil
 
 	tests := []struct {
-		name       string
-		service    *aimv1alpha2.AIMService
-		wantNeeded bool
-		wantNames  []string
+		name      string
+		service   *aimv1alpha2.AIMService
+		wantNames []string
 	}{
 		{
 			name:    "fixed replicas",
@@ -102,28 +102,18 @@ func TestOTelCollectorMetricNames(t *testing.T) {
 			service: autoscaledService(noTarget),
 		},
 		{
-			name:       "declared names are forwarded",
-			service:    autoscaledService(podMetric("vllm:num_requests_running", "vllm:num_requests_running")),
-			wantNeeded: true,
-			wantNames:  []string{"vllm:num_requests_running"},
+			name:      "declared names are forwarded",
+			service:   autoscaledService(podMetric("vllm:num_requests_running", "vllm:num_requests_running")),
+			wantNames: []string{"vllm:num_requests_running"},
 		},
 		{
-			name:       "the metric of a bare query is forwarded",
-			service:    autoscaledService(podMetric("vllm:num_requests_running")),
-			wantNeeded: true,
-			wantNames:  []string{"vllm:num_requests_running"},
+			name:    "a query-only metric forwards nothing",
+			service: autoscaledService(podMetric("vllm:num_requests_running")),
 		},
 		{
-			name:       "the metric of an aggregated query with labels is forwarded",
-			service:    autoscaledService(podMetric(`avg(vllm:kv_cache_usage_perc{model_name="m"})`)),
-			wantNeeded: true,
-			wantNames:  []string{"vllm:kv_cache_usage_perc"},
-		},
-		{
-			name:       "declared names and the queried metric are combined",
-			service:    autoscaledService(podMetric("a", "b")),
-			wantNeeded: true,
-			wantNames:  []string{"b", "a"},
+			name:      "only declared names are forwarded, not the queried metric",
+			service:   autoscaledService(podMetric("a", "b")),
+			wantNames: []string{"b"},
 		},
 		{
 			name: "names across metrics are deduplicated",
@@ -131,67 +121,41 @@ func TestOTelCollectorMetricNames(t *testing.T) {
 				podMetric("a", "a", "b"),
 				podMetric("b", "b", "c"),
 			),
-			wantNeeded: true,
-			wantNames:  []string{"a", "b", "c"},
+			wantNames: []string{"a", "b", "c"},
 		},
 		{
-			name:       "an unreadable query with declared names forwards those names",
-			service:    autoscaledService(podMetric(`sum(rate(vllm:request_success_total[1m]))`, "vllm:request_success_total")),
-			wantNeeded: true,
-			wantNames:  []string{"vllm:request_success_total"},
-		},
-		{
-			name: "an unreadable query-only metric forwards every scraped metric",
+			name: "a query-only metric next to a declared one",
 			service: autoscaledService(
 				podMetric("a", "a"),
 				podMetric(`sum(rate(vllm:request_success_total[1m]))`),
 			),
-			wantNeeded: true,
+			wantNames: []string{"a"},
 		},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			names, needed := otelCollectorMetricNames(tt.service)
-			if needed != tt.wantNeeded {
-				t.Fatalf("needed = %v, want %v", needed, tt.wantNeeded)
-			}
-			if !reflect.DeepEqual(names, tt.wantNames) {
+			if names := otelCollectorMetricNames(tt.service); !reflect.DeepEqual(names, tt.wantNames) {
 				t.Errorf("names = %v, want %v", names, tt.wantNames)
 			}
 		})
 	}
 }
 
-func TestQueryMetricName(t *testing.T) {
-	tests := []struct {
-		query  string
-		want   string
-		wantOK bool
-	}{
-		{query: "vllm:num_requests_running", want: "vllm:num_requests_running", wantOK: true},
-		{query: ` sum(vllm:num_requests_running{namespace="ns",deployment="d"}) `, want: "vllm:num_requests_running", wantOK: true},
-		{query: `x{a="b"}`, want: "x", wantOK: true},
-		{query: "count(x)", want: "x", wantOK: true},
-		// The add-on strips each aggregation in the order sum, avg, min, max,
-		// count, so it reads sum(avg(x)) but not avg(sum(x)).
-		{query: "sum(avg(x))", want: "x", wantOK: true},
-		{query: "avg(sum(x))"},
-		{query: "rate(x[1m])"},
-		{query: "x {a=b}"},
-		{query: "{a=b}"},
-		{query: "x{a=b"},
-		{query: "x}"},
-		{query: "x}{"},
-		{query: ""},
+func TestQueryOnlyMetrics(t *testing.T) {
+	noTarget := podMetric("q")
+	noTarget.PodMetric.Target = nil
+	service := autoscaledService(
+		podMetric("a", "a"),
+		podMetric("vllm:num_requests_running"),
+		noTarget,
+		podMetric(`sum(rate(vllm:request_success_total[1m]))`),
+	)
+	if got, want := queryOnlyMetrics(service), []int{1, 3}; !reflect.DeepEqual(got, want) {
+		t.Errorf("queryOnlyMetrics = %v, want %v", got, want)
 	}
-	for _, tt := range tests {
-		t.Run(tt.query, func(t *testing.T) {
-			got, ok := queryMetricName(tt.query)
-			if got != tt.want || ok != tt.wantOK {
-				t.Errorf("queryMetricName(%q) = (%q, %v), want (%q, %v)", tt.query, got, ok, tt.want, tt.wantOK)
-			}
-		})
+	if got := queryOnlyMetrics(NewService("svc").Build()); got != nil {
+		t.Errorf("fixed-replica service: queryOnlyMetrics = %v, want none", got)
 	}
 }
 
@@ -258,15 +222,10 @@ func TestBuildOTelCollector(t *testing.T) {
 	}
 }
 
-func TestBuildOTelCollector_ForwardsEverythingForUnreadableQueryOnlyMetrics(t *testing.T) {
-	service := autoscaledService(podMetric(`sum(rate(vllm:num_requests_running[1m]))`))
-	config := mustNestedMap(t, buildOTelCollector(service, "isvc-predictor").Object, "spec", "config")
-	if _, found, _ := unstructured.NestedMap(config, "processors", "filter/metrics"); found {
-		t.Error("an unreadable query-only metric must not configure a metric filter")
-	}
-	processors, _, _ := unstructured.NestedStringSlice(config, "service", "pipelines", "metrics", "processors")
-	if !reflect.DeepEqual(processors, []string{"resourcedetection/env", "transform"}) {
-		t.Errorf("pipeline processors = %v", processors)
+func TestBuildOTelCollector_NoneForQueryOnlyMetrics(t *testing.T) {
+	service := autoscaledService(podMetric("vllm:num_requests_running"))
+	if got := buildOTelCollector(service, "isvc-predictor"); got != nil {
+		t.Errorf("a service whose metrics all omit metricNames must not get a collector, got %v", got.Object)
 	}
 }
 
@@ -350,7 +309,6 @@ func TestPlanOTelCollector(t *testing.T) {
 	tests := []struct {
 		name        string
 		service     *aimv1alpha2.AIMService
-		served      bool
 		isvc        controllerutils.FetchResult[*servingv1beta1.InferenceService]
 		observed    controllerutils.FetchResult[*metav1.PartialObjectMetadata]
 		wantApply   bool
@@ -358,15 +316,8 @@ func TestPlanOTelCollector(t *testing.T) {
 		wantRequeue time.Duration
 	}{
 		{
-			name:     "API not served",
-			service:  service,
-			isvc:     isvcNotFound,
-			observed: controllerutils.FetchResult[*metav1.PartialObjectMetadata]{},
-		},
-		{
-			name:      "first reconcile creates the collector before the InferenceService",
+			name:      "first reconcile creates the collector",
 			service:   service,
-			served:    true,
 			isvc:      isvcNotFound,
 			observed:  controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Error: notFound},
 			wantApply: true,
@@ -374,35 +325,30 @@ func TestPlanOTelCollector(t *testing.T) {
 		{
 			name:     "no collector needed and none present",
 			service:  fixed,
-			served:   true,
 			isvc:     isvc(false),
 			observed: controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Error: notFound},
 		},
 		{
 			name:     "collector fetch error",
 			service:  service,
-			served:   true,
 			isvc:     isvc(false),
 			observed: controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Error: transient},
 		},
 		{
 			name:     "InferenceService fetch error",
 			service:  service,
-			served:   true,
 			isvc:     controllerutils.FetchResult[*servingv1beta1.InferenceService]{Error: transient},
 			observed: collector(kserveOwner),
 		},
 		{
 			name:     "KServe still manages its collector",
 			service:  service,
-			served:   true,
 			isvc:     isvc(true),
 			observed: collector(kserveOwner),
 		},
 		{
 			name:        "handover deletes the KServe collector and waits",
 			service:     service,
-			served:      true,
 			isvc:        isvc(false),
 			observed:    collector(kserveOwner),
 			wantDelete:  true,
@@ -411,7 +357,6 @@ func TestPlanOTelCollector(t *testing.T) {
 		{
 			name:       "KServe collector is removed when no longer needed",
 			service:    fixed,
-			served:     true,
 			isvc:       isvc(false),
 			observed:   collector(kserveOwner),
 			wantDelete: true,
@@ -419,7 +364,6 @@ func TestPlanOTelCollector(t *testing.T) {
 		{
 			name:        "handover waits for the finalizer",
 			service:     service,
-			served:      true,
 			isvc:        isvc(false),
 			observed:    terminating(kserveOwner, 30*time.Second),
 			wantRequeue: otelCollectorHandoverTimeout - 30*time.Second,
@@ -427,7 +371,6 @@ func TestPlanOTelCollector(t *testing.T) {
 		{
 			name:        "stuck handover is re-observed every recheck interval",
 			service:     service,
-			served:      true,
 			isvc:        isvc(false),
 			observed:    terminating(kserveOwner, 10*time.Minute),
 			wantRequeue: otelCollectorStuckRecheck,
@@ -435,14 +378,12 @@ func TestPlanOTelCollector(t *testing.T) {
 		{
 			name:     "terminating collector that is no longer needed",
 			service:  fixed,
-			served:   true,
 			isvc:     isvc(false),
 			observed: terminating(aimOwner, 30*time.Second),
 		},
 		{
 			name:      "owned collector is kept up to date",
 			service:   service,
-			served:    true,
 			isvc:      isvc(false),
 			observed:  collector(aimOwner),
 			wantApply: true,
@@ -450,7 +391,6 @@ func TestPlanOTelCollector(t *testing.T) {
 		{
 			name:       "owned collector is removed when no longer needed",
 			service:    fixed,
-			served:     true,
 			isvc:       isvc(false),
 			observed:   collector(aimOwner),
 			wantDelete: true,
@@ -458,7 +398,6 @@ func TestPlanOTelCollector(t *testing.T) {
 		{
 			name:      "foreign collector surfaces through the apply conflict",
 			service:   service,
-			served:    true,
 			isvc:      isvc(false),
 			observed:  collector(foreignOwner),
 			wantApply: true,
@@ -466,7 +405,6 @@ func TestPlanOTelCollector(t *testing.T) {
 		{
 			name:     "foreign collector is left alone when not needed",
 			service:  fixed,
-			served:   true,
 			isvc:     isvc(false),
 			observed: collector(foreignOwner),
 		},
@@ -475,9 +413,12 @@ func TestPlanOTelCollector(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var plan controllerutils.PlanResult
-			planOTelCollector(&plan, tt.service, tt.isvc, tt.observed, tt.served, now)
+			planOTelCollector(&plan, tt.service, collectorName, tt.isvc, tt.observed, now)
 
-			if got := countOTelCollectors(plan.GetToApply()); got != boolToInt(tt.wantApply) {
+			if got := countOTelCollectors(plan.GetToApply()); got != 0 {
+				t.Errorf("collectors in the fail-fast apply bucket = %d, want 0", got)
+			}
+			if got := countOTelCollectors(plan.GetToApplyWithForceBestEffort()); got != boolToInt(tt.wantApply) {
 				t.Errorf("applied collectors = %d, want apply %v", got, tt.wantApply)
 			}
 			if got := countOTelCollectors(plan.GetToDelete()); got != boolToInt(tt.wantDelete) {
@@ -507,15 +448,66 @@ func boolToInt(b bool) int {
 	return 0
 }
 
+func TestPlanOTelCollector_LLMInferenceServiceWorkload(t *testing.T) {
+	service := autoscaledService(validVLLMMetric())
+	notFound := apierrors.NewNotFound(schema.GroupResource{Group: "opentelemetry.io", Resource: "opentelemetrycollectors"}, "isvc-kserve")
+
+	var plan controllerutils.PlanResult
+	planOTelCollector(&plan, service, "isvc-kserve",
+		controllerutils.FetchResult[*servingv1beta1.InferenceService]{},
+		controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Error: notFound},
+		time.Now())
+	applied := plan.GetToApplyWithForceBestEffort()
+	if len(applied) != 1 || applied[0].GetName() != "isvc-kserve" {
+		t.Fatalf("expected the collector isvc-kserve, got %v", applied)
+	}
+}
+
+func TestOTelCollectorPending(t *testing.T) {
+	service := autoscaledService(validVLLMMetric())
+	notFound := controllerutils.FetchResult[*metav1.PartialObjectMetadata]{
+		Error: apierrors.NewNotFound(schema.GroupResource{Resource: "opentelemetrycollectors"}, "x"),
+	}
+	present := controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Value: newOTelCollectorMetadata()}
+	terminatingObj := newOTelCollectorMetadata()
+	terminatingObj.DeletionTimestamp = ptr.To(metav1.Now())
+	terminating := controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Value: terminatingObj}
+	fetchErr := controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Error: errors.New("boom")}
+
+	tests := []struct {
+		name     string
+		service  *aimv1alpha2.AIMService
+		observed controllerutils.FetchResult[*metav1.PartialObjectMetadata]
+		want     bool
+	}{
+		{"not created yet", service, notFound, true},
+		{"terminating", service, terminating, true},
+		{"present", service, present, false},
+		{"fetch error", service, fetchErr, false},
+		{"not needed", NewService("svc").Build(), notFound, false},
+		{"query-only metrics need none", autoscaledService(podMetric("vllm:num_requests_running")), notFound, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := otelCollectorPending(tt.service, tt.observed); got != tt.want {
+				t.Errorf("otelCollectorPending = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 func TestOTelCollectorComponentHealth(t *testing.T) {
 	service := autoscaledService(validVLLMMetric())
 	now := time.Date(2026, 11, 27, 12, 0, 0, 0, time.UTC)
+	notFound := controllerutils.FetchResult[*metav1.PartialObjectMetadata]{
+		Error: apierrors.NewNotFound(schema.GroupResource{Resource: "opentelemetrycollectors"}, "x"),
+	}
 
-	if got := otelCollectorComponentHealth(NewService("svc").Build(), false, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, now); got.Component != "" {
+	if got := otelCollectorComponentHealth(NewService("svc").Build(), false, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, true, now); got.Component != "" {
 		t.Errorf("fixed-replica service must not report collector health, got %+v", got)
 	}
 
-	unavailable := otelCollectorComponentHealth(service, false, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, now)
+	unavailable := otelCollectorComponentHealth(service, false, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, true, now)
 	if unavailable.Component != ComponentOpenTelemetryCollector {
 		t.Fatalf("component = %q", unavailable.Component)
 	}
@@ -530,14 +522,19 @@ func TestOTelCollectorComponentHealth(t *testing.T) {
 		t.Errorf("missing API must be an invalid-spec error, got %v", unavailable.Errors[0])
 	}
 
-	fetchErr := otelCollectorComponentHealth(service, true, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Error: errors.New("boom")}, now)
+	fetchErr := otelCollectorComponentHealth(service, true, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Error: errors.New("boom")}, true, now)
 	if fetchErr.Component != ComponentOpenTelemetryCollector || len(fetchErr.Errors) != 1 {
 		t.Errorf("fetch error must be reported, got %+v", fetchErr)
 	}
 
-	notFound := apierrors.NewNotFound(schema.GroupResource{Resource: "opentelemetrycollectors"}, "x")
-	if got := otelCollectorComponentHealth(service, true, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Error: notFound}, now); got.Component != "" {
-		t.Errorf("a not-yet-created collector is not a problem, got %+v", got)
+	if got := otelCollectorComponentHealth(service, true, notFound, true, now); got.Component != "" {
+		t.Errorf("a missing collector of an existing workload is applied without gating Ready, got %+v", got)
+	}
+	pending := otelCollectorComponentHealth(service, true, notFound, false, now)
+	if pending.State != constants.AIMStatusProgressing ||
+		pending.Reason != aimv1alpha1.AIMServiceReasonOpenTelemetryCollectorPending ||
+		len(pending.Errors) != 0 {
+		t.Errorf("a new workload waiting for its collector must be Progressing without errors, got %+v", pending)
 	}
 
 	terminating := func(deletedAgo time.Duration) controllerutils.FetchResult[*metav1.PartialObjectMetadata] {
@@ -546,10 +543,10 @@ func TestOTelCollectorComponentHealth(t *testing.T) {
 		obj.DeletionTimestamp = ptr.To(metav1.NewTime(now.Add(-deletedAgo)))
 		return controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Value: obj}
 	}
-	if got := otelCollectorComponentHealth(service, true, terminating(30*time.Second), now); got.Component != "" {
+	if got := otelCollectorComponentHealth(service, true, terminating(30*time.Second), true, now); got.Component != "" {
 		t.Errorf("a handover within the timeout is not a problem, got %+v", got)
 	}
-	stuck := otelCollectorComponentHealth(service, true, terminating(otelCollectorHandoverTimeout), now)
+	stuck := otelCollectorComponentHealth(service, true, terminating(otelCollectorHandoverTimeout), true, now)
 	if stuck.Component != ComponentOpenTelemetryCollector ||
 		stuck.State != constants.AIMStatusDegraded ||
 		stuck.Reason != aimv1alpha1.AIMServiceReasonOpenTelemetryCollectorHandoverStuck {
@@ -558,28 +555,65 @@ func TestOTelCollectorComponentHealth(t *testing.T) {
 	if len(stuck.Errors) != 0 {
 		t.Errorf("a stuck handover must not block apply, got errors %v", stuck.Errors)
 	}
-	if got := otelCollectorComponentHealth(NewService("svc").Build(), true, terminating(time.Hour), now); got.Component != "" {
+	if got := otelCollectorComponentHealth(NewService("svc").Build(), true, terminating(time.Hour), true, now); got.Component != "" {
 		t.Errorf("a service that needs no collector must not report a stuck one, got %+v", got)
 	}
 }
 
 func TestClearRecoveredOTelCollectorCondition(t *testing.T) {
-	condType := ComponentOpenTelemetryCollector + controllerutils.ComponentConditionSuffix
 	service := autoscaledService(validVLLMMetric())
 	now := time.Now()
+	notFound := controllerutils.FetchResult[*metav1.PartialObjectMetadata]{
+		Error: apierrors.NewNotFound(schema.GroupResource{Resource: "opentelemetrycollectors"}, "x"),
+	}
+	present := controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Value: newOTelCollectorMetadata()}
 
-	clearRecoveredOTelCollectorCondition(nil, service, true, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, now)
+	clearRecoveredOTelCollectorCondition(nil, service, true, true, present, true, now)
 
 	cm := controllerutils.NewConditionManager(nil)
-	cm.MarkFalse(condType, aimv1alpha1.AIMServiceReasonOpenTelemetryCollectorUnavailable, "missing")
-	clearRecoveredOTelCollectorCondition(cm, service, false, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, now)
-	if cm.Get(condType) == nil {
+	cm.MarkFalse(otelCollectorConditionType, aimv1alpha1.AIMServiceReasonOpenTelemetryCollectorUnavailable, "missing")
+	clearRecoveredOTelCollectorCondition(cm, service, true, false, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, true, now)
+	if cm.Get(otelCollectorConditionType) == nil {
 		t.Fatal("condition must stay while the API is missing")
 	}
-
-	clearRecoveredOTelCollectorCondition(cm, service, true, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, now)
-	if cm.Get(condType) != nil {
+	clearRecoveredOTelCollectorCondition(cm, service, true, true, present, true, now)
+	if cm.Get(otelCollectorConditionType) != nil {
 		t.Error("condition must be removed once the problem is resolved")
+	}
+
+	cm.MarkFalse(otelCollectorConditionType, controllerutils.ReasonApplyFailed, "quota exceeded")
+	clearRecoveredOTelCollectorCondition(cm, service, true, true, notFound, true, now)
+	if cm.Get(otelCollectorConditionType) == nil {
+		t.Fatal("a failed apply must stay reported while the collector does not exist")
+	}
+	clearRecoveredOTelCollectorCondition(cm, service, true, true, present, true, now)
+	if cm.Get(otelCollectorConditionType) != nil {
+		t.Error("a failed apply must be cleared once the collector exists")
+	}
+
+	cm.MarkFalse(otelCollectorConditionType, controllerutils.ReasonApplyFailed, "quota exceeded")
+	clearRecoveredOTelCollectorCondition(cm, service, false, true, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, true, now)
+	if cm.Get(otelCollectorConditionType) != nil {
+		t.Error("the condition must be removed once AIM Engine no longer manages the collector")
+	}
+}
+
+func TestSetPodMetricsForwardedCondition(t *testing.T) {
+	setPodMetricsForwardedCondition(nil, autoscaledService(podMetric("q")))
+
+	cm := controllerutils.NewConditionManager(nil)
+	setPodMetricsForwardedCondition(cm, autoscaledService(podMetric("a", "a"), podMetric("vllm:num_requests_running")))
+	cond := cm.Get(aimv1alpha1.AIMServiceConditionPodMetricsForwarded)
+	if cond == nil || cond.Status != metav1.ConditionFalse || cond.Reason != aimv1alpha1.AIMServiceReasonQueryMetricsNotListed {
+		t.Fatalf("condition = %+v, want False/%s", cond, aimv1alpha1.AIMServiceReasonQueryMetricsNotListed)
+	}
+	if !strings.Contains(cond.Message, "spec.autoScaling.metrics[1]") || strings.Contains(cond.Message, "metrics[0]") {
+		t.Errorf("message must name only the query-only metric, got %q", cond.Message)
+	}
+
+	setPodMetricsForwardedCondition(cm, autoscaledService(podMetric("a", "a")))
+	if cm.Get(aimv1alpha1.AIMServiceConditionPodMetricsForwarded) != nil {
+		t.Error("condition must be removed once every metric lists metricNames")
 	}
 }
 

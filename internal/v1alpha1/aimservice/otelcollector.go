@@ -26,7 +26,8 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -104,131 +105,68 @@ func kedaOTelReceiverEndpoint() string {
 	return constants.DefaultKEDAOTelReceiverEndpoint
 }
 
-// otelCollectorMetricNames reports whether the service needs a collector
-// sidecar and which scraped metrics it forwards. A collector is needed when at
-// least one user metric resolves to a ScaledObject trigger, since only those
-// read pod metrics from the scaler. The collector forwards the declared
-// metricNames and the metric that each trigger query reads. It forwards every
-// scraped metric (nil names) only when a trigger declares no metricNames and
-// its query names no metric, because the metric the scaler reads is not known.
-func otelCollectorMetricNames(service *aimv1alpha2.AIMService) (names []string, needed bool) {
-	forwardAll := false
-	seen := map[string]bool{}
-	add := func(name string) {
-		if !seen[name] {
-			seen[name] = true
-			names = append(names, name)
-		}
-	}
+// managesPredictorOTelCollector reports whether AIM Engine creates the
+// collector of autoscaled InferenceService predictors instead of KServe, as
+// set by EnvAIMRestrictedCollectorSidecar. AIM Engine always creates the
+// collector of an LLMInferenceService workload, for which KServe creates none.
+func managesPredictorOTelCollector() bool {
+	enabled, _ := strconv.ParseBool(os.Getenv(constants.EnvAIMRestrictedCollectorSidecar))
+	return enabled
+}
+
+// otelCollectorMetricNames returns the scraped metrics that the collector
+// forwards: the metricNames of each user metric that resolves to a
+// ScaledObject trigger. As with the collector KServe creates, the service
+// needs a collector only when at least one such metric declares metricNames.
+func otelCollectorMetricNames(service *aimv1alpha2.AIMService) []string {
+	var names []string
 	for _, metric := range collectUserMetrics(service) {
 		if buildUserMetricTrigger(metric, service.Namespace, "") == nil {
 			continue
 		}
-		needed = true
-		declared := metric.PodMetric.Metric.MetricNames
-		for _, name := range declared {
-			add(name)
-		}
-		if name, ok := queryMetricName(userMetricQuery(metric.PodMetric.Metric, service.Namespace, "")); ok {
-			add(name)
-		} else if len(declared) == 0 {
-			forwardAll = true
+		for _, name := range metric.PodMetric.Metric.MetricNames {
+			if !slices.Contains(names, name) {
+				names = append(names, name)
+			}
 		}
 	}
-	if forwardAll {
-		return nil, needed
-	}
-	return names, needed
+	return names
 }
 
-// otelAddOnAggregations are the functions that may wrap a keda-otel-add-on
-// metric query, in the order the add-on strips them.
-var otelAddOnAggregations = []string{"sum", "avg", "min", "max", "count"}
-
-// prometheusMetricName matches a Prometheus metric name, the form in which the
-// collector's Prometheus receiver names scraped metrics.
-var prometheusMetricName = regexp.MustCompile(`^[a-zA-Z_:][a-zA-Z0-9_:]*$`)
-
-// queryMetricName returns the metric that the keda-otel-add-on reads for a
-// query, following the add-on's parser: after trimming, it strips each
-// aggregation that wraps the whole query, and the metric name is the text
-// before the label selector, or the whole query without one. ok is false when
-// that text is not a metric name, or the braces do not form a selector.
-func queryMetricName(query string) (name string, ok bool) {
-	q := strings.TrimSpace(query)
-	for _, fn := range otelAddOnAggregations {
-		if strings.HasPrefix(q, fn+"(") && strings.HasSuffix(q, ")") {
-			q = strings.TrimSuffix(strings.TrimPrefix(q, fn+"("), ")")
+// queryOnlyMetrics returns the indexes in spec.autoScaling.metrics of the
+// metrics that resolve to a trigger through query alone. The collector
+// forwards only metricNames, so the triggers of these metrics receive no data.
+func queryOnlyMetrics(service *aimv1alpha2.AIMService) []int {
+	var indexes []int
+	for i, metric := range collectUserMetrics(service) {
+		if buildUserMetricTrigger(metric, service.Namespace, "") != nil &&
+			len(metric.PodMetric.Metric.MetricNames) == 0 {
+			indexes = append(indexes, i)
 		}
 	}
-	first, last := strings.Index(q, "{"), strings.LastIndex(q, "}")
-	switch {
-	case first == -1 && last == -1:
-		name = q
-	case first == -1 || last < first:
-		return "", false
-	default:
-		name = q[:first]
-	}
-	if !prometheusMetricName.MatchString(name) {
-		return "", false
-	}
-	return name, true
+	return indexes
 }
 
 // buildOTelCollector returns the sidecar-mode OpenTelemetryCollector that the
-// OpenTelemetry Operator injects into the predictor pods of deploymentName, or
-// nil when the service needs no collector. The predictor carries the
+// OpenTelemetry Operator injects into the serving pods of deploymentName, or
+// nil when the service needs no collector. The pods carry the
 // sidecar.opentelemetry.io/inject annotation naming this collector.
 //
 // The sidecar container gets the container settings that the Pod Security
 // Standard restricted requires, so autoscaled services can run in namespaces
 // that enforce it. The non-root user and the seccomp profile come from the
-// predictor's Pod security context, as for the inference container; a
-// container-level seccomp profile would make OpenShift's anyuid SCC refuse the
-// Pod. In sidecar mode the operator applies spec.securityContext to the
-// injected container and ignores spec.podSecurityContext.
+// Pod security context, as for the inference container; a container-level
+// seccomp profile would make OpenShift's anyuid SCC refuse the Pod. In sidecar
+// mode the operator applies spec.securityContext to the injected container and
+// ignores spec.podSecurityContext.
 func buildOTelCollector(service *aimv1alpha2.AIMService, deploymentName string) *unstructured.Unstructured {
-	metricNames, needed := otelCollectorMetricNames(service)
-	if !needed {
+	metricNames := otelCollectorMetricNames(service)
+	if len(metricNames) == 0 {
 		return nil
 	}
-
-	processors := map[string]interface{}{
-		"resourcedetection/env": map[string]interface{}{
-			"detectors": []interface{}{"env"},
-			"timeout":   "2s",
-			"override":  false,
-		},
-		// The scaler queries scope series by these labels; see scopedMetricQuery.
-		"transform": map[string]interface{}{
-			"metric_statements": []interface{}{
-				map[string]interface{}{
-					"context": "datapoint",
-					"statements": []interface{}{
-						`set(attributes["namespace"], resource.attributes["k8s.namespace.name"])`,
-						`set(attributes["deployment"], resource.attributes["k8s.deployment.name"])`,
-						`set(attributes["pod"], resource.attributes["k8s.pod.name"])`,
-					},
-				},
-			},
-		},
-	}
-	pipelineProcessors := []interface{}{"resourcedetection/env", "transform"}
-	if len(metricNames) > 0 {
-		names := make([]interface{}, len(metricNames))
-		for i, name := range metricNames {
-			names[i] = name
-		}
-		processors["filter/metrics"] = map[string]interface{}{
-			"metrics": map[string]interface{}{
-				"include": map[string]interface{}{
-					"match_type":   "strict",
-					"metric_names": names,
-				},
-			},
-		}
-		pipelineProcessors = append(pipelineProcessors, "filter/metrics")
+	names := make([]interface{}, len(metricNames))
+	for i, name := range metricNames {
+		names[i] = name
 	}
 
 	serviceLabelValue, _ := utils.SanitizeLabelValue(service.Name)
@@ -273,7 +211,34 @@ func buildOTelCollector(service *aimv1alpha2.AIMService, deploymentName string) 
 					},
 				},
 			},
-			"processors": processors,
+			"processors": map[string]interface{}{
+				"resourcedetection/env": map[string]interface{}{
+					"detectors": []interface{}{"env"},
+					"timeout":   "2s",
+					"override":  false,
+				},
+				// The scaler queries scope series by these labels; see scopedMetricQuery.
+				"transform": map[string]interface{}{
+					"metric_statements": []interface{}{
+						map[string]interface{}{
+							"context": "datapoint",
+							"statements": []interface{}{
+								`set(attributes["namespace"], resource.attributes["k8s.namespace.name"])`,
+								`set(attributes["deployment"], resource.attributes["k8s.deployment.name"])`,
+								`set(attributes["pod"], resource.attributes["k8s.pod.name"])`,
+							},
+						},
+					},
+				},
+				"filter/metrics": map[string]interface{}{
+					"metrics": map[string]interface{}{
+						"include": map[string]interface{}{
+							"match_type":   "strict",
+							"metric_names": names,
+						},
+					},
+				},
+			},
 			"exporters": map[string]interface{}{
 				"otlp": map[string]interface{}{
 					"endpoint":    kedaOTelReceiverEndpoint(),
@@ -287,7 +252,7 @@ func buildOTelCollector(service *aimv1alpha2.AIMService, deploymentName string) 
 				"pipelines": map[string]interface{}{
 					"metrics": map[string]interface{}{
 						"receivers":  []interface{}{"prometheus"},
-						"processors": pipelineProcessors,
+						"processors": []interface{}{"resourcedetection/env", "transform", "filter/metrics"},
 						"exporters":  []interface{}{"otlp"},
 					},
 				},
@@ -307,51 +272,45 @@ func newOTelCollectorMetadata() *metav1.PartialObjectMetadata {
 	return collector
 }
 
-// fetchOTelCollector fetches the metadata of the collector named after the
-// predictor Deployment. It returns an empty result when the cluster does not
-// serve the OpenTelemetryCollector API.
+// fetchOTelCollector fetches the metadata of the collector with the given
+// name, the name of the Deployment whose pods inject it.
 func fetchOTelCollector(
 	ctx context.Context,
 	c client.Client,
-	service *aimv1alpha2.AIMService,
-	served bool,
+	namespace, name string,
 ) controllerutils.FetchResult[*metav1.PartialObjectMetadata] {
-	if !served {
-		return controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}
-	}
-	isvcName, err := GenerateInferenceServiceName(service.Name, service.Namespace)
-	if err != nil {
-		return controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Error: err}
-	}
-	return controllerutils.Fetch(ctx, c, client.ObjectKey{
-		Namespace: service.Namespace,
-		Name:      isvcName + constants.PredictorServiceSuffix,
-	}, newOTelCollectorMetadata())
+	return controllerutils.Fetch(ctx, c, client.ObjectKey{Namespace: namespace, Name: name}, newOTelCollectorMetadata())
 }
 
-// planOTelCollector plans the predictor's collector sidecar.
+// otelCollectorConditionType is the condition that reports the collector's
+// state and a failed apply of it.
+const otelCollectorConditionType = ComponentOpenTelemetryCollector + controllerutils.ComponentConditionSuffix
+
+// planOTelCollector plans the collector sidecar of the pods of deploymentName.
+// A failed apply sets OpenTelemetryCollectorReady=False without failing the
+// reconcile, so the rest of the service is still applied.
 //
-// Before AIM Engine created the collector, KServe created one with the same
-// name for each InferenceService whose predictor.autoScaling declared
-// OpenTelemetry pod metrics, controlled by the InferenceService. The API server
-// refuses a second controller reference, so AIM Engine takes the name over in
-// two passes: once the observed InferenceService no longer declares those
-// metrics, KServe neither updates nor recreates its collector, and AIM Engine
-// deletes it; after the OpenTelemetry Operator has finalized the deletion, AIM
-// Engine applies its own. Running pods keep their injected sidecar, so the
-// handover does not restart them. While the observed InferenceService still
-// declares the metrics (for example a preserved legacy InferenceService),
-// KServe keeps reconciling its collector and AIM Engine leaves it alone.
+// For an InferenceService predictor, KServe creates a collector with the same
+// name when predictor.autoScaling declares OpenTelemetry pod metrics, and the
+// InferenceService controls it. The API server refuses a second controller
+// reference, so AIM Engine takes the name over in two passes: once the observed
+// InferenceService no longer declares those metrics, KServe neither updates
+// nor recreates its collector, and AIM Engine deletes it; after the
+// OpenTelemetry Operator has finalized the deletion, AIM Engine applies its
+// own. Running pods keep their injected sidecar, so the handover does not
+// restart them. While the observed InferenceService still declares the metrics
+// (for example a preserved legacy InferenceService), KServe keeps reconciling
+// its collector and AIM Engine leaves it alone. KServe creates no collector for
+// an LLMInferenceService, whose callers pass an empty inferenceService.
 func planOTelCollector(
 	planResult *controllerutils.PlanResult,
 	service *aimv1alpha2.AIMService,
+	deploymentName string,
 	inferenceService controllerutils.FetchResult[*servingv1beta1.InferenceService],
 	observed controllerutils.FetchResult[*metav1.PartialObjectMetadata],
-	served bool,
 	now time.Time,
 ) {
-	if !served ||
-		(observed.Error != nil && !observed.IsNotFound()) ||
+	if (observed.Error != nil && !observed.IsNotFound()) ||
 		(inferenceService.Error != nil && !inferenceService.IsNotFound()) {
 		return
 	}
@@ -359,7 +318,7 @@ func planOTelCollector(
 	if err != nil {
 		return
 	}
-	desired := buildOTelCollector(service, isvcName+constants.PredictorServiceSuffix)
+	desired := buildOTelCollector(service, deploymentName)
 
 	current := observed.Value
 	if observed.IsNotFound() {
@@ -368,7 +327,7 @@ func planOTelCollector(
 	switch {
 	case current == nil:
 		if desired != nil {
-			planResult.Apply(desired)
+			planResult.ApplyWithForceBestEffort(desired, otelCollectorConditionType)
 		}
 	case current.GetDeletionTimestamp() != nil:
 		if desired != nil {
@@ -383,10 +342,27 @@ func planOTelCollector(
 			planResult.RequestRequeueAfter(otelCollectorHandoverTimeout)
 		}
 	case desired != nil:
-		planResult.Apply(desired)
+		planResult.ApplyWithForceBestEffort(desired, otelCollectorConditionType)
 	case isControlledBy(current, service.UID):
 		planResult.Delete(current)
 	}
+}
+
+// otelCollectorPending reports whether the service needs a collector that does
+// not exist yet or is still terminating. A pod that the OpenTelemetry Operator
+// admits meanwhile gets no sidecar, or the sidecar of the terminating
+// collector, so callers hold back a workload that does not exist yet.
+func otelCollectorPending(
+	service *aimv1alpha2.AIMService,
+	observed controllerutils.FetchResult[*metav1.PartialObjectMetadata],
+) bool {
+	if len(otelCollectorMetricNames(service)) == 0 {
+		return false
+	}
+	if observed.IsNotFound() {
+		return true
+	}
+	return observed.Error == nil && observed.Value != nil && observed.Value.GetDeletionTimestamp() != nil
 }
 
 // otelCollectorTerminatingRequeue returns when to re-observe a terminating
@@ -445,15 +421,17 @@ func kserveManagesOTelCollector(isvc *servingv1beta1.InferenceService) bool {
 // otelCollectorComponentHealth reports an autoscaled service whose pod metric
 // triggers cannot receive data: the cluster does not serve the
 // OpenTelemetryCollector API (ConfigValid=False), the collector could not be
-// fetched, or it has stayed terminating past otelCollectorHandoverTimeout
-// (Degraded). Returns a zero ComponentHealth otherwise.
+// fetched, it has stayed terminating past otelCollectorHandoverTimeout
+// (Degraded), or the workload waits for it (Progressing). Returns a zero
+// ComponentHealth otherwise.
 func otelCollectorComponentHealth(
 	service *aimv1alpha2.AIMService,
 	served bool,
 	observed controllerutils.FetchResult[*metav1.PartialObjectMetadata],
+	workloadExists bool,
 	now time.Time,
 ) controllerutils.ComponentHealth {
-	if _, needed := otelCollectorMetricNames(service); !needed {
+	if len(otelCollectorMetricNames(service)) == 0 {
 		return controllerutils.ComponentHealth{}
 	}
 	if !served {
@@ -483,9 +461,19 @@ func otelCollectorComponentHealth(
 			State:     constants.AIMStatusDegraded,
 			Reason:    aimv1alpha1.AIMServiceReasonOpenTelemetryCollectorHandoverStuck,
 			Message: fmt.Sprintf("OpenTelemetryCollector %s has been terminating since %s, so AIM Engine cannot "+
-				"create the collector that injects the metrics sidecar into new predictor pods; "+
+				"create the collector that injects the metrics sidecar into new serving pods; "+
 				"check that the OpenTelemetry Operator is running and removes its finalizer",
 				collector.GetName(), collector.GetDeletionTimestamp().UTC().Format(time.RFC3339)),
+			DependencyType: controllerutils.DependencyTypeDownstream,
+		}
+	}
+	if !workloadExists && otelCollectorPending(service, observed) {
+		return controllerutils.ComponentHealth{
+			Component: ComponentOpenTelemetryCollector,
+			State:     constants.AIMStatusProgressing,
+			Reason:    aimv1alpha1.AIMServiceReasonOpenTelemetryCollectorPending,
+			Message: "Waiting for the OpenTelemetryCollector that injects the metrics sidecar " +
+				"before creating the serving workload",
 			DependencyType: controllerutils.DependencyTypeDownstream,
 		}
 	}
@@ -493,22 +481,58 @@ func otelCollectorComponentHealth(
 }
 
 // clearRecoveredOTelCollectorCondition removes the OpenTelemetryCollectorReady
-// condition once otelCollectorComponentHealth no longer reports a problem.
-// The health entry exists only while something is wrong, so without this a
-// resolved problem would keep gating Ready.
+// condition once AIM Engine no longer manages the service's collector, or
+// otelCollectorComponentHealth no longer reports a problem. The health entry
+// exists only while something is wrong, so without this a resolved problem
+// would keep gating Ready. A failed apply stays reported until the collector
+// exists.
 func clearRecoveredOTelCollectorCondition(
 	cm *controllerutils.ConditionManager,
 	service *aimv1alpha2.AIMService,
-	served bool,
+	managed, served bool,
 	observed controllerutils.FetchResult[*metav1.PartialObjectMetadata],
+	workloadExists bool,
 	now time.Time,
 ) {
 	if cm == nil {
 		return
 	}
-	if otelCollectorComponentHealth(service, served, observed, now).Component == "" {
-		cm.Delete(ComponentOpenTelemetryCollector + controllerutils.ComponentConditionSuffix)
+	if managed {
+		if otelCollectorComponentHealth(service, served, observed, workloadExists, now).Component != "" {
+			return
+		}
+		if stored := cm.Get(otelCollectorConditionType); stored != nil &&
+			stored.Reason == controllerutils.ReasonApplyFailed && otelCollectorPending(service, observed) {
+			return
+		}
 	}
+	cm.Delete(otelCollectorConditionType)
+}
+
+// setPodMetricsForwardedCondition reports the user metrics whose triggers
+// receive no data because they set query without metricNames. Both the
+// collector AIM Engine creates and the one KServe creates forward only
+// metricNames. The condition is informational and is removed once every
+// metric that sets query also lists metricNames.
+func setPodMetricsForwardedCondition(cm *controllerutils.ConditionManager, service *aimv1alpha2.AIMService) {
+	if cm == nil {
+		return
+	}
+	indexes := queryOnlyMetrics(service)
+	if len(indexes) == 0 {
+		cm.Delete(aimv1alpha1.AIMServiceConditionPodMetricsForwarded)
+		return
+	}
+	fields := make([]string, len(indexes))
+	for i, index := range indexes {
+		fields[i] = fmt.Sprintf("spec.autoScaling.metrics[%d]", index)
+	}
+	cm.Set(aimv1alpha1.AIMServiceConditionPodMetricsForwarded, metav1.ConditionFalse,
+		aimv1alpha1.AIMServiceReasonQueryMetricsNotListed,
+		fmt.Sprintf("%s set query without metricNames. The metrics collector sidecar forwards only metricNames, "+
+			"so these triggers receive no data; list the metrics that each query reads in metricNames",
+			strings.Join(fields, ", ")),
+		controllerutils.AsUserWarning())
 }
 
 // detectOpenTelemetryCollectorAPI reports whether the API server serves the

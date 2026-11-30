@@ -92,6 +92,11 @@ spec:
                   aim.eai.amd.com/service: llmisvc-autoscaled
               spec:
                 mode: sidecar
+                securityContext:
+                  allowPrivilegeEscalation: false
+                  capabilities:
+                    drop:
+                      - ALL
         - script:
             timeout: 30s
             env:

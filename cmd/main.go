@@ -27,6 +27,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 
 	"go.uber.org/zap/zapcore"
 	"k8s.io/client-go/discovery"
@@ -312,8 +313,7 @@ func main() {
 	setupLog.Info("KServe LLMInferenceService support resolved",
 		"requested", enableLLMInferenceService,
 		"enabled", llmInferenceService.Enabled,
-		"kserveNamespace", llmInferenceService.KServeNamespace,
-		"openTelemetryCollector", llmInferenceService.OpenTelemetryCollector)
+		"kserveNamespace", llmInferenceService.KServeNamespace)
 
 	if err := setupControllers(mgr, runtimeProjectionMode, llmInferenceService); err != nil {
 		setupLog.Error(err, "unable to set up controllers")
@@ -380,25 +380,22 @@ func setupControllers(
 	}
 
 	// Autoscaled AIMServices feed KEDA through an OpenTelemetry Operator
-	// collector sidecar. The API is optional: without it, those services
-	// report ConfigValid=False. Installing it later requires a restart.
+	// collector sidecar. The API is optional: without it, the services whose
+	// collector AIM Engine creates report ConfigValid=False. Installing it
+	// later requires a restart.
 	otelCollectorServed, err := aimservice.DetectOpenTelemetryCollectorAPI(clientset.Discovery())
 	if err != nil {
 		return fmt.Errorf("discover the OpenTelemetryCollector API: %w", err)
 	}
+	if v := os.Getenv(constants.EnvAIMRestrictedCollectorSidecar); v != "" {
+		if _, err := strconv.ParseBool(v); err != nil {
+			return fmt.Errorf("parse %s: %w", constants.EnvAIMRestrictedCollectorSidecar, err)
+		}
+	}
 	setupLog.Info("Resolved OpenTelemetryCollector API support",
 		"groupVersionKind", aimservice.OpenTelemetryCollectorGVK().String(),
-		"served", otelCollectorServed)
-
-	// KEDA is needed only by autoscaled AIMServices, so the controller reads
-	// ScaledObjects only where the API is served.
-	scaledObjectServed, err := aimservice.DetectScaledObjectAPI(clientset.Discovery())
-	if err != nil {
-		return fmt.Errorf("discover the ScaledObject API: %w", err)
-	}
-	setupLog.Info("Resolved ScaledObject API support",
-		"groupVersionKind", aimservice.ScaledObjectGVK.String(),
-		"served", scaledObjectServed)
+		"served", otelCollectorServed,
+		"managesPredictorCollector", aimservice.ManagesPredictorOTelCollector())
 
 	if err := (&sharedcontroller.AIMServiceReconciler{
 		Client:                       mgr.GetClient(),
@@ -406,7 +403,6 @@ func setupControllers(
 		Clientset:                    clientset,
 		LLMInferenceService:          llmInferenceService,
 		OpenTelemetryCollectorServed: otelCollectorServed,
-		ScaledObjectServed:           scaledObjectServed,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("AIMService: %w", err)
 	}
@@ -497,14 +493,6 @@ func resolveLLMInferenceServiceSupport(
 		return support, err
 	}
 	support.Enabled = served
-	if !served {
-		return support, nil
-	}
-	otelServed, err := serving.DetectOpenTelemetryCollectorAPI(client)
-	if err != nil {
-		return support, err
-	}
-	support.OpenTelemetryCollector = otelServed
 	return support, nil
 }
 

@@ -204,9 +204,8 @@ spec:
                                   type: string
                                 metricNames:
                                   description: |-
-                                    MetricNames lists scraped pod metrics that the collector sidecar forwards
-                                    to the KEDA OpenTelemetry scaler, in addition to the metric that the query
-                                    reads. If query is not set, the first name is the query.
+                                    MetricNames lists the scraped pod metrics that the collector sidecar
+                                    forwards to the KEDA OpenTelemetry scaler.
                                   items:
                                     type: string
                                   type: array
@@ -3220,9 +3219,8 @@ spec:
                                   type: string
                                 metricNames:
                                   description: |-
-                                    MetricNames lists scraped pod metrics that the collector sidecar forwards
-                                    to the KEDA OpenTelemetry scaler, in addition to the metric that the query
-                                    reads. If query is not set, the first name is the query.
+                                    MetricNames lists the scraped pod metrics that the collector sidecar
+                                    forwards to the KEDA OpenTelemetry scaler.
                                   items:
                                     type: string
                                   type: array

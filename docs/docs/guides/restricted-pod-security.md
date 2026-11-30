@@ -84,11 +84,15 @@ If Pod Security admission refuses the workload Pod, the service is `Failed`, and
 
 ## Autoscaling Sidecar
 
-A service that [autoscales](scaling-and-autoscaling.md#autoscaling-with-keda) on `spec.autoScaling.metrics` gets an OpenTelemetry collector sidecar container, `otc-container`, in each inference Pod. The sidecar runs without privilege escalation and drops all capabilities. `spec.securityContext` does not apply to it; it gets `runAsNonRoot`, the user and the seccomp profile from `spec.podSecurityContext`. Set these fields in `spec.podSecurityContext`, as in the example above, and not only in `spec.securityContext`. Otherwise Pod Security admission refuses the Pod because of the sidecar.
+A service that [autoscales](scaling-and-autoscaling.md#autoscaling-with-keda) on `spec.autoScaling.metrics` gets an OpenTelemetry collector sidecar container, `otc-container`, in each inference Pod. By default KServe configures this sidecar for InferenceService-served services, without a security context, so Pod Security admission refuses the Pod. To run these services in a namespace that enforces `restricted`, install AIM Engine with the Helm value `scaleFromZero.restrictedCollectorSidecar=true`, and install the OpenTelemetry Operator first. AIM Engine then creates the collector, as it always does for LLMInferenceService-served services, and the sidecar runs without privilege escalation and drops all capabilities. See [Metrics collector for autoscaled services](../admin/upgrading.md#metrics-collector-for-autoscaled-services) for what changes when you set the value on an existing installation.
+
+`spec.securityContext` does not apply to the sidecar; it gets `runAsNonRoot`, the user and the seccomp profile from `spec.podSecurityContext`. Set these fields in `spec.podSecurityContext`, as in the example above, and not only in `spec.securityContext`. Otherwise Pod Security admission refuses the Pod because of the sidecar.
 
 ## Limitations
 
-The `aim-template-migration` tool of v0.2.7 can move an autoscaled service to a profile and keep its InferenceService, so that the model does not restart (see [Move template services](../admin/upgrading.md#move-template-services)). Until the next change to the spec of such a service, KServe keeps the collector of that InferenceService, and the sidecar of a new inference Pod has no security context. In a namespace that enforces `restricted`, Pod Security admission refuses such a Pod, for example when the service scales out. After the next change to the spec of the service, AIM Engine replaces the collector.
+Without `scaleFromZero.restrictedCollectorSidecar=true`, autoscaled InferenceService-served services cannot run in a namespace that enforces `restricted`; see [Autoscaling Sidecar](#autoscaling-sidecar).
+
+With the value set, the `aim-template-migration` tool of v0.2.7 can move an autoscaled service to a profile and keep its InferenceService, so that the model does not restart (see [Move template services](../admin/upgrading.md#move-template-services)). Until the next change to the spec of such a service, KServe keeps the collector of that InferenceService, and the sidecar of a new inference Pod has no security context. In a namespace that enforces `restricted`, Pod Security admission refuses such a Pod, for example when the service scales out. After the next change to the spec of the service, AIM Engine replaces the collector.
 
 ## Troubleshooting
 
@@ -102,7 +106,7 @@ kubectl get aimservice <name> -n my-models \
 A message such as `violates PodSecurity "restricted:latest": runAsNonRoot != true` names the missing field and the container. A frequent cause is an AIMService that sets its own `podSecurityContext` or `securityContext`: this value replaces the runtime config value as a whole, also when it is `{}`. If the message names the container `otc-container`, the reason tells which part is missing:
 
 - `runAsNonRoot != true` or `seccompProfile`: `spec.podSecurityContext` does not set the field, and the sidecar has no value of its own. See [Autoscaling Sidecar](#autoscaling-sidecar).
-- `allowPrivilegeEscalation != false` or `unrestricted capabilities`: the sidecar has no container security context. See [Limitations](#limitations).
+- `allowPrivilegeEscalation != false` or `unrestricted capabilities`: KServe configured the sidecar, which has no container security context. See [Autoscaling Sidecar](#autoscaling-sidecar) and [Limitations](#limitations).
 
 The ReplicaSet tries again to create the Pod, with an increasing delay of up to about 16 minutes. To try again at once after you fix the cause, restart the predictor Deployment:
 

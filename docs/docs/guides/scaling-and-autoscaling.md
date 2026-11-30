@@ -42,8 +42,8 @@ for provider, Gateway policy, and collector configuration.
 
 AIM Engine checks at startup whether the cluster serves the OpenTelemetry
 Operator's `OpenTelemetryCollector` API. If you install the OpenTelemetry
-Operator after AIM Engine, restart AIM Engine. Without the API, a service with
-`spec.autoScaling.metrics` is `Failed` with `ConfigValid=False`, and its
+Operator after AIM Engine, restart AIM Engine. Without the API, a service whose
+collector AIM Engine creates is `Failed` with `ConfigValid=False`, and its
 `OpenTelemetryCollectorReady` condition has the reason
 [`OpenTelemetryCollectorUnavailable`](../reference/conditions.md#opentelemetrycollectorready).
 
@@ -81,10 +81,10 @@ spec:
 AIM Engine automatically:
 
 1. Stamps the InferenceService with `autoscalerClass=external` so KServe writes no autoscaler of its own
-2. Creates a controller-owned `OpenTelemetryCollector` (`{isvc-name}-predictor`) that the OpenTelemetry Operator injects as a sidecar, `otc-container`, into the predictor pods. The sidecar scrapes the vLLM metrics of its pod every `5s` and sends the metrics named in `metricNames`, and the metric that each `query` reads, to keda-otel-add-on. It requests `200m` CPU and `512Mi` memory and is limited to `1` CPU and `2Gi` memory. The sidecar runs without privilege escalation and drops all capabilities; for namespaces that enforce the Pod Security Standard `restricted`, see [Restricted Pod Security](restricted-pod-security.md#autoscaling-sidecar)
+2. Gets an `OpenTelemetryCollector` (`{isvc-name}-predictor`) for the predictor, which the OpenTelemetry Operator injects as a sidecar, `otc-container`, into the predictor pods. The sidecar scrapes the vLLM metrics of its pod and sends the metrics named in `metricNames` to keda-otel-add-on. By default KServe creates the collector from the `opentelemetryCollector` settings of its `inferenceservice-config`. With the Helm value `scaleFromZero.restrictedCollectorSidecar=true`, AIM Engine creates it: the sidecar scrapes every `5s`, requests `200m` CPU and `512Mi` memory, is limited to `1` CPU and `2Gi` memory, runs without privilege escalation and drops all capabilities. AIM Engine then creates a new InferenceService only once its collector exists. For namespaces that enforce the Pod Security Standard `restricted`, see [Restricted Pod Security](restricted-pod-security.md#autoscaling-sidecar)
 3. Creates a controller-owned KEDA `ScaledObject` targeting the predictor `Deployment`; KEDA in turn manages the HPA (`keda-hpa-{isvc-name}-predictor`, based on the derived InferenceService name)
 
-When you remove `minReplicas`, `maxReplicas` and `autoScaling` from the service, AIM Engine deletes the collector and the `ScaledObject`, removes the `HPAReady` condition, and the predictor runs `replicas` pods (default 1).
+When you remove `minReplicas`, `maxReplicas` and `autoScaling` from the service, AIM Engine deletes the `ScaledObject` and the collector it created, removes the `HPAReady` condition, and the predictor runs `replicas` pods (default 1).
 
 ### Scale to Zero
 
@@ -234,8 +234,8 @@ Common vLLM metrics for scaling decisions:
 |-------|-------------|
 | `backend` | Metrics backend (`opentelemetry`) |
 | `serverAddress` | gRPC address of the KEDA OTel scaler that the `ScaledObject` trigger queries (default: Helm value `scaleFromZero.scalerAddress`, `keda-otel-scaler.keda.svc:4318`). The sidecar sends the metrics to `scaleFromZero.receiverEndpoint` (`keda-otel-scaler.keda.svc:4317`) instead |
-| `metricNames` | Metric names that the sidecar forwards, in addition to the metric that `query` reads. The first name is the query when `query` is not set |
-| `query` | Query that the KEDA OTel scaler runs: a metric name, which AIM Engine scopes to the predictor pods of the service, or a metric name with a `{label="value",...}` selector, optionally wrapped in `sum`, `avg`, `min`, `max` or `count`. If a metric has no `metricNames` and its query has another form, the sidecar forwards all scraped metrics, which adds per-pod load on keda-otel-add-on. To avoid it, list the metrics that the query reads in `metricNames` |
+| `metricNames` | Metric names that the sidecar forwards to keda-otel-add-on. List every metric that `query` reads: the sidecar forwards no other metric. The first name is the query when `query` is not set |
+| `query` | Query that the KEDA OTel scaler runs. A bare metric name is scoped to the pods of the service. A metric that sets `query` without `metricNames` receives no data, and the service reports `PodMetricsForwarded=False` with reason `QueryMetricsNotListed` |
 | `operationOverTime` | Aggregation: `last_one`, `avg`, `max`, `min`, `rate`, `count` |
 
 ### Target Types

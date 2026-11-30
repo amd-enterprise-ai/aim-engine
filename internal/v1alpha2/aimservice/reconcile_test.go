@@ -3494,8 +3494,11 @@ func TestPlanResources_ScaleToZeroEmitsScaledObject(t *testing.T) {
 }
 
 // TestPlanResources_PodMetricsEmitOTelCollector verifies the v1alpha2
-// pipeline wires the shared collector planner, and that a missing
-// OpenTelemetryCollector API surfaces as an invalid spec instead.
+// pipeline wires the shared collector planner for InferenceService-served
+// services when AIM Engine manages the predictor collector: a new
+// InferenceService waits for the collector, an existing one keeps being
+// applied, and a missing OpenTelemetryCollector API surfaces as an invalid
+// spec instead.
 func TestPlanResources_PodMetricsEmitOTelCollector(t *testing.T) {
 	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
@@ -3519,14 +3522,30 @@ func TestPlanResources_PodMetricsEmitOTelCollector(t *testing.T) {
 		},
 	}
 	collectorGVK := v1alpha1service.OpenTelemetryCollectorGVK()
-	observation := func(served bool) ServiceObservation {
-		return ServiceObservation{
+	notFound := controllerutils.FetchResult[*metav1.PartialObjectMetadata]{
+		Error: apierrors.NewNotFound(schema.GroupResource{Group: collectorGVK.Group, Resource: "opentelemetrycollectors"}, "x"),
+	}
+	existing := &metav1.PartialObjectMetadata{}
+	existing.SetGroupVersionKind(collectorGVK)
+	present := controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Value: existing}
+	isvcNotFound := controllerutils.FetchResult[*servingv1beta1.InferenceService]{
+		Error: apierrors.NewNotFound(schema.GroupResource{Group: "serving.kserve.io", Resource: "inferenceservices"}, "x"),
+	}
+	isvcExists := controllerutils.FetchResult[*servingv1beta1.InferenceService]{
+		Value: &servingv1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "ns"}},
+	}
+	observation := func(
+		managed, served bool,
+		collector controllerutils.FetchResult[*metav1.PartialObjectMetadata],
+		isvc controllerutils.FetchResult[*servingv1beta1.InferenceService],
+	) ServiceObservation {
+		obs := ServiceObservation{
 			ServiceFetchResult: ServiceFetchResult{
-				service:             service,
-				otelCollectorServed: served,
-				otelCollector: controllerutils.FetchResult[*metav1.PartialObjectMetadata]{
-					Error: apierrors.NewNotFound(schema.GroupResource{Group: collectorGVK.Group, Resource: "opentelemetrycollectors"}, "x"),
-				},
+				service:              service,
+				otelCollectorServed:  served,
+				managesOTelCollector: managed,
+				otelCollector:        collector,
+				inferenceService:     isvc,
 			},
 			resolvedProfileSpec: sampleProfileSpec(),
 			resolvedProfileStatus: &aimv1alpha2.AIMProfileStatus{
@@ -3537,29 +3556,64 @@ func TestPlanResources_PodMetricsEmitOTelCollector(t *testing.T) {
 			profileScope:     aimv1alpha1.AIMResolutionScopeNamespace,
 			profileAssembled: true,
 		}
+		(&ProfileServiceReconciler{}).composeDerivedNames(context.Background(), &obs)
+		if obs.configErr != nil {
+			t.Fatalf("composeDerivedNames: %v", obs.configErr)
+		}
+		obs.otelCollectorName = obs.isvcName + constants.PredictorServiceSuffix
+		return obs
+	}
+	plan := func(obs ServiceObservation) (collectors, isvcs int) {
+		pr := (&ProfileServiceReconciler{}).PlanResources(context.Background(),
+			controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
+			obs,
+		)
+		for _, obj := range pr.GetToApplyWithForceBestEffort() {
+			if obj.GetObjectKind().GroupVersionKind() == collectorGVK {
+				collectors++
+			}
+		}
+		for _, obj := range pr.GetToApply() {
+			if _, ok := obj.(*servingv1beta1.InferenceService); ok {
+				isvcs++
+			}
+		}
+		return collectors, isvcs
 	}
 
-	r := &ProfileServiceReconciler{}
-	obs := observation(true)
-	r.composeDerivedNames(context.Background(), &obs)
-	if obs.configErr != nil {
-		t.Fatalf("composeDerivedNames: %v", obs.configErr)
+	tests := []struct {
+		name           string
+		obs            ServiceObservation
+		wantCollectors int
+		wantISVCs      int
+	}{
+		{"new InferenceService waits for the collector", observation(true, true, notFound, isvcNotFound), 1, 0},
+		{"new InferenceService follows its collector", observation(true, true, present, isvcNotFound), 1, 1},
+		{"existing InferenceService does not wait", observation(true, true, notFound, isvcExists), 1, 1},
+		{"KServe creates the collector unless AIM Engine manages it", observation(false, true, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, isvcNotFound), 0, 1},
 	}
-	pr := r.PlanResources(context.Background(),
-		controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
-		obs,
-	)
-	collectors := 0
-	for _, obj := range pr.GetToApply() {
-		if obj.GetObjectKind().GroupVersionKind() == collectorGVK {
-			collectors++
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			collectors, isvcs := plan(tt.obs)
+			if collectors != tt.wantCollectors || isvcs != tt.wantISVCs {
+				t.Errorf("planned collectors = %d, InferenceServices = %d; want %d, %d",
+					collectors, isvcs, tt.wantCollectors, tt.wantISVCs)
+			}
+		})
+	}
+
+	waiting := observation(true, true, notFound, isvcNotFound)
+	var pending bool
+	for _, health := range waiting.GetComponentHealth(context.Background(), nil) {
+		if health.Component == v1alpha1service.ComponentOpenTelemetryCollector {
+			pending = health.Reason == aimv1alpha1.AIMServiceReasonOpenTelemetryCollectorPending
 		}
 	}
-	if collectors != 1 {
-		t.Errorf("planned collectors = %d, want 1", collectors)
+	if !pending {
+		t.Error("a new InferenceService waiting for its collector must be reported")
 	}
 
-	unserved := observation(false)
+	unserved := observation(true, false, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, isvcNotFound)
 	var found bool
 	for _, health := range unserved.GetComponentHealth(context.Background(), nil) {
 		if health.Component == v1alpha1service.ComponentOpenTelemetryCollector {
@@ -3571,6 +3625,13 @@ func TestPlanResources_PodMetricsEmitOTelCollector(t *testing.T) {
 	}
 	if !found {
 		t.Error("a missing OpenTelemetryCollector API must be reported")
+	}
+
+	unmanaged := observation(false, false, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, isvcNotFound)
+	for _, health := range unmanaged.GetComponentHealth(context.Background(), nil) {
+		if health.Component == v1alpha1service.ComponentOpenTelemetryCollector {
+			t.Errorf("a collector that KServe creates must not be reported, got %+v", health)
+		}
 	}
 }
 

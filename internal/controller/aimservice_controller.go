@@ -91,14 +91,9 @@ type AIMServiceReconciler struct {
 
 	// OpenTelemetryCollectorServed reports whether the cluster serves the
 	// OpenTelemetryCollector API. When true the controller creates and watches
-	// the metrics collector sidecar config of autoscaled predictors; the watch
+	// the metrics collector sidecar config of autoscaled services; the watch
 	// cannot start against a missing API.
 	OpenTelemetryCollectorServed bool
-
-	// ScaledObjectServed reports whether the cluster serves the KEDA
-	// ScaledObject API. When true the controller reads a predictor's
-	// ScaledObject so it can remove it once the service stops autoscaling.
-	ScaledObjectServed bool
 
 	profileReconciler controllerutils.DomainReconciler[*aimv1alpha2.AIMService, *aimv1alpha1.AIMServiceStatus, profileservice.ServiceFetchResult, profileservice.ServiceObservation]
 	profilePipeline   *controllerutils.Pipeline[*aimv1alpha2.AIMService, *aimv1alpha1.AIMServiceStatus, profileservice.ServiceFetchResult, profileservice.ServiceObservation]
@@ -238,7 +233,6 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		APIReader:                    mgr.GetAPIReader(),
 		LLMInferenceService:          r.LLMInferenceService,
 		OpenTelemetryCollectorServed: r.OpenTelemetryCollectorServed,
-		ScaledObjectServed:           r.ScaledObjectServed,
 	}
 	r.profilePipeline = &controllerutils.Pipeline[
 		*aimv1alpha2.AIMService,
@@ -273,14 +267,16 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.ConfigMap{}).
 		Owns(&batchv1.Job{})
 	if r.OpenTelemetryCollectorServed {
-		// A KServe-created collector is controlled by the InferenceService, so
-		// Owns does not see it; the handover waits on its deletion.
-		b = b.Owns(aimservice.NewOTelCollectorMetadata(), builder.OnlyMetadata).
-			Watches(
+		b = b.Owns(aimservice.NewOTelCollectorMetadata(), builder.OnlyMetadata)
+		if aimservice.ManagesPredictorOTelCollector() {
+			// A KServe-created collector is controlled by the InferenceService,
+			// so Owns does not see it; the handover waits on its deletion.
+			b = b.Watches(
 				aimservice.NewOTelCollectorMetadata(),
 				handler.EnqueueRequestsFromMapFunc(r.findServicesForInferenceServiceChild),
 				builder.OnlyMetadata,
 			)
+		}
 	}
 
 	// The kinds can only be watched when their CRDs are installed.

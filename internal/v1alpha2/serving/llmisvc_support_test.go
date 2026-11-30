@@ -101,25 +101,4 @@ func TestDetectLLMInferenceServiceAPI_discoveryErrorIsNotAbsence(t *testing.T) {
 	if _, err := DetectLLMInferenceServiceAPI(client); err == nil {
 		t.Fatal("expected a discovery failure to be returned, got nil")
 	}
-	if _, err := DetectOpenTelemetryCollectorAPI(client); err == nil {
-		t.Fatal("expected a discovery failure to be returned, got nil")
-	}
-}
-
-func TestDetectOpenTelemetryCollectorAPI(t *testing.T) {
-	served := newFakeDiscovery(&metav1.APIResourceList{
-		GroupVersion: "opentelemetry.io/v1beta1",
-		APIResources: []metav1.APIResource{{Name: "opentelemetrycollectors", Kind: "OpenTelemetryCollector"}},
-	})
-	if got, err := DetectOpenTelemetryCollectorAPI(served); err != nil || !got {
-		t.Fatalf("DetectOpenTelemetryCollectorAPI() = %v, %v; want true", got, err)
-	}
-
-	alphaOnly := newFakeDiscovery(&metav1.APIResourceList{
-		GroupVersion: "opentelemetry.io/v1alpha1",
-		APIResources: []metav1.APIResource{{Name: "opentelemetrycollectors", Kind: "OpenTelemetryCollector"}},
-	})
-	if got, err := DetectOpenTelemetryCollectorAPI(alphaOnly); err != nil || got {
-		t.Fatalf("DetectOpenTelemetryCollectorAPI() = %v, %v; want false without v1beta1", got, err)
-	}
 }
