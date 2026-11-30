@@ -509,6 +509,7 @@ _Appears in:_
 | `storage` _[AIMStorageConfig](#aimstorageconfig)_ | Storage configures storage defaults for this service's PVCs and caches. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
+| `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
 | `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
 | `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
 | `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
@@ -1044,6 +1045,44 @@ _Appears in:_
 | `discovery` _[ModelDiscoveryState](#modeldiscoverystate)_ | Discovery tracks the state of the image-discovery Job used to populate the discovery cache. |  | Optional: \{\} |
 
 
+#### AIMPodMetricsCollectorConfig
+
+
+
+AIMPodMetricsCollectorConfig configures the OpenTelemetry collector sidecar that sends the pod metrics of spec.autoScaling.metrics to KEDA.
+
+
+
+_Appears in:_
+- [AIMClusterRuntimeConfigSpec](#aimclusterruntimeconfigspec)
+- [AIMRuntimeConfigCommon](#aimruntimeconfigcommon)
+- [AIMRuntimeConfigSpec](#aimruntimeconfigspec)
+- [AIMServiceRuntimeConfig](#aimserviceruntimeconfig)
+- [AIMServiceSpec](#aimservicespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `provider` _[AIMPodMetricsCollectorProvider](#aimpodmetricscollectorprovider)_ | Provider selects who creates the OpenTelemetryCollector of an autoscaled InferenceService predictor. KServe (the default) creates it from the opentelemetryCollector settings of its inferenceservice-config, and the sidecar has no container security context. AIMEngine creates it with a sidecar that drops all capabilities and disallows privilege escalation, so the predictor pods pass the Pod Security Standard restricted; this requires the OpenTelemetry Operator. Changing the provider of a running service hands the collector over without restarting its pods. LLMInferenceService-served services always use AIMEngine. |  | Enum: [KServe AIMEngine] <br />Optional: \{\} |
+
+
+#### AIMPodMetricsCollectorProvider
+
+_Underlying type:_ _string_
+
+AIMPodMetricsCollectorProvider selects who creates the OpenTelemetryCollector of an autoscaled InferenceService predictor.
+
+_Validation:_
+- Enum: [KServe AIMEngine]
+
+_Appears in:_
+- [AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)
+
+| Field | Description |
+| --- | --- |
+| `KServe` | AIMPodMetricsCollectorProviderKServe leaves the collector to KServe, which creates it from the opentelemetryCollector settings of its inferenceservice-config. The sidecar has no container security context. |
+| `AIMEngine` | AIMPodMetricsCollectorProviderAIMEngine makes AIM Engine create the collector, with a sidecar that passes the Pod Security Standard restricted. |
+
+
 #### AIMPrecision
 
 _Underlying type:_ _string_
@@ -1354,6 +1393,7 @@ _Appears in:_
 | `storage` _[AIMStorageConfig](#aimstorageconfig)_ | Storage configures storage defaults for this service's PVCs and caches. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
+| `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
 | `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
 | `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
 | `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
@@ -1423,6 +1463,7 @@ _Appears in:_
 | `storage` _[AIMStorageConfig](#aimstorageconfig)_ | Storage configures storage defaults for this service's PVCs and caches. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
+| `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
 | `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
 | `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
 | `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
@@ -1793,8 +1834,8 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `backend` _string_ | Backend defines the metrics backend to use. If not specified, defaults to "opentelemetry". | opentelemetry | Enum: [opentelemetry] <br />Optional: \{\} |
-| `serverAddress` _string_ | ServerAddress specifies the address of the metrics backend server. If not specified, defaults to "keda-otel-scaler.keda.svc:4317" for OpenTelemetry backend. |  | Optional: \{\} |
-| `metricNames` _string array_ | MetricNames specifies which metrics to collect from pods and send to ServerAddress. Example: ["vllm:num_requests_running"] |  | Optional: \{\} |
+| `serverAddress` _string_ | ServerAddress overrides the gRPC address (host:port) of the KEDA OpenTelemetry scaler that the ScaledObject trigger for this metric queries. If not specified, AIM Engine uses its configured scaler address, by default "keda-otel-scaler.keda.svc:4318". The collector sidecar sends the pod metrics to the scaler's receiver endpoint, which this field does not change. |  | Optional: \{\} |
+| `metricNames` _string array_ | MetricNames lists the scraped pod metrics that the collector sidecar forwards to the KEDA OpenTelemetry scaler. List every metric that the query reads: the sidecar forwards no other metric, so a metric with a query but no metricNames receives no data (PodMetricsForwarded=False). If query is not set, the first name is the query. Example: ["vllm:num_requests_running"] |  | Optional: \{\} |
 | `query` _string_ | Query specifies the query to run to retrieve metrics from the backend. The query syntax depends on the backend being used. Example: "vllm:num_requests_running" for OpenTelemetry. |  | Optional: \{\} |
 | `operationOverTime` _string_ | OperationOverTime specifies the operation to aggregate metrics over time. Valid values: "last_one", "avg", "max", "min", "rate", "count" Default: "last_one" |  | Optional: \{\} |
 
@@ -1899,6 +1940,7 @@ _Appears in:_
 | `storage` _[AIMStorageConfig](#aimstorageconfig)_ | Storage configures storage defaults for this service's PVCs and caches. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
+| `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
 | `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
 | `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
 | `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
@@ -1961,6 +2003,7 @@ _Appears in:_
 | `storage` _[AIMStorageConfig](#aimstorageconfig)_ | Storage configures storage defaults for this service's PVCs and caches. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
+| `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
 | `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
 | `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
 | `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |

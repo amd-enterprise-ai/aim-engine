@@ -606,6 +606,22 @@ without one. Setting the field on a cache no longer adds an adapter disk to its
 artifacts ahead of an adapter-enabled service. See
 [LoRA adapters](../guides/lora-adapters.md).
 
+### Metrics collector for autoscaled services
+
+By default, KServe still creates the `OpenTelemetryCollector` `<isvc-name>-predictor` of each service with `spec.autoScaling.metrics`, and nothing changes at the upgrade. With the new runtime config field [`podMetricsCollector.provider: AIMEngine`](../concepts/runtime-config.md#pod-metrics-collector), in an AIMService, a namespace `AIMRuntimeConfig` or the `AIMClusterRuntimeConfig`, AIM Engine creates the collector instead. Its sidecar runs without privilege escalation and drops all capabilities, so these services can run in a namespace that enforces the Pod Security Standard `restricted` (see [Restricted Pod Security](../guides/restricted-pod-security.md#autoscaling-sidecar)). For the whole cluster, set the Helm value `clusterRuntimeConfig.spec.podMetricsCollector.provider=AIMEngine`. For the services that get the provider, at the upgrade or later:
+
+- **Takeover:** AIM Engine stops passing `spec.autoScaling` to the InferenceService, deletes the collector that KServe created, and creates its own under the same name. Running predictor pods keep their sidecar and do not restart. A pod that is created in the few seconds between the two steps gets the sidecar of KServe's collector while that collector is terminating, or no sidecar once it is gone. In a namespace that enforces `restricted`, Pod Security admission refuses the first kind and the ReplicaSet creates the pod again; a pod without the sidecar sends no metrics until it is replaced. The OpenTelemetry Operator's finalizer keeps the KServe collector until the operator has removed it. If it is still there after two minutes, the service's `OpenTelemetryCollectorReady` condition is `False` with reason `OpenTelemetryCollectorHandoverStuck`; check that the OpenTelemetry Operator is running.
+- **KServe collector settings:** the `opentelemetryCollector` settings of the KServe `inferenceservice-config` ConfigMap no longer apply to AIMService predictors:
+  - `metricReceiverEndpoint`: the sidecars send the metrics to the new Helm value `scaleFromZero.receiverEndpoint` (default `keda-otel-scaler.keda.svc:4317`). If you changed `metricReceiverEndpoint` in KServe, set `scaleFromZero.receiverEndpoint` to the same value.
+  - `scrapeInterval` and `resource`: fixed at the KServe defaults, with no Helm value. The sidecar scrapes every `5s`, requests `200m` CPU and `512Mi` memory, and is limited to `1` CPU and `2Gi` memory. If you lowered these values in KServe, every new predictor pod of an autoscaled service requests more CPU and memory than before, and a `ResourceQuota` of the namespace can refuse the pod. Check the quotas and the free memory of the nodes before you set the provider.
+  - `metricScalerEndpoint`: did not apply before either. The ScaledObject that AIM Engine creates uses `scaleFromZero.scalerAddress`.
+- **OpenTelemetry Operator:** AIM Engine checks at startup whether the cluster serves the `OpenTelemetryCollector` API. Without it, a service with `spec.autoScaling.metrics` is `Failed` with `ConfigValid=False`, and AIM Engine does not update its InferenceService. Install the OpenTelemetry Operator before you set the provider, or restart AIM Engine after you install it.
+- **Refused pods:** predictor pods that Pod Security admission refused before are created at the next retry of their ReplicaSet, which can take up to about 16 minutes. To retry at once, run `kubectl rollout restart deployment/<isvc-name>-predictor -n <namespace>`.
+
+To go back to KServe's collector, remove the provider or set it to `KServe`. AIM Engine passes `spec.autoScaling` to the InferenceService again, and KServe replaces the collector with its own without restarting running pods, as after a [rollback](#rollback).
+
+Both collectors forward only the metrics in `metricNames`. A metric that sets `query` without `metricNames` receives no data; such a service has the condition `PodMetricsForwarded=False` with reason `QueryMetricsNotListed`. List the metrics that each query reads in `metricNames`.
+
 ## Migration window
 
 This release removes the template serving path: the template pipeline for

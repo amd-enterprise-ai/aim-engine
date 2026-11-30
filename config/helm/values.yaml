@@ -193,6 +193,10 @@ clusterRuntimeConfig:
   #     annotations: {}
   #   model:
   #     autoDiscovery: true
+  #   podMetricsCollector:
+  #     # AIMEngine creates the collector sidecar of autoscaled InferenceService
+  #     # predictors so they pass Pod Security restricted; default KServe.
+  #     provider: AIMEngine
   #   env: []
   #   labelPropagation:
   #     enabled: true
@@ -230,6 +234,11 @@ clusterModelSource:
 scaleFromZero:
   # -- gRPC endpoint written to KEDA external metric triggers
   scalerAddress: keda-otel-scaler.keda.svc:4318
+
+  # -- OTLP gRPC endpoint of keda-otel-add-on that the metrics collector
+  # sidecars AIM Engine creates export to. Point it at the same
+  # keda-otel-add-on instance as scalerAddress.
+  receiverEndpoint: keda-otel-scaler.keda.svc:4317
 
   # -- Seconds per GiB added to the default cooldown period
   #

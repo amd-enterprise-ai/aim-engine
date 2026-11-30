@@ -36,7 +36,9 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -55,6 +57,7 @@ import (
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/utils"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha1/aimservice"
 	profileservice "github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/aimservice"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/serving"
 )
@@ -85,6 +88,12 @@ type AIMServiceReconciler struct {
 	// LLMInferenceService enables serving AIMServices through a KServe
 	// LLMInferenceService.
 	LLMInferenceService serving.LLMInferenceServiceSupport
+
+	// OpenTelemetryCollectorServed reports whether the cluster serves the
+	// OpenTelemetryCollector API. When true the controller creates and watches
+	// the metrics collector sidecar config of autoscaled services; the watch
+	// cannot start against a missing API.
+	OpenTelemetryCollectorServed bool
 
 	profileReconciler controllerutils.DomainReconciler[*aimv1alpha2.AIMService, *aimv1alpha1.AIMServiceStatus, profileservice.ServiceFetchResult, profileservice.ServiceObservation]
 	profilePipeline   *controllerutils.Pipeline[*aimv1alpha2.AIMService, *aimv1alpha1.AIMServiceStatus, profileservice.ServiceFetchResult, profileservice.ServiceObservation]
@@ -219,10 +228,11 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	recorder := mgr.GetEventRecorderFor("aim-" + serviceName + "-controller")
 
 	r.profileReconciler = &profileservice.ProfileServiceReconciler{
-		Scheme:              r.Scheme,
-		Recorder:            recorder,
-		APIReader:           mgr.GetAPIReader(),
-		LLMInferenceService: r.LLMInferenceService,
+		Scheme:                       r.Scheme,
+		Recorder:                     recorder,
+		APIReader:                    mgr.GetAPIReader(),
+		LLMInferenceService:          r.LLMInferenceService,
+		OpenTelemetryCollectorServed: r.OpenTelemetryCollectorServed,
 	}
 	r.profilePipeline = &controllerutils.Pipeline[
 		*aimv1alpha2.AIMService,
@@ -256,6 +266,16 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&batchv1.Job{})
+	if r.OpenTelemetryCollectorServed {
+		// A KServe-created collector is controlled by the InferenceService, so
+		// Owns does not see it; the handover waits on its deletion.
+		b = b.Owns(aimservice.NewOTelCollectorMetadata(), builder.OnlyMetadata).
+			Watches(
+				aimservice.NewOTelCollectorMetadata(),
+				handler.EnqueueRequestsFromMapFunc(r.findServicesForInferenceServiceChild),
+				builder.OnlyMetadata,
+			)
+	}
 
 	// The kinds can only be watched when their CRDs are installed.
 	if r.LLMInferenceService.Enabled {
@@ -340,16 +360,33 @@ func (r *AIMServiceReconciler) findServicesForPredictorObject(ctx context.Contex
 	if !hasLabel {
 		return nil
 	}
+	return r.findServicesForInferenceService(ctx, obj.GetNamespace(), isvcName)
+}
 
+// findServicesForInferenceServiceChild maps an object that a KServe
+// InferenceService controls, such as the collector KServe creates, to the
+// AIMService that owns the InferenceService.
+func (r *AIMServiceReconciler) findServicesForInferenceServiceChild(ctx context.Context, obj client.Object) []reconcile.Request {
+	ref := metav1.GetControllerOfNoCopy(obj)
+	if ref == nil || ref.Kind != "InferenceService" ||
+		schema.FromAPIVersionAndKind(ref.APIVersion, ref.Kind).Group != servingv1beta1.SchemeGroupVersion.Group {
+		return nil
+	}
+	return r.findServicesForInferenceService(ctx, obj.GetNamespace(), ref.Name)
+}
+
+// findServicesForInferenceService maps an InferenceService to the AIMService
+// that owns it.
+func (r *AIMServiceReconciler) findServicesForInferenceService(ctx context.Context, namespace, isvcName string) []reconcile.Request {
 	isvc := &servingv1beta1.InferenceService{}
-	if err := r.Get(ctx, client.ObjectKey{Namespace: obj.GetNamespace(), Name: isvcName}, isvc); err != nil {
+	if err := r.Get(ctx, client.ObjectKey{Namespace: namespace, Name: isvcName}, isvc); err != nil {
 		return nil
 	}
 
 	for _, ownerRef := range isvc.OwnerReferences {
 		if ownerRef.Kind == aimServiceKind {
 			return []reconcile.Request{{
-				NamespacedName: types.NamespacedName{Name: ownerRef.Name, Namespace: obj.GetNamespace()},
+				NamespacedName: types.NamespacedName{Name: ownerRef.Name, Namespace: namespace},
 			}}
 		}
 	}

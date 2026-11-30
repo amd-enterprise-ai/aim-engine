@@ -494,6 +494,34 @@ Changing a runtime config's security context restarts the inference pods of ever
 
 To run inference pods in a namespace that enforces Pod Security `restricted`, see [Restricted Pod Security](../guides/restricted-pod-security.md).
 
+## Pod metrics collector
+
+A service that autoscales on `spec.autoScaling.metrics` gets an OpenTelemetry collector sidecar, `otc-container`, that sends its pod metrics to KEDA. `spec.podMetricsCollector.provider` selects who creates the collector of an InferenceService predictor:
+
+- `KServe` (default): KServe creates the collector from the `opentelemetryCollector` settings of its `inferenceservice-config`. The sidecar has no container security context, so Pod Security `restricted` refuses the predictor pods.
+- `AIMEngine`: AIM Engine creates the collector. The sidecar drops all capabilities and disallows privilege escalation, and takes the non-root user and the seccomp profile from the Pod security context. It scrapes every `5s`, requests `200m` CPU and `512Mi` memory, is limited to `1` CPU and `2Gi` memory, and sends the metrics to the Helm value `scaleFromZero.receiverEndpoint`. It requires the OpenTelemetry Operator.
+
+```yaml
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMRuntimeConfig
+metadata:
+  name: default
+  namespace: my-models
+spec:
+  podMetricsCollector:
+    provider: AIMEngine
+```
+
+A set provider overrides the level below it:
+
+```
+AIMService.spec  >  namespace AIMRuntimeConfig  >  cluster AIMClusterRuntimeConfig
+```
+
+To change the default of the whole cluster, set it in the chart's `AIMClusterRuntimeConfig` with the Helm value `clusterRuntimeConfig.spec.podMetricsCollector.provider`.
+
+Changing the provider of a running service hands its collector over without restarting its pods; see [Metrics collector for autoscaled services](../admin/upgrading.md#metrics-collector-for-autoscaled-services). LLMInferenceService-served services always use `AIMEngine`, because KServe creates no collector for them.
+
 ## Environment variable overrides
 
 A runtime config has two env fields, one for each kind of workload:

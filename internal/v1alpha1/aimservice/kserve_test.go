@@ -202,7 +202,7 @@ func TestConfigureReplicasAndAutoscaling_AutoscalerClass(t *testing.T) {
 			isvc := &servingv1beta1.InferenceService{
 				ObjectMeta: metav1.ObjectMeta{Name: "isvc", Namespace: testNamespace},
 			}
-			configureReplicasAndAutoscaling(isvc, service)
+			configureReplicasAndAutoscaling(isvc, service, false)
 
 			if got := isvc.Annotations[constants.AnnotationKServeAutoscalerClass]; got != tt.expectClass {
 				t.Errorf("autoscalerClass: expected %q, got %q", tt.expectClass, got)
@@ -243,7 +243,7 @@ func TestConfigureReplicasAndAutoscaling_ForwardsUserMetricsForOTelCollector(t *
 	isvc := &servingv1beta1.InferenceService{
 		ObjectMeta: metav1.ObjectMeta{Name: "isvc", Namespace: testNamespace},
 	}
-	configureReplicasAndAutoscaling(isvc, service)
+	configureReplicasAndAutoscaling(isvc, service, false)
 
 	if isvc.Spec.Predictor.AutoScaling == nil {
 		t.Fatal("isvc.Spec.Predictor.AutoScaling must be populated; got nil")
@@ -268,6 +268,18 @@ func TestConfigureReplicasAndAutoscaling_ForwardsUserMetricsForOTelCollector(t *
 			t.Fatalf("controller must not inject the gateway activation metric into the ISVC AutoScaling spec; got: %+v", m)
 		}
 	}
+
+	isvc = &servingv1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: "isvc", Namespace: testNamespace},
+	}
+	configureReplicasAndAutoscaling(isvc, service, true)
+	if isvc.Spec.Predictor.AutoScaling != nil {
+		t.Fatalf("with AIM Engine managing the predictor collector, isvc.Spec.Predictor.AutoScaling must stay unset; got %+v",
+			isvc.Spec.Predictor.AutoScaling)
+	}
+	if got, want := isvc.Annotations[constants.AnnotationOTelSidecarInject], "isvc"+constants.PredictorServiceSuffix; got != want {
+		t.Errorf("sidecar inject annotation: expected %q, got %q", want, got)
+	}
 }
 
 // TestConfigureReplicasAndAutoscaling_SidecarAnnotations verifies the OTel
@@ -280,7 +292,7 @@ func TestConfigureReplicasAndAutoscaling_SidecarAnnotations(t *testing.T) {
 	isvc := &servingv1beta1.InferenceService{
 		ObjectMeta: metav1.ObjectMeta{Name: "qwen", Namespace: testNamespace},
 	}
-	configureReplicasAndAutoscaling(isvc, service)
+	configureReplicasAndAutoscaling(isvc, service, false)
 
 	want := "qwen" + constants.PredictorServiceSuffix
 	if got := isvc.Annotations[constants.AnnotationOTelSidecarInject]; got != want {

@@ -57,15 +57,15 @@ import (
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/trust"
+	v1alpha1svc "github.com/amd-enterprise-ai/aim-engine/internal/v1alpha1/aimservice"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/serving"
 )
 
 const scaledObjectKind = "ScaledObject"
 
 var testLLMSupport = serving.LLMInferenceServiceSupport{
-	Enabled:                true,
-	KServeNamespace:        "kserve-system",
-	OpenTelemetryCollector: true,
+	Enabled:         true,
+	KServeNamespace: "kserve-system",
 }
 
 func llmTestService() *aimv1alpha2.AIMService {
@@ -320,14 +320,14 @@ func TestLLMBaseRefsCondition_failThenFixed(t *testing.T) {
 
 func TestLLMAutoscalingCondition_failThenFixed(t *testing.T) {
 	service, obs := autoscaledLLMObservation(t)
-	obs.openTelemetryCollector = false
+	obs.otelCollectorServed = false
 	if failed := llmAutoscalingComponentHealth(service, obs.ServiceFetchResult); failed.State != constants.AIMStatusFailed {
 		t.Fatalf("health = %+v, want Failed without the collector API", failed)
 	}
 
 	t.Run("collector installed", func(t *testing.T) {
 		fixed := obs
-		fixed.openTelemetryCollector = true
+		fixed.otelCollectorServed = true
 		health := llmAutoscalingComponentHealth(service, fixed.ServiceFetchResult)
 		if health.Reason != aimv1alpha1.AIMServiceReasonOpenTelemetryCollectorAvailable {
 			t.Errorf("health reason = %q, want %q", health.Reason, aimv1alpha1.AIMServiceReasonOpenTelemetryCollectorAvailable)
@@ -395,6 +395,67 @@ func TestPlanResources_llmInferenceServiceWaitsForNamespacedProjection(t *testin
 		t.Fatal("an LLMInferenceService-served service must not create an InferenceService")
 	}
 	assertLLMInferenceServiceOverlay(t, appliedLLMInferenceService(secondPlan.GetToApply()), service, runtimeName)
+}
+
+func TestPlanResources_llmInferenceServiceWaitsForCollector(t *testing.T) {
+	service := llmTestService()
+	service.Spec.MinReplicas = ptr.To[int32](1)
+	service.Spec.MaxReplicas = ptr.To[int32](4)
+	service.Spec.AutoScaling = &aimv1alpha1.AIMServiceAutoScaling{
+		Metrics: []aimv1alpha1.AIMServiceMetricsSpec{{
+			Type: "PodMetric",
+			PodMetric: &aimv1alpha1.AIMServicePodMetricSource{
+				Metric: &aimv1alpha1.AIMServicePodMetric{MetricNames: []string{"vllm:num_requests_running"}},
+				Target: &aimv1alpha1.AIMServiceMetricTarget{Type: "Value", Value: "2"},
+			},
+		}},
+	}
+	profile := llmTestClusterProfile()
+	reconciler := &ProfileServiceReconciler{LLMInferenceService: testLLMSupport}
+	reconcileCtx := controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service}
+
+	first := reconciler.PlanResources(context.Background(), reconcileCtx,
+		reconciler.ComposeState(context.Background(), reconcileCtx, llmTestFetch(service, profile)))
+	fetch := llmTestFetch(service, profile)
+	for _, obj := range first.GetToApplyWithoutOwnerRef() {
+		switch typed := obj.(type) {
+		case *kservev1alpha2.LLMInferenceServiceConfig:
+			fetch.profileLLMConfig = controllerutils.FetchResult[*kservev1alpha2.LLMInferenceServiceConfig]{Value: typed}
+		case *kservev1alpha1.ServingRuntime:
+			fetch.profileRuntime = controllerutils.FetchResult[*kservev1alpha1.ServingRuntime]{Value: typed}
+		case *corev1.ConfigMap:
+			fetch.profileRuntimeConfigMap = controllerutils.FetchResult[*corev1.ConfigMap]{Value: typed}
+		}
+	}
+	isvcName, err := v1alpha1svc.GenerateInferenceServiceName(service.Name, service.Namespace)
+	if err != nil {
+		t.Fatalf("GenerateInferenceServiceName: %v", err)
+	}
+	fetch.otelCollectorServed = true
+	fetch.managesOTelCollector = true
+	fetch.otelCollectorName = llmDeploymentName(isvcName)
+	fetch.otelCollector = controllerutils.FetchResult[*metav1.PartialObjectMetadata]{
+		Error: notFoundError("opentelemetrycollectors", fetch.otelCollectorName),
+	}
+
+	waiting := reconciler.PlanResources(context.Background(), reconcileCtx,
+		reconciler.ComposeState(context.Background(), reconcileCtx, fetch))
+	if appliedLLMInferenceService(waiting.GetToApply()) != nil {
+		t.Fatal("a new LLMInferenceService must wait for its collector")
+	}
+	collectors := waiting.GetToApplyWithForceBestEffort()
+	if len(collectors) != 1 || collectors[0].GetName() != fetch.otelCollectorName {
+		t.Fatalf("best-effort applies = %v, want the collector %s", collectors, fetch.otelCollectorName)
+	}
+
+	collector := &metav1.PartialObjectMetadata{}
+	collector.SetName(fetch.otelCollectorName)
+	fetch.otelCollector = controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Value: collector}
+	ready := reconciler.PlanResources(context.Background(), reconcileCtx,
+		reconciler.ComposeState(context.Background(), reconcileCtx, fetch))
+	if appliedLLMInferenceService(ready.GetToApply()) == nil {
+		t.Fatal("the LLMInferenceService must be created once its collector exists")
+	}
 }
 
 func assertLLMInferenceServiceOverlay(
@@ -893,10 +954,10 @@ func autoscaledLLMObservation(t *testing.T) (*aimv1alpha2.AIMService, ServiceObs
 	}
 	obs := ServiceObservation{
 		ServiceFetchResult: ServiceFetchResult{
-			service:                service,
-			servingAPI:             aimv1alpha1.ServingAPILLMInferenceService,
-			servesLLM:              true,
-			openTelemetryCollector: true,
+			service:             service,
+			servingAPI:          aimv1alpha1.ServingAPILLMInferenceService,
+			servesLLM:           true,
+			otelCollectorServed: true,
 		},
 		resolvedProfileSpec:   profileSpecWithModelSources(),
 		resolvedProfileStatus: &aimv1alpha2.AIMProfileStatus{Status: constants.AIMStatusReady},
@@ -925,25 +986,14 @@ func TestPlanAutoscaling_llmInferenceServiceTargetsWorkloadDeployment(t *testing
 	service, obs := autoscaledLLMObservation(t)
 	deploymentName := llmDeploymentName(obs.isvcName)
 
-	var scaledObject, collector map[string]interface{}
-	for _, obj := range planAutoscaling(context.Background(), service, obs, nil) {
-		u, ok := obj.(interface{ UnstructuredContent() map[string]interface{} })
-		if !ok {
-			t.Fatalf("unexpected autoscaling object %T", obj)
-		}
-		switch obj.GetObjectKind().GroupVersionKind().Kind {
-		case scaledObjectKind:
-			scaledObject = u.UnstructuredContent()
-		case "OpenTelemetryCollector":
-			collector = u.UnstructuredContent()
-		}
-		if obj.GetName() != deploymentName {
-			t.Errorf("%s name = %q, want the workload Deployment %q", obj.GetObjectKind().GroupVersionKind().Kind, obj.GetName(), deploymentName)
-		}
+	objects := planAutoscaling(context.Background(), service, obs, nil)
+	if len(objects) != 1 || objects[0].GetObjectKind().GroupVersionKind().Kind != scaledObjectKind {
+		t.Fatalf("planAutoscaling() = %v, want one ScaledObject", objects)
 	}
-	if scaledObject == nil || collector == nil {
-		t.Fatalf("expected a ScaledObject and an OpenTelemetryCollector, got scaledObject=%v collector=%v", scaledObject != nil, collector != nil)
+	if objects[0].GetName() != deploymentName {
+		t.Errorf("ScaledObject name = %q, want the workload Deployment %q", objects[0].GetName(), deploymentName)
 	}
+	scaledObject := objects[0].(interface{ UnstructuredContent() map[string]interface{} }).UnstructuredContent()
 
 	spec := scaledObject["spec"].(map[string]interface{})
 	if target := spec["scaleTargetRef"].(map[string]interface{})["name"]; target != deploymentName {
@@ -953,15 +1003,6 @@ func TestPlanAutoscaling_llmInferenceServiceTargetsWorkloadDeployment(t *testing
 	query := trigger["metadata"].(map[string]interface{})["metricQuery"].(string)
 	if !strings.Contains(query, `deployment="`+deploymentName+`"`) {
 		t.Errorf("metric query %q is not scoped to the workload Deployment", query)
-	}
-
-	collectorSpec := collector["spec"].(map[string]interface{})
-	if collectorSpec["mode"] != "sidecar" {
-		t.Errorf("collector mode = %v, want sidecar", collectorSpec["mode"])
-	}
-	processors := collectorSpec["config"].(map[string]interface{})["processors"].(map[string]interface{})
-	if _, ok := processors["filter/metrics"]; !ok {
-		t.Error("declared metric names must restrict what the collector forwards")
 	}
 }
 
@@ -1031,7 +1072,7 @@ func TestLLMAutoscaling_withoutOpenTelemetryCollector(t *testing.T) {
 		t.Fatalf("health = %+v, want Ready when the collector API is served", health)
 	}
 
-	obs.openTelemetryCollector = false
+	obs.otelCollectorServed = false
 	health := llmAutoscalingComponentHealth(service, obs.ServiceFetchResult)
 	if health.State != constants.AIMStatusFailed ||
 		health.Reason != aimv1alpha1.AIMServiceReasonOpenTelemetryCollectorUnavailable {
@@ -1043,12 +1084,6 @@ func TestLLMAutoscaling_withoutOpenTelemetryCollector(t *testing.T) {
 	if se, ok := health.Errors[0].(controllerutils.StateEngineError); !ok || se.Category() != controllerutils.ErrorCategoryInvalidSpec {
 		t.Errorf("health error = %v, want an invalid-spec error so ConfigValid=False", health.Errors[0])
 	}
-	for _, obj := range planAutoscaling(context.Background(), service, obs, nil) {
-		if obj.GetObjectKind().GroupVersionKind().Kind == "OpenTelemetryCollector" {
-			t.Error("the collector must not be planned when its API is not served")
-		}
-	}
-
 	fixed := llmTestService()
 	if health := llmAutoscalingComponentHealth(fixed, obs.ServiceFetchResult); health.Component != "" {
 		t.Errorf("health = %+v, want none for a fixed-replica service", health)
@@ -1071,7 +1106,7 @@ func TestStaleAutoscalingCleanup_autoscalingTurnedOff(t *testing.T) {
 		wantKinds  []string
 	}{
 		{"InferenceService", aimv1alpha1.ServingAPIInferenceService, []string{"ScaledObject"}},
-		{"LLMInferenceService", aimv1alpha1.ServingAPILLMInferenceService, []string{"OpenTelemetryCollector", "ScaledObject"}},
+		{"LLMInferenceService", aimv1alpha1.ServingAPILLMInferenceService, []string{"ScaledObject"}},
 	} {
 		for _, controlled := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s controlled=%t", tc.name, controlled), func(t *testing.T) {
@@ -1102,7 +1137,7 @@ func TestStaleAutoscalingCleanup_autoscalingTurnedOff(t *testing.T) {
 				kedaHPA := controllerutils.FetchResult[*autoscalingv2.HorizontalPodAutoscaler]{
 					Value: &autoscalingv2.HorizontalPodAutoscaler{},
 				}
-				if fetched := fetchStaleAutoscaling(context.Background(), c, service, kedaHPA, obs.servesLLM, true); fetched != nil {
+				if fetched := fetchStaleAutoscaling(context.Background(), c, service, kedaHPA, obs.servesLLM); fetched != nil {
 					t.Fatalf("an autoscaled service read %d stale autoscaling objects, want none", len(fetched))
 				}
 
@@ -1113,10 +1148,10 @@ func TestStaleAutoscalingCleanup_autoscalingTurnedOff(t *testing.T) {
 				noHPA := controllerutils.FetchResult[*autoscalingv2.HorizontalPodAutoscaler]{
 					Error: notFoundError("horizontalpodautoscalers", "keda-hpa"),
 				}
-				if fetched := fetchStaleAutoscaling(context.Background(), c, service, noHPA, obs.servesLLM, true); fetched != nil {
+				if fetched := fetchStaleAutoscaling(context.Background(), c, service, noHPA, obs.servesLLM); fetched != nil {
 					t.Fatalf("read %d autoscaling objects without KEDA's HPA, want none", len(fetched))
 				}
-				obs.staleAutoscaling = fetchStaleAutoscaling(context.Background(), c, service, kedaHPA, obs.servesLLM, true)
+				obs.staleAutoscaling = fetchStaleAutoscaling(context.Background(), c, service, kedaHPA, obs.servesLLM)
 				var plan controllerutils.PlanResult
 				planStaleAutoscalingCleanup(&plan, obs, logr.Discard())
 

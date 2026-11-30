@@ -210,7 +210,7 @@ Set only when `spec.routing.enabled: true`.
 
 ### HPAReady
 
-Set only when `spec.minReplicas` / `spec.maxReplicas` are configured.
+Set only while `spec.minReplicas`, `spec.maxReplicas` or `spec.autoScaling` is configured. AIM Engine removes it when you remove all three.
 
 | Status | Reason | Description |
 |---|---|---|
@@ -256,6 +256,27 @@ Validates that whenever autoscaling is configured (`spec.minReplicas`/`spec.maxR
 | `False` | `AutoscalingRequiresMetrics` | Autoscaling configured but no trigger resolves. Drives `ConfigValid=False` (`InvalidSpec` category) and emits an `InvalidSpec` event. Fix by adding a metric (`spec.autoScaling.metrics`), setting `minReplicas: 0` for scale-from-zero, or using `spec.replicas` for a fixed replica count. |
 
 When valid, this check is silent — no condition or component-health entry is emitted.
+
+### OpenTelemetryCollectorReady
+
+Reports a problem with the `OpenTelemetryCollector` that AIM Engine creates to feed the pod metrics of `spec.autoScaling.metrics` to KEDA. The OpenTelemetry Operator injects the collector as a sidecar into the serving pods. AIM Engine creates the collector of LLMInferenceService-served services, and of InferenceService-served services whose [`podMetricsCollector.provider`](../concepts/runtime-config.md#pod-metrics-collector) is `AIMEngine`; otherwise KServe creates it and this condition is not set. AIM Engine checks at startup whether the cluster serves the `opentelemetry.io/v1beta1` `OpenTelemetryCollector` API.
+
+| Status | Reason | Description |
+|---|---|---|
+| `False` | `OpenTelemetryCollectorUnavailable` | The service declares `spec.autoScaling.metrics`, but the cluster did not serve the `OpenTelemetryCollector` API when AIM Engine started. Drives `ConfigValid=False` (`InvalidSpec` category), so AIM Engine neither creates nor updates the InferenceService of the service. Fix by installing the OpenTelemetry Operator and restarting AIM Engine. LLMInferenceService-served services report this on `LLMInferenceServiceAutoscalingReady` instead. |
+| `False` | `OpenTelemetryCollectorPending` | AIM Engine waits for the collector before it creates the serving workload, so the first pods get the sidecar. Normally lasts one reconcile. |
+| `False` | `ApplyFailed` | The API server refused the collector, for example because of a ResourceQuota or an admission policy; the message has the error. AIM Engine retries every 30 seconds and does not create a new serving workload until the collector exists. |
+| `False` | `OpenTelemetryCollectorHandoverStuck` | The collector `<isvc-name>-predictor` that AIM Engine needs to create, for example after deleting the one KServe created, has been terminating for more than two minutes, because the OpenTelemetry Operator has not removed its finalizer. Running pods keep their sidecar. New predictor pods get the sidecar of the terminating collector; in a namespace that enforces `restricted`, Pod Security admission refuses them if KServe created that collector. The service is `Degraded`. Check that the OpenTelemetry Operator is running. After AIM Engine has created its collector, restart the predictor pods that were created in the meantime. |
+
+When the collector is in order, the condition is removed.
+
+### PodMetricsForwarded
+
+Informational; it never affects `Ready`. Set only while a metric in `spec.autoScaling.metrics` sets `query` without `metricNames`. The collector sidecar, whether KServe or AIM Engine creates it, forwards only the metrics in `metricNames`, so the trigger of such a metric receives no data.
+
+| Status | Reason | Description |
+|---|---|---|
+| `False` | `QueryMetricsNotListed` | The message names the metrics, for example `spec.autoScaling.metrics[1]`. List the metrics that each query reads in `metricNames`. |
 
 ## AIMModel / AIMClusterModel conditions (v1alpha2)
 

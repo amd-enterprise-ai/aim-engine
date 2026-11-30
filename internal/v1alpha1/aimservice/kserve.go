@@ -78,7 +78,7 @@ func fetchHPA(
 }
 
 // configureReplicasAndAutoscaling sets up replica counts and autoscaling configuration.
-func configureReplicasAndAutoscaling(isvc *servingv1beta1.InferenceService, service *aimv1alpha2.AIMService) {
+func configureReplicasAndAutoscaling(isvc *servingv1beta1.InferenceService, service *aimv1alpha2.AIMService, managesCollector bool) {
 	// Check if autoscaling is configured (new fields take precedence)
 	hasAutoscaling := service.Spec.AutoScaling != nil ||
 		service.Spec.MinReplicas != nil ||
@@ -100,8 +100,10 @@ func configureReplicasAndAutoscaling(isvc *servingv1beta1.InferenceService, serv
 		// OpenTelemetryCollector CR that drives in-pod sidecar injection.
 		// The duplication with planScaledObject's triggers is intentional:
 		// KServe reads this for the sidecar; the ScaledObject is the sole
-		// authority on trigger shape.
-		if service.Spec.AutoScaling != nil {
+		// authority on trigger shape. When AIM Engine manages the predictor
+		// collector (see planOTelCollector), the metrics stay off the
+		// InferenceService so KServe creates no collector of its own.
+		if service.Spec.AutoScaling != nil && !managesCollector {
 			isvc.Spec.Predictor.AutoScaling = convertToKServeAutoScaling(service.Spec.AutoScaling)
 		}
 	} else if service.Spec.Replicas != nil {
@@ -132,7 +134,8 @@ func disableHPA(isvc *servingv1beta1.InferenceService) {
 // needs from KServe. autoscalerClass=external keeps KServe's KEDA reconciler
 // out of the way so the controller can own the ScaledObject directly. OTel
 // sidecar and Prometheus annotations are also injected for warm-state
-// metrics. Always overwrites so transitions to/from fixed-replica
+// metrics; the sidecar annotation names the predictor collector, which KServe
+// or AIM Engine creates. Always overwrites so transitions to/from fixed-replica
 // mode update the values rather than leaving stale state.
 func injectAutoscalingAnnotations(isvc *servingv1beta1.InferenceService) {
 	if isvc.Annotations == nil {

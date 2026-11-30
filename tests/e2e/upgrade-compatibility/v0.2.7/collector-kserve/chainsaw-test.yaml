@@ -1,0 +1,67 @@
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: v0.2.7-collector-kserve
+  labels:
+    requires: upgrade-workflow
+spec:
+  description: |
+    After an upgrade that leaves podMetricsCollector unset, KServe keeps the
+    collector it created for the autoscaled service: the InferenceService still
+    declares the metrics, the InferenceService controls the collector, and AIM
+    Engine reports no OpenTelemetryCollectorReady condition. The lane's
+    identity diff shows that the predictor pods were kept.
+  timeouts:
+    assert: 300s
+  steps:
+    - name: KServe keeps the autoscaled service's collector
+      try:
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: upgrade-autoscaled-service
+              status:
+                status: Running
+                (conditions[?type == 'OpenTelemetryCollectorReady'] | length(@)): 0
+        - assert:
+            resource:
+              apiVersion: serving.kserve.io/v1beta1
+              kind: InferenceService
+              metadata:
+                labels:
+                  aim.eai.amd.com/service: upgrade-autoscaled-service
+              spec:
+                predictor:
+                  (autoScaling != null): true
+        # KServe's collector has no labels, so it is found through the name of
+        # the InferenceService.
+        - script:
+            env:
+              - name: NAMESPACE
+                value: ($namespace)
+            content: |
+              set -eu
+              isvc=$(kubectl get inferenceservices -n "$NAMESPACE" \
+                -l aim.eai.amd.com/service=upgrade-autoscaled-service -o jsonpath='{.items[0].metadata.name}')
+              if ! kubectl get opentelemetrycollectors.opentelemetry.io "${isvc}-predictor" -n "$NAMESPACE" -o json \
+                | jq -e --arg isvc "$isvc" '
+                    [.metadata.ownerReferences[] | select(.controller) | "\(.kind)/\(.name)"] == ["InferenceService/\($isvc)"]
+                    and .spec.securityContext == null
+                  ' >/dev/null; then
+                echo "ERROR: KServe does not control the collector ${isvc}-predictor:"
+                kubectl get opentelemetrycollectors.opentelemetry.io "${isvc}-predictor" -n "$NAMESPACE" -o yaml
+                exit 1
+              fi
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Pod
+              metadata:
+                labels:
+                  aim.eai.amd.com/service: upgrade-autoscaled-service
+                  app.kubernetes.io/component: inference
+              status:
+                (conditions[?type == 'Ready']):
+                  - status: "True"

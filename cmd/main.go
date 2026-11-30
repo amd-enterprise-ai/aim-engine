@@ -63,6 +63,7 @@ import (
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha1/aimservice"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/serving"
 	// +kubebuilder:scaffold:imports
 )
@@ -311,8 +312,7 @@ func main() {
 	setupLog.Info("KServe LLMInferenceService support resolved",
 		"requested", enableLLMInferenceService,
 		"enabled", llmInferenceService.Enabled,
-		"kserveNamespace", llmInferenceService.KServeNamespace,
-		"openTelemetryCollector", llmInferenceService.OpenTelemetryCollector)
+		"kserveNamespace", llmInferenceService.KServeNamespace)
 
 	if err := setupControllers(mgr, runtimeProjectionMode, llmInferenceService); err != nil {
 		setupLog.Error(err, "unable to set up controllers")
@@ -378,11 +378,24 @@ func setupControllers(
 		return fmt.Errorf("AIMArtifact: %w", err)
 	}
 
+	// Autoscaled AIMServices feed KEDA through an OpenTelemetry Operator
+	// collector sidecar. The API is optional: without it, the services whose
+	// collector AIM Engine creates report ConfigValid=False. Installing it
+	// later requires a restart.
+	otelCollectorServed, err := aimservice.DetectOpenTelemetryCollectorAPI(clientset.Discovery())
+	if err != nil {
+		return fmt.Errorf("discover the OpenTelemetryCollector API: %w", err)
+	}
+	setupLog.Info("Resolved OpenTelemetryCollector API support",
+		"groupVersionKind", aimservice.OpenTelemetryCollectorGVK().String(),
+		"served", otelCollectorServed)
+
 	if err := (&sharedcontroller.AIMServiceReconciler{
-		Client:              mgr.GetClient(),
-		Scheme:              mgr.GetScheme(),
-		Clientset:           clientset,
-		LLMInferenceService: llmInferenceService,
+		Client:                       mgr.GetClient(),
+		Scheme:                       mgr.GetScheme(),
+		Clientset:                    clientset,
+		LLMInferenceService:          llmInferenceService,
+		OpenTelemetryCollectorServed: otelCollectorServed,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("AIMService: %w", err)
 	}
@@ -473,14 +486,6 @@ func resolveLLMInferenceServiceSupport(
 		return support, err
 	}
 	support.Enabled = served
-	if !served {
-		return support, nil
-	}
-	otelServed, err := serving.DetectOpenTelemetryCollectorAPI(client)
-	if err != nil {
-		return support, err
-	}
-	support.OpenTelemetryCollector = otelServed
 	return support, nil
 }
 

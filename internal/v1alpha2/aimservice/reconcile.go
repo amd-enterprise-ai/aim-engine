@@ -82,6 +82,10 @@ type ProfileServiceReconciler struct {
 	// LLMInferenceService enables serving services with
 	// spec.servingAPI=LLMInferenceService through a KServe LLMInferenceService.
 	LLMInferenceService serving.LLMInferenceServiceSupport
+
+	// OpenTelemetryCollectorServed reports whether the cluster serves the
+	// OpenTelemetryCollector API, detected once at startup.
+	OpenTelemetryCollectorServed bool
 }
 
 // GetApplyOptions returns apply options derived from the merged
@@ -123,9 +127,6 @@ type ServiceFetchResult struct {
 	// service no longer autoscales; see fetchStaleAutoscaling.
 	staleAutoscaling []controllerutils.FetchResult[*unstructured.Unstructured]
 	kserveNamespace  string
-	// openTelemetryCollector reports whether the cluster serves the
-	// OpenTelemetryCollector kind an autoscaled LLMInferenceService needs.
-	openTelemetryCollector bool
 
 	profile        controllerutils.FetchResult[*aimv1alpha2.AIMProfile]
 	clusterProfile controllerutils.FetchResult[*aimv1alpha2.AIMClusterProfile]
@@ -150,6 +151,16 @@ type ServiceFetchResult struct {
 	hpa                  controllerutils.FetchResult[*autoscalingv2.HorizontalPodAutoscaler]
 	httpRoute            controllerutils.FetchResult[*gatewayapiv1.HTTPRoute]
 	gateway              controllerutils.FetchResult[*gatewayapiv1.Gateway]
+
+	// otelCollector is the metrics collector sidecar config of the serving
+	// workload, named otelCollectorName. It is fetched only when AIM Engine
+	// manages it (managesOTelCollector: always for an LLMInferenceService,
+	// and for an InferenceService with podMetricsCollector.provider=AIMEngine)
+	// and the cluster serves the OpenTelemetryCollector API.
+	otelCollectorServed  bool
+	managesOTelCollector bool
+	otelCollectorName    string
+	otelCollector        controllerutils.FetchResult[*metav1.PartialObjectMetadata]
 
 	// legacyProfileConfigMap is the legacy inline-predictor service-owned profile
 	// ConfigMap (<service>-profile-<hash>), fetched so PlanResources can
@@ -297,6 +308,18 @@ func (obs ServiceObservation) GetComponentHealth(ctx context.Context, clientset 
 	// the invariant (external autoscaler class implies a ScaledObject) holds.
 	if cfg := v1alpha1service.AutoscalingTriggerComponentHealth(obs.service); cfg.Component != "" {
 		health = append(health, cfg)
+	}
+
+	// Pod metric triggers need the collector sidecar to receive data.
+	if obs.managesOTelCollector {
+		if cfg := v1alpha1service.OTelCollectorComponentHealth(
+			obs.service,
+			obs.otelCollectorServed,
+			obs.otelCollector,
+			obs.workloadExists(),
+		); cfg.Component != "" {
+			health = append(health, cfg)
+		}
 	}
 
 	health = append(health, obs.getProfileHealth())
@@ -711,7 +734,6 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 	if result.servesLLM {
 		result.kserveNamespace = r.LLMInferenceService.KServeNamespace
 		result.kserveConfig = fetchKServeConfig(ctx, reader, result.kserveNamespace)
-		result.openTelemetryCollector = r.LLMInferenceService.OpenTelemetryCollector
 		result.llmBaseRefs = fetchLLMBaseRefs(ctx, c, service, result.kserveNamespace)
 		result.llmInferenceService = fetchLLMInferenceService(ctx, c, service)
 		if result.llmInferenceService.OK() && result.llmInferenceService.Value != nil {
@@ -754,8 +776,7 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 			Name:      isvc.Name + constants.PredictorServiceSuffix,
 		}, &appsv1.Deployment{})
 	}
-	result.staleAutoscaling = fetchStaleAutoscaling(ctx, reader, service, result.hpa, result.servesLLM,
-		r.LLMInferenceService.OpenTelemetryCollector)
+	result.staleAutoscaling = fetchStaleAutoscaling(ctx, reader, service, result.hpa, result.servesLLM)
 
 	// Resolve the profile using whichever of the four supported shapes the
 	// AIMService spec authored (name, model, model+selector, selector). The
@@ -852,6 +873,23 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 		service.Namespace,
 		result.mergedRuntimeConfig.Value,
 	)
+
+	// Fetch the workload's collector so the planner can create it, take it
+	// over from KServe, or remove it when autoscaling no longer needs it.
+	result.otelCollectorServed = r.OpenTelemetryCollectorServed
+	result.managesOTelCollector = r.OpenTelemetryCollectorServed
+	if !result.servesLLM {
+		result.managesOTelCollector = v1alpha1service.ManagesPredictorOTelCollector(service, result.mergedRuntimeConfig.Value)
+	}
+	if isvcName, err := v1alpha1service.GenerateInferenceServiceName(service.Name, service.Namespace); err == nil {
+		result.otelCollectorName = isvcName + constants.PredictorServiceSuffix
+		if result.servesLLM {
+			result.otelCollectorName = llmDeploymentName(isvcName)
+		}
+		if result.managesOTelCollector && result.otelCollectorServed {
+			result.otelCollector = v1alpha1service.FetchOTelCollector(ctx, c, service.Namespace, result.otelCollectorName)
+		}
+	}
 
 	// Fetch the HTTPRoute (only exists when routing is enabled on the service or
 	// AIMRuntimeConfig).
@@ -1448,17 +1486,25 @@ func (r *ProfileServiceReconciler) PlanResources(
 	// so the InferenceService does not duplicate the volume or mount on its
 	// predictor overlay.
 
-	// 2. Plan the serving workload: the LLMInferenceService or the
+	// 3. Plan the metrics collector sidecar config before the serving
+	// workload, which waits for it if it does not exist yet.
+	if planOTelCollector(&planResult, service, obs, isvcExists) {
+		logger.V(1).Info("Waiting for the OpenTelemetryCollector before creating the serving workload",
+			"collector", obs.otelCollectorName)
+		return planResult
+	}
+
+	// 4. Plan the serving workload: the LLMInferenceService or the
 	// InferenceService.
 	planServingWorkload(&planResult, service, obs, deferInferenceService, isvcExists, logger)
 	planStaleChildCleanup(&planResult, obs, logger)
 
-	// 3. Plan the HTTPRoute if routing is enabled on the merged AIMRuntimeConfig.
+	// 5. Plan the HTTPRoute if routing is enabled on the merged AIMRuntimeConfig.
 	if route := planServiceHTTPRoute(ctx, service, obs); route != nil {
 		planResult.Apply(route)
 	}
 
-	// 4. Plan the KEDA ScaledObject. effectiveResources is nil until the
+	// 6. Plan the KEDA ScaledObject. effectiveResources is nil until the
 	// profile is Ready, in which case PlanScaledObject falls back to its flat
 	// cooldown default and the next reconcile re-plans idempotently.
 	effectiveResources := resolveEffectiveResourcesFromProfile(service, obs.resolvedProfileSpec, obs.resolvedProfileStatus)
@@ -1760,6 +1806,10 @@ func (r *ProfileServiceReconciler) DecorateStatus(
 	)
 	setProfileContractCondition(cm, obs)
 	deleteInapplicableLLMConditions(cm, obs)
+	v1alpha1service.ClearRecoveredOTelCollectorCondition(cm, obs.service, obs.managesOTelCollector,
+		obs.otelCollectorServed, obs.otelCollector, obs.workloadExists())
+	v1alpha1service.SetPodMetricsForwardedCondition(cm, obs.service)
+	v1alpha1service.ClearHPACondition(cm, obs.service)
 
 	if obs.profileName != "" && obs.profileReadyForService() {
 		status.ResolvedProfile = &aimv1alpha1.AIMResolvedReference{

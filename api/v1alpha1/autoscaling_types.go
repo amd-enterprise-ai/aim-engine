@@ -88,12 +88,19 @@ type AIMServicePodMetric struct {
 	// +optional
 	Backend string `json:"backend,omitempty"`
 
-	// ServerAddress specifies the address of the metrics backend server.
-	// If not specified, defaults to "keda-otel-scaler.keda.svc:4317" for OpenTelemetry backend.
+	// ServerAddress overrides the gRPC address (host:port) of the KEDA OpenTelemetry
+	// scaler that the ScaledObject trigger for this metric queries.
+	// If not specified, AIM Engine uses its configured scaler address, by default
+	// "keda-otel-scaler.keda.svc:4318". The collector sidecar sends the pod metrics
+	// to the scaler's receiver endpoint, which this field does not change.
 	// +optional
 	ServerAddress string `json:"serverAddress,omitempty"`
 
-	// MetricNames specifies which metrics to collect from pods and send to ServerAddress.
+	// MetricNames lists the scraped pod metrics that the collector sidecar
+	// forwards to the KEDA OpenTelemetry scaler. List every metric that the
+	// query reads: the sidecar forwards no other metric, so a metric with a
+	// query but no metricNames receives no data (PodMetricsForwarded=False).
+	// If query is not set, the first name is the query.
 	// Example: ["vllm:num_requests_running"]
 	// +optional
 	MetricNames []string `json:"metricNames,omitempty"`

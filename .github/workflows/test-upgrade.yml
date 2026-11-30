@@ -51,6 +51,9 @@ jobs:
             scenario: v0.2.7
             setup_dir: tests/e2e/upgrade-compatibility/v0.2.7/setup
             verify_dir: tests/e2e/upgrade-compatibility/v0.2.7/verify
+            # Upgrades with podMetricsCollector unset, so KServe keeps the
+            # autoscaled service's collector.
+            collector_verify_dir: tests/e2e/upgrade-compatibility/v0.2.7/collector-kserve
           - name: v0.2.7-helm
             slug: v027helm
             repository: amd-enterprise-ai/aim-engine
@@ -62,6 +65,9 @@ jobs:
             # Installs, upgrades and rolls back the CRDs chart, and upgrades the
             # operator with --reuse-values, as docs/docs/admin/upgrading.md does.
             crds_install: helm
+            # Upgrades with podMetricsCollector.provider=AIMEngine, so AIM Engine
+            # takes the autoscaled service's collector over from KServe.
+            collector_verify_dir: tests/e2e/upgrade-compatibility/v0.2.7/collector-aim
     concurrency:
       group: test-upgrade-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}-${{ matrix.slug }}
       cancel-in-progress: true
@@ -588,7 +594,8 @@ jobs:
               --namespace aim-system \
               --reuse-values \
               --set manager.image.repository="${CANDIDATE_IMAGE_REPOSITORY}" \
-              --set manager.image.tag="${CANDIDATE_IMAGE_TAG}"
+              --set manager.image.tag="${CANDIDATE_IMAGE_TAG}" \
+              --set clusterRuntimeConfig.spec.podMetricsCollector.provider=AIMEngine
           else
             helm upgrade aim-engine dist/chart \
               --namespace aim-system \
@@ -664,6 +671,20 @@ jobs:
             --report-name verify \
             --report-path "${UPGRADE_REPORT_DIR}/verify"
 
+      - name: Verify the autoscaled service's collector with Chainsaw
+        if: matrix.scenario == 'v0.2.7'
+        run: |
+          mkdir -p "${UPGRADE_REPORT_DIR}/collector"
+          chainsaw test \
+            --test-dir "${{ matrix.collector_verify_dir }}" \
+            --config tests/chainsaw/config/kind-ci.yaml \
+            --namespace "${UPGRADE_NAMESPACE}" \
+            --skip-delete \
+            --parallel 1 \
+            --report-format JSON \
+            --report-name collector \
+            --report-path "${UPGRADE_REPORT_DIR}/collector"
+
       - name: Verify generic identity, backfill, and stable convergence
         if: matrix.scenario == 'generic'
         run: hack/ci/upgrade/verify-convergence.sh "${UPGRADE_REPORT_DIR}/baseline-objects.tsv"
@@ -718,6 +739,10 @@ jobs:
             -l aim.eai.amd.com/service=upgrade-post-upgrade-service \
             -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid} {.metadata.generation}{"\n"}{end}' \
             > "${UPGRADE_REPORT_DIR}/post-upgrade-service-before-rollback.txt"
+          kubectl get pods -n "${UPGRADE_NAMESPACE}" \
+            -l aim.eai.amd.com/service=upgrade-autoscaled-service,app.kubernetes.io/component=inference \
+            -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}' \
+            > "${UPGRADE_REPORT_DIR}/autoscaled-pods-before-rollback.txt"
 
           # The steps at the start of docs/docs/admin/upgrading.md#rollback.
           kubectl get aimservices --all-namespaces -o json \
@@ -797,6 +822,21 @@ jobs:
             > "${UPGRADE_REPORT_DIR}/post-upgrade-service-after-rollback.txt"
           diff -u "${UPGRADE_REPORT_DIR}/post-upgrade-service-before-rollback.txt" \
             "${UPGRADE_REPORT_DIR}/post-upgrade-service-after-rollback.txt"
+
+      - name: The autoscaled service keeps its predictor pods through the rollback
+        if: matrix.scenario == 'v0.2.7'
+        run: |
+          set -euo pipefail
+          kubectl get pods -n "${UPGRADE_NAMESPACE}" \
+            -l aim.eai.amd.com/service=upgrade-autoscaled-service,app.kubernetes.io/component=inference \
+            -o jsonpath='{range .items[*]}{.metadata.name} {.metadata.uid}{"\n"}{end}' \
+            > "${UPGRADE_REPORT_DIR}/autoscaled-pods-after-rollback.txt"
+          if [[ ! -s "${UPGRADE_REPORT_DIR}/autoscaled-pods-before-rollback.txt" ]]; then
+            echo "upgrade-autoscaled-service had no predictor pod before the rollback" >&2
+            exit 1
+          fi
+          diff -u "${UPGRADE_REPORT_DIR}/autoscaled-pods-before-rollback.txt" \
+            "${UPGRADE_REPORT_DIR}/autoscaled-pods-after-rollback.txt"
 
       - name: Capture upgrade diagnostics
         if: always()
