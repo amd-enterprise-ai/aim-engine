@@ -23,19 +23,15 @@
 package serving
 
 import (
-	"fmt"
-
 	kservev1alpha2 "github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/client-go/discovery"
+
+	"github.com/amd-enterprise-ai/aim-engine/internal/utils"
 )
 
 const (
 	llmInferenceServiceResource       = "llminferenceservices"
 	llmInferenceServiceConfigResource = "llminferenceserviceconfigs"
-
-	openTelemetryCollectorGroupVersion = "opentelemetry.io/v1beta1"
-	openTelemetryCollectorResource     = "opentelemetrycollectors"
 )
 
 // LLMInferenceServiceSupport records whether AIM Engine manages KServe
@@ -53,19 +49,6 @@ type LLMInferenceServiceSupport struct {
 	// service's own namespace. AIMClusterProfiles project their
 	// LLMInferenceServiceConfigs there so any namespace can reference them.
 	KServeNamespace string
-
-	// OpenTelemetryCollector is true when the API server serves the
-	// opentelemetry.io/v1beta1 OpenTelemetryCollector kind. An autoscaled
-	// LLMInferenceService needs it: AIM Engine creates the collector sidecar
-	// that feeds the KEDA ScaledObject's metric triggers.
-	OpenTelemetryCollector bool
-}
-
-// DetectOpenTelemetryCollectorAPI reports whether the API server serves the
-// opentelemetry.io/v1beta1 OpenTelemetryCollector kind, with the same
-// not-installed versus discovery-error split as DetectLLMInferenceServiceAPI.
-func DetectOpenTelemetryCollectorAPI(client discovery.DiscoveryInterface) (bool, error) {
-	return servesResources(client, openTelemetryCollectorGroupVersion, openTelemetryCollectorResource)
 }
 
 // DetectLLMInferenceServiceAPI reports whether the API server serves both the
@@ -74,29 +57,6 @@ func DetectOpenTelemetryCollectorAPI(client discovery.DiscoveryInterface) (bool,
 // installed" (false, nil); any other discovery failure is returned so the
 // caller does not mistake a transient API error for an absent CRD.
 func DetectLLMInferenceServiceAPI(client discovery.DiscoveryInterface) (bool, error) {
-	return servesResources(client, kservev1alpha2.SchemeGroupVersion.String(),
+	return utils.ServesResources(client, kservev1alpha2.SchemeGroupVersion.String(),
 		llmInferenceServiceResource, llmInferenceServiceConfigResource)
-}
-
-// servesResources reports whether groupVersion serves every named resource.
-// A missing group version is a confident "not installed" (false, nil).
-func servesResources(client discovery.DiscoveryInterface, groupVersion string, names ...string) (bool, error) {
-	resources, err := client.ServerResourcesForGroupVersion(groupVersion)
-	if apierrors.IsNotFound(err) {
-		return false, nil
-	}
-	if err != nil {
-		return false, fmt.Errorf("discover %s resources: %w", groupVersion, err)
-	}
-
-	served := map[string]bool{}
-	for _, resource := range resources.APIResources {
-		served[resource.Name] = true
-	}
-	for _, name := range names {
-		if !served[name] {
-			return false, nil
-		}
-	}
-	return true, nil
 }

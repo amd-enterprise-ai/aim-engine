@@ -175,7 +175,7 @@ func buildInferenceServiceFromProfile(
 
 	// Wire replicas, KEDA autoscaling, and autoscaler annotations for
 	// Spec.Replicas / MinReplicas / MaxReplicas / AutoScaling.
-	v1alpha1svc.ConfigureReplicasAndAutoscaling(isvc, service)
+	v1alpha1svc.ConfigureReplicasAndAutoscaling(isvc, service, obs.managesOTelCollector)
 
 	// A service-owned (Dedicated) cache is overlaid onto the referenced runtime;
 	// a profile-owned (Shared) cache is mounted by the runtime itself.

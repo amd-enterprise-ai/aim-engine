@@ -844,6 +844,14 @@ const (
 	// responsibility, so the condition is informational only and never
 	// participates in the Ready rollup. Present only when baseRefs are set.
 	AIMServiceConditionProfileContractIntact = "ProfileContractIntact"
+
+	// AIMServiceConditionPodMetricsForwarded reports user metrics in
+	// spec.autoScaling.metrics that set query without metricNames. The
+	// metrics collector sidecar forwards only metricNames, so the triggers of
+	// those metrics receive no data. It is informational only and never
+	// participates in the Ready rollup. Present only while such a metric
+	// exists, with status False.
+	AIMServiceConditionPodMetricsForwarded = "PodMetricsForwarded"
 )
 
 // Condition reasons for AIMService
@@ -908,6 +916,25 @@ const (
 	// manages replicas when a ScaledObject with at least one trigger exists, so
 	// the declared bounds are never enforced. Drives ConfigValid=False.
 	AIMServiceReasonAutoscalingRequiresMetrics = "AutoscalingRequiresMetrics"
+	// AIMServiceReasonOpenTelemetryCollectorUnavailable indicates the service
+	// scales on pod metrics but the cluster does not serve the
+	// opentelemetry.io/v1beta1 OpenTelemetryCollector API, so no metrics
+	// collector sidecar can feed the scaler. Drives ConfigValid=False.
+	AIMServiceReasonOpenTelemetryCollectorUnavailable = "OpenTelemetryCollectorUnavailable"
+	// AIMServiceReasonOpenTelemetryCollectorHandoverStuck indicates the
+	// predictor's OpenTelemetryCollector has stayed terminating for longer than
+	// the OpenTelemetry Operator normally takes to finalize it, so AIM Engine
+	// cannot create the collector that injects the metrics sidecar into new
+	// predictor pods.
+	AIMServiceReasonOpenTelemetryCollectorHandoverStuck = "OpenTelemetryCollectorHandoverStuck"
+	// AIMServiceReasonOpenTelemetryCollectorPending indicates AIM Engine
+	// holds back the serving workload until the OpenTelemetryCollector that
+	// injects the metrics sidecar exists, so the first pods get the sidecar.
+	AIMServiceReasonOpenTelemetryCollectorPending = "OpenTelemetryCollectorPending"
+	// AIMServiceReasonQueryMetricsNotListed indicates a user metric sets query
+	// without metricNames, so the collector sidecar forwards none of the
+	// metrics that the query reads (PodMetricsForwarded=False).
+	AIMServiceReasonQueryMetricsNotListed = "QueryMetricsNotListed"
 
 	// Scale-from-zero activation signal (ActivationMetricAvailable).
 	// AIMServiceReasonActivationMetricAvailable indicates the HPA reports the
@@ -945,12 +972,6 @@ const (
 	// LLMInferenceServices over TLS (enableLLMInferenceServiceTLS), which AIM
 	// images do not support. Drives ConfigValid=False.
 	AIMServiceReasonLLMInferenceServiceTLSEnabled = "LLMInferenceServiceTLSEnabled"
-
-	// AIMServiceReasonOpenTelemetryCollectorUnavailable indicates an
-	// autoscaled LLMInferenceService-served service on a cluster without the
-	// opentelemetry.io/v1beta1 OpenTelemetryCollector kind, which carries its
-	// metric collector sidecar. Drives ConfigValid=False.
-	AIMServiceReasonOpenTelemetryCollectorUnavailable = "OpenTelemetryCollectorUnavailable"
 
 	// AIMServiceReasonOpenTelemetryCollectorAvailable indicates the cluster
 	// serves the OpenTelemetryCollector kind an autoscaled

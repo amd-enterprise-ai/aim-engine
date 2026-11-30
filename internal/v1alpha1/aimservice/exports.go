@@ -31,6 +31,9 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	gatewayapiv1 "sigs.k8s.io/gateway-api/apis/v1"
@@ -88,6 +91,12 @@ func HPAComponentHealth(
 	isvcReady bool,
 ) controllerutils.ComponentHealth {
 	return hpaComponentHealth(service, hpa, podCount, isvcReady)
+}
+
+// ClearHPACondition removes the HPAReady condition once the service no longer
+// configures autoscaling. Call it from DecorateStatus.
+func ClearHPACondition(cm *controllerutils.ConditionManager, service *aimv1alpha2.AIMService) {
+	clearHPACondition(cm, service)
 }
 
 // SetActivationMetricCondition publishes the informational
@@ -223,6 +232,104 @@ func FetchGateway(
 	return fetchGateway(ctx, c, service, runtimeConfig)
 }
 
+// OpenTelemetryCollectorGVK returns the OpenTelemetry Operator collector kind
+// that AIM Engine creates for autoscaled predictors.
+func OpenTelemetryCollectorGVK() schema.GroupVersionKind {
+	return openTelemetryCollectorGVK
+}
+
+// NewOTelCollectorMetadata returns an empty metadata-only collector object
+// for watches (with builder.OnlyMetadata), so they share the informer that
+// FetchOTelCollector reads from.
+func NewOTelCollectorMetadata() *metav1.PartialObjectMetadata {
+	return newOTelCollectorMetadata()
+}
+
+// DetectOpenTelemetryCollectorAPI reports whether the API server serves the
+// opentelemetry.io/v1beta1 OpenTelemetryCollector kind. A missing group
+// version is a confident "not installed" (false, nil); any other discovery
+// failure is returned.
+func DetectOpenTelemetryCollectorAPI(client discovery.DiscoveryInterface) (bool, error) {
+	return detectOpenTelemetryCollectorAPI(client)
+}
+
+// ManagesPredictorOTelCollector reports whether AIM Engine creates the
+// collector of the service's autoscaled InferenceService predictor in place of
+// KServe (podMetricsCollector.provider=AIMEngine on the service or its merged
+// runtime config).
+func ManagesPredictorOTelCollector(service *aimv1alpha2.AIMService, runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon) bool {
+	return managesPredictorOTelCollector(service, runtimeConfig)
+}
+
+// FetchOTelCollector fetches the metadata of the collector named after the
+// Deployment whose pods inject it.
+func FetchOTelCollector(
+	ctx context.Context,
+	c client.Client,
+	namespace, name string,
+) controllerutils.FetchResult[*metav1.PartialObjectMetadata] {
+	return fetchOTelCollector(ctx, c, namespace, name)
+}
+
+// PlanOTelCollector plans the collector sidecar of the pods of deploymentName,
+// including the handover from a collector KServe created for the
+// InferenceService. Pass an empty inferenceService for an LLMInferenceService
+// workload.
+func PlanOTelCollector(
+	planResult *controllerutils.PlanResult,
+	service *aimv1alpha2.AIMService,
+	deploymentName string,
+	inferenceService controllerutils.FetchResult[*servingv1beta1.InferenceService],
+	collector controllerutils.FetchResult[*metav1.PartialObjectMetadata],
+) {
+	planOTelCollector(planResult, service, deploymentName, inferenceService, collector, time.Now())
+}
+
+// OTelCollectorPending reports whether the service needs a collector that does
+// not exist yet or is still terminating, so a workload that does not exist yet
+// must wait for it.
+func OTelCollectorPending(
+	service *aimv1alpha2.AIMService,
+	collector controllerutils.FetchResult[*metav1.PartialObjectMetadata],
+) bool {
+	return otelCollectorPending(service, collector)
+}
+
+// OTelCollectorComponentHealth reports an autoscaled service whose pod metric
+// triggers cannot receive data (ConfigValid=False when the
+// OpenTelemetryCollector API is not served, Degraded when the collector stays
+// terminating, Progressing while a new workload waits for it). Returns a zero
+// ComponentHealth otherwise.
+func OTelCollectorComponentHealth(
+	service *aimv1alpha2.AIMService,
+	served bool,
+	collector controllerutils.FetchResult[*metav1.PartialObjectMetadata],
+	workloadExists bool,
+) controllerutils.ComponentHealth {
+	return otelCollectorComponentHealth(service, served, collector, workloadExists, time.Now())
+}
+
+// ClearRecoveredOTelCollectorCondition removes the OpenTelemetryCollectorReady
+// condition once AIM Engine no longer manages the collector or
+// OTelCollectorComponentHealth reports nothing, keeping a failed apply until
+// the collector exists. Call it from DecorateStatus.
+func ClearRecoveredOTelCollectorCondition(
+	cm *controllerutils.ConditionManager,
+	service *aimv1alpha2.AIMService,
+	managed, served bool,
+	collector controllerutils.FetchResult[*metav1.PartialObjectMetadata],
+	workloadExists bool,
+) {
+	clearRecoveredOTelCollectorCondition(cm, service, managed, served, collector, workloadExists, time.Now())
+}
+
+// SetPodMetricsForwardedCondition publishes (or removes) the informational
+// PodMetricsForwarded condition for user metrics that set query without
+// metricNames. Call it from DecorateStatus.
+func SetPodMetricsForwardedCondition(cm *controllerutils.ConditionManager, service *aimv1alpha2.AIMService) {
+	setPodMetricsForwardedCondition(cm, service)
+}
+
 // ComputeRuntimeStatus derives replica counts and the formatted Replicas
 // string for an AIMService from its HPA (if present) or spec defaults.
 //
@@ -307,12 +414,14 @@ func ComputeRuntimeStatus(
 // ConfigureReplicasAndAutoscaling writes the replica count, autoscaling
 // annotations, and KEDA metrics onto the InferenceService based on the
 // AIMService spec (Replicas → fixed, MinReplicas/MaxReplicas/AutoScaling → KEDA
-// autoscaling, unset → single replica).
+// autoscaling, unset → single replica). managesCollector keeps the metrics off
+// the InferenceService when AIM Engine creates the predictor collector.
 func ConfigureReplicasAndAutoscaling(
 	isvc *servingv1beta1.InferenceService,
 	service *aimv1alpha2.AIMService,
+	managesCollector bool,
 ) {
-	configureReplicasAndAutoscaling(isvc, service)
+	configureReplicasAndAutoscaling(isvc, service, managesCollector)
 }
 
 // ScaledObjectGVK is the KEDA ScaledObject kind PlanScaledObject returns.

@@ -204,8 +204,8 @@ spec:
                                   type: string
                                 metricNames:
                                   description: |-
-                                    MetricNames specifies which metrics to collect from pods and send to ServerAddress.
-                                    Example: ["vllm:num_requests_running"]
+                                    MetricNames lists the scraped pod metrics that the collector sidecar
+                                    forwards to the KEDA OpenTelemetry scaler.
                                   items:
                                     type: string
                                   type: array
@@ -223,8 +223,10 @@ spec:
                                   type: string
                                 serverAddress:
                                   description: |-
-                                    ServerAddress specifies the address of the metrics backend server.
-                                    If not specified, defaults to "keda-otel-scaler.keda.svc:4317" for OpenTelemetry backend.
+                                    ServerAddress overrides the gRPC address (host:port) of the KEDA OpenTelemetry
+                                    scaler that the ScaledObject trigger for this metric queries.
+                                    If not specified, AIM Engine uses its configured scaler address, by default
+                                    "keda-otel-scaler.keda.svc:4318".
                                   type: string
                               type: object
                               x-kubernetes-validations:
@@ -1197,6 +1199,22 @@ spec:
                     x-kubernetes-validations:
                     - message: precision is immutable
                       rule: self == oldSelf
+                type: object
+              podMetricsCollector:
+                description: |-
+                  PodMetricsCollector configures the metrics collector sidecar of services
+                  that autoscale on spec.autoScaling.metrics. An AIMService's value
+                  overrides the runtime config's, and a namespace config's overrides the
+                  cluster's.
+                properties:
+                  provider:
+                    description: |-
+                      Provider selects who creates the OpenTelemetryCollector of an autoscaled
+                      InferenceService predictor.
+                    enum:
+                    - KServe
+                    - AIMEngine
+                    type: string
                 type: object
               podSecurityContext:
                 description: |-
@@ -3217,8 +3235,8 @@ spec:
                                   type: string
                                 metricNames:
                                   description: |-
-                                    MetricNames specifies which metrics to collect from pods and send to ServerAddress.
-                                    Example: ["vllm:num_requests_running"]
+                                    MetricNames lists the scraped pod metrics that the collector sidecar
+                                    forwards to the KEDA OpenTelemetry scaler.
                                   items:
                                     type: string
                                   type: array
@@ -3236,8 +3254,10 @@ spec:
                                   type: string
                                 serverAddress:
                                   description: |-
-                                    ServerAddress specifies the address of the metrics backend server.
-                                    If not specified, defaults to "keda-otel-scaler.keda.svc:4317" for OpenTelemetry backend.
+                                    ServerAddress overrides the gRPC address (host:port) of the KEDA OpenTelemetry
+                                    scaler that the ScaledObject trigger for this metric queries.
+                                    If not specified, AIM Engine uses its configured scaler address, by default
+                                    "keda-otel-scaler.keda.svc:4318".
                                   type: string
                               type: object
                               x-kubernetes-validations:
@@ -4210,6 +4230,22 @@ spec:
                     x-kubernetes-validations:
                     - message: precision is immutable
                       rule: self == oldSelf
+                type: object
+              podMetricsCollector:
+                description: |-
+                  PodMetricsCollector configures the metrics collector sidecar of services
+                  that autoscale on spec.autoScaling.metrics. An AIMService's value
+                  overrides the runtime config's, and a namespace config's overrides the
+                  cluster's.
+                properties:
+                  provider:
+                    description: |-
+                      Provider selects who creates the OpenTelemetryCollector of an autoscaled
+                      InferenceService predictor.
+                    enum:
+                    - KServe
+                    - AIMEngine
+                    type: string
                 type: object
               podSecurityContext:
                 description: |-
