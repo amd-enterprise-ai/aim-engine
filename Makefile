@@ -213,13 +213,27 @@ install-nvidia-dependencies: ## Install the NVIDIA device plugin and its bundled
 # docs/docs/contributing/testing.md#fake-gpu-nodes-kwok.
 FAKE_GPU_FLEET ?= hack/fakegpu/fleet.yaml
 FAKE_GPU_SELECTOR := aim.eai.amd.com/fake-gpu=true
+# These targets add nodes to (or remove them from) the current cluster, which
+# would disrupt a shared GPU cluster, so they run only against kind-* contexts
+# unless FAKE_GPU_CONTEXT names the current context.
+FAKE_GPU_CONTEXT ?=
+
+.PHONY: fake-gpu-check-context
+fake-gpu-check-context:
+	@case "$(CURRENT_CONTEXT)" in \
+		"") echo "No current kubectl context." >&2; exit 1 ;; \
+		kind-*|"$(FAKE_GPU_CONTEXT)") ;; \
+		*) echo "Refusing to change cluster '$(CURRENT_CONTEXT)': it is not a kind cluster." >&2; \
+		   echo "Switch to a kind context, or set FAKE_GPU_CONTEXT=$(CURRENT_CONTEXT) to use this one." >&2; \
+		   exit 1 ;; \
+	esac
 
 .PHONY: kwok-install
-kwok-install: ## Install the KWOK controller, which runs the fake GPU nodes.
+kwok-install: fake-gpu-check-context ## Install the KWOK controller, which runs the fake GPU nodes.
 	hack/kwok/install.sh
 
 .PHONY: fake-gpu-fleet
-fake-gpu-fleet: ## (Re)create the fake GPU nodes of FAKE_GPU_FLEET on the current cluster; needs `make kwok-install`.
+fake-gpu-fleet: fake-gpu-check-context ## (Re)create the fake GPU nodes of FAKE_GPU_FLEET on the current cluster; needs `make kwok-install`.
 	kubectl delete nodes,resourceslices -l $(FAKE_GPU_SELECTOR) --ignore-not-found
 	@kubectl get deviceclass gpu.amd.com >/dev/null 2>&1 || \
 		go run ./hack/fakegpu -device-class | kubectl create -f -
@@ -227,7 +241,7 @@ fake-gpu-fleet: ## (Re)create the fake GPU nodes of FAKE_GPU_FLEET on the curren
 	kubectl wait --for=condition=Ready nodes -l $(FAKE_GPU_SELECTOR) --timeout=120s
 
 .PHONY: fake-gpu-fleet-delete
-fake-gpu-fleet-delete: ## Delete the fake GPU nodes, their ResourceSlices, and the DeviceClass if fake-gpu-fleet created it.
+fake-gpu-fleet-delete: fake-gpu-check-context ## Delete the fake GPU nodes, their ResourceSlices, and the DeviceClass if fake-gpu-fleet created it.
 	kubectl delete nodes,resourceslices,deviceclasses -l $(FAKE_GPU_SELECTOR) --ignore-not-found
 
 .PHONY: kind-create
