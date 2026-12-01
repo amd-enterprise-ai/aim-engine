@@ -468,7 +468,8 @@ func matchNodes(
 		// for example while it moves from the device plugin to the DRA driver.
 		// With the extended resource mapping, an amd.com/gpu request also gets
 		// DRA devices.
-		if !draNode || draReq == nil || advertisesAMDGPUs(node) || inventory.AMDGPUExtendedResource {
+		servedByDRADevices := draNode && draReq != nil && !advertisesAMDGPUs(node)
+		if !servedByDRADevices || inventory.AMDGPUExtendedResource {
 			devicePluginReasons := nodeMismatchReasons(
 				node,
 				vendorReq,
@@ -477,7 +478,9 @@ func matchNodes(
 				mixedModelsReq,
 				resolvedResources,
 			)
-			devicePluginMatch = len(devicePluginReasons) == 0
+			// The node has no allocatable amd.com/gpu to check the count
+			// against, so the mapped request fits only where the DRA devices do.
+			devicePluginMatch = len(devicePluginReasons) == 0 && (!servedByDRADevices || draMatch)
 			reasons = append(reasons, devicePluginReasons...)
 		}
 		if draMatch {
