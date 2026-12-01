@@ -36,9 +36,9 @@ import (
 )
 
 // TestSliceDevicesMatchDriverOutput compares the generated devices with the
-// ResourceSlices the AMD GPU DRA driver's own discovery code published for
-// the same node shapes. Device names are left out: they follow the DRM minors,
-// which the fixtures number from card10/renderD200.
+// devices the AMD GPU DRA driver's discovery code computes for the same node
+// shapes (see the fixtures' headers). Device names are left out: they follow
+// the DRM minor numbers, which the fixtures' sysfs trees number differently.
 func TestSliceDevicesMatchDriverOutput(t *testing.T) {
 	tests := []struct {
 		fixture string

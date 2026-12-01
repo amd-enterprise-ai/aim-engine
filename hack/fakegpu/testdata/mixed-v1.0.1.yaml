@@ -1,7 +1,9 @@
-# ResourceSlice published by the ROCm k8s-gpu-dra-driver v1.0.1 discovery code
-# for the node shape of the "mixed" case in fleet_test.go. To refresh it,
-# take the slice from a node running the driver:
-#   kubectl get resourceslice -o yaml --field-selector spec.nodeName=<node>
+# ResourceSlice that the ROCm k8s-gpu-dra-driver v1.0.1 discovery code computes
+# for the node shape of the "mixed" case in fleet_test.go. The code ran on a
+# sysfs tree written for that shape from the GPU models' specifications, not on
+# a real node. Device names and PCI addresses follow that tree, and the test
+# compares the PCI addresses, so a real node's slice can't replace this file
+# as is; see "Fake GPU nodes (KWOK)" in docs/docs/contributing/testing.md.
 apiVersion: resource.k8s.io/v1
 kind: ResourceSlice
 metadata:
