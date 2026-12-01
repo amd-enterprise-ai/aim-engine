@@ -50,7 +50,7 @@ spec:
                   dra: 2
                 (conditions[?type == 'HardwareAvailable'] | [0]):
                   status: "False"
-                  reason: HardwareOnlyOnDRANodes
+                  reason: HardwareNotAvailable
       finally:
         - delete:
             ref:

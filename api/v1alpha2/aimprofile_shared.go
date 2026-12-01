@@ -508,11 +508,7 @@ const (
 const (
 	AIMProfileReasonHardwareAvailable    = "HardwareAvailable"
 	AIMProfileReasonHardwareNotAvailable = "HardwareNotAvailable"
-	// AIMProfileReasonHardwareOnlyOnDRANodes indicates that only nodes whose
-	// GPUs are published through the AMD GPU DRA driver match, and AIM Engine
-	// does not allocate GPUs through DRA yet.
-	AIMProfileReasonHardwareOnlyOnDRANodes = "HardwareOnlyOnDRANodes"
-	AIMProfileReasonNoAccelerator          = "NoAcceleratorSpecified"
+	AIMProfileReasonNoAccelerator        = "NoAcceleratorSpecified"
 
 	// AIMProfileReasonDeployable indicates the profile is fully materialised
 	// (aimId + modelSources both populated). Iteration 1 producers always

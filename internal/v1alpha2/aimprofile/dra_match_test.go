@@ -226,7 +226,7 @@ func TestDecorateProfileStatusReportsDRAOnlyHardware(t *testing.T) {
 
 	status := &aimv1alpha2.AIMProfileStatus{}
 	cm := controllerutils.NewConditionManager(nil)
-	decorateProfileStatus(status, cm, spec, resources, nil, result, true, nil, "", "")
+	decorateProfileStatus(status, cm, spec, resources, nil, nil, result, true, nil, "", "")
 
 	if status.MatchingNodes != 0 {
 		t.Errorf("MatchingNodes = %d, want 0: DRA nodes cannot serve the profile yet", status.MatchingNodes)
@@ -236,12 +236,13 @@ func TestDecorateProfileStatusReportsDRAOnlyHardware(t *testing.T) {
 		t.Errorf("MatchingNodesByAllocation = %v, want %+v", status.MatchingNodesByAllocation, want)
 	}
 	cond := cm.Get(aimv1alpha2.AIMProfileConditionHardwareAvailable)
-	if cond == nil || cond.Status != "False" || cond.Reason != aimv1alpha2.AIMProfileReasonHardwareOnlyOnDRANodes {
-		t.Errorf("HardwareAvailable = %+v, want False with reason %s", cond, aimv1alpha2.AIMProfileReasonHardwareOnlyOnDRANodes)
+	if cond == nil || cond.Status != "False" || cond.Reason != aimv1alpha2.AIMProfileReasonHardwareNotAvailable ||
+		!strings.Contains(cond.Message, "1 node(s) whose GPUs are published through the AMD GPU DRA driver match") {
+		t.Errorf("HardwareAvailable = %+v, want False with reason %s naming the DRA node", cond, aimv1alpha2.AIMProfileReasonHardwareNotAvailable)
 	}
 
 	cpu := aimv1alpha2.AIMProfileSpecCommon{AcceleratorType: aimv1alpha1.AcceleratorTypeCPU, AcceleratorModel: "EPYC_9965"}
-	decorateProfileStatus(status, controllerutils.NewConditionManager(nil), cpu, nil, nil, NodeMatchResult{}, true, nil, "", "")
+	decorateProfileStatus(status, controllerutils.NewConditionManager(nil), cpu, nil, nil, nil, NodeMatchResult{}, true, nil, "", "")
 	if status.MatchingNodesByAllocation != nil {
 		t.Errorf("MatchingNodesByAllocation = %+v for a CPU profile, want unset", status.MatchingNodesByAllocation)
 	}

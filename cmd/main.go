@@ -45,6 +45,8 @@ import (
 	kservev1beta1 "github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -497,6 +499,10 @@ func cacheOptions() cache.Options {
 		ByObject: map[client.Object]cache.ByObject{
 			&corev1.ConfigMap{}:  {Label: managedByAIM},
 			&appsv1.Deployment{}: {Label: managedByAIM},
+			// Node matching reads only the AMD GPU DRA driver's slices.
+			&resourcev1.ResourceSlice{}: {
+				Field: fields.OneTermEqualSelector(resourcev1.ResourceSliceSelectorDriver, constants.AMDGPUDRADriverName),
+			},
 		},
 	}
 }

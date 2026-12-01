@@ -135,15 +135,9 @@ func RegisterWatches(ctx context.Context, mgr manager.Manager, b *builder.Builde
 		return nil, err
 	}
 
-	// Services with resource overrides match nodes themselves; AMD GPU DRA
-	// ResourceSlices change which nodes match, like node changes.
-	if utils.ResourceSliceAPIAvailable(mgr.GetRESTMapper()) {
-		b = b.Watches(
-			&resourcev1.ResourceSlice{},
-			handler.EnqueueRequestsFromMapFunc(findServicesForResourceNodeChange(c)),
-			builder.WithPredicates(utils.AMDGPUResourceSlicePredicate()),
-		)
-	}
+	// Services with resource overrides match nodes themselves, so the DRA
+	// inventory changes which nodes match, like node changes.
+	b = utils.WatchAMDGPUDRAInventory(b, mgr.GetRESTMapper(), handler.EnqueueRequestsFromMapFunc(findServicesForResourceNodeChange(c)))
 	return b.
 		Watches(
 			&corev1.Node{},
@@ -351,7 +345,7 @@ func acceleratorNodeLabelsChanged(oldLabels, newLabels map[string]string) bool {
 func findServicesForResourceNodeChange(c client.Client) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
 		switch obj.(type) {
-		case *corev1.Node, *resourcev1.ResourceSlice:
+		case *corev1.Node, *resourcev1.ResourceSlice, *resourcev1.DeviceClass:
 		default:
 			return nil
 		}
