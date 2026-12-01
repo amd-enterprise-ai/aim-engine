@@ -68,6 +68,9 @@ type NodeInventory struct {
 	// extendedResourceName amd.com/gpu. The scheduler then serves amd.com/gpu
 	// requests from DRA devices on nodes that do not advertise amd.com/gpu.
 	AMDGPUExtendedResource bool
+	// DRAErr is set when the DRA devices could not be read. The inventory then
+	// has the nodes only, and matches them as on a cluster without DRA.
+	DRAErr error
 }
 
 // NodesOnly is an inventory of nodes without DRA devices.
@@ -77,24 +80,31 @@ func NodesOnly(nodes []corev1.Node) NodeInventory {
 
 // ListNodeInventory lists the cluster's nodes and the AMD GPU DRA devices
 // published for them. A cluster that does not serve resource.k8s.io/v1, or a
-// client whose scheme lacks it, has no DRA nodes.
+// client whose scheme lacks it, has no DRA nodes. Only a failure to list the
+// nodes is returned as an error; a failure to read the DRA devices is
+// recorded in DRAErr.
 func ListNodeInventory(ctx context.Context, c client.Reader) (NodeInventory, error) {
 	var nodes corev1.NodeList
 	if err := c.List(ctx, &nodes); err != nil {
 		return NodeInventory{}, fmt.Errorf("list nodes: %w", err)
+	}
+	nodesOnly := func(err error) NodeInventory {
+		inventory := NodesOnly(nodes.Items)
+		inventory.DRAErr = err
+		return inventory
 	}
 	var slices resourcev1.ResourceSliceList
 	if err := c.List(ctx, &slices); err != nil {
 		if meta.IsNoMatchError(err) || runtime.IsNotRegisteredError(err) {
 			return NodesOnly(nodes.Items), nil
 		}
-		return NodeInventory{}, fmt.Errorf("list ResourceSlices: %w", err)
+		return nodesOnly(fmt.Errorf("list ResourceSlices: %w", err)), nil
 	}
-	inventory := BuildNodeInventory(nodes.Items, slices.Items)
 	var classes resourcev1.DeviceClassList
 	if err := c.List(ctx, &classes); err != nil {
-		return NodeInventory{}, fmt.Errorf("list DeviceClasses: %w", err)
+		return nodesOnly(fmt.Errorf("list DeviceClasses: %w", err)), nil
 	}
+	inventory := BuildNodeInventory(nodes.Items, slices.Items)
 	for _, class := range classes.Items {
 		if ptr.Deref(class.Spec.ExtendedResourceName, "") == constants.AMDGPUResourceName {
 			inventory.AMDGPUExtendedResource = true

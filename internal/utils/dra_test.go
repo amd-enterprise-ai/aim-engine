@@ -1,0 +1,63 @@
+// MIT License
+//
+// Copyright (c) 2026 Advanced Micro Devices, Inc.
+//
+// Permission is hereby granted, free of charge, to any person obtaining a copy
+// of this software and associated documentation files (the "Software"), to deal
+// in the Software without restriction, including without limitation the rights
+// to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+// copies of the Software, and to permit persons to whom the Software is
+// furnished to do so, subject to the following conditions:
+//
+// The above copyright notice and this permission notice shall be included in all
+// copies or substantial portions of the Software.
+//
+// THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+// IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+// FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+// AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+// LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+// OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+// SOFTWARE.
+
+package utils
+
+import (
+	"testing"
+
+	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+
+	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
+)
+
+func TestAMDGPUExtendedResourceClassPredicate(t *testing.T) {
+	class := func(extendedResourceName string) *resourcev1.DeviceClass {
+		c := &resourcev1.DeviceClass{}
+		if extendedResourceName != "" {
+			c.Spec.ExtendedResourceName = ptr.To(extendedResourceName)
+		}
+		return c
+	}
+	p := AMDGPUExtendedResourceClassPredicate()
+
+	if !p.Create(event.CreateEvent{Object: class(constants.AMDGPUResourceName)}) {
+		t.Error("creating a class that maps amd.com/gpu is filtered out")
+	}
+	if p.Create(event.CreateEvent{Object: class("nvidia.com/gpu")}) || p.Create(event.CreateEvent{Object: class("")}) {
+		t.Error("creating a class that doesn't map amd.com/gpu passes")
+	}
+	if !p.Update(event.UpdateEvent{ObjectOld: class(constants.AMDGPUResourceName), ObjectNew: class("")}) {
+		t.Error("removing the amd.com/gpu mapping is filtered out")
+	}
+	if !p.Update(event.UpdateEvent{ObjectOld: class(""), ObjectNew: class(constants.AMDGPUResourceName)}) {
+		t.Error("adding the amd.com/gpu mapping is filtered out")
+	}
+	if p.Update(event.UpdateEvent{ObjectOld: class(""), ObjectNew: class("")}) {
+		t.Error("updating a class that never maps amd.com/gpu passes")
+	}
+	if !p.Delete(event.DeleteEvent{Object: class(constants.AMDGPUResourceName)}) {
+		t.Error("deleting a class that maps amd.com/gpu is filtered out")
+	}
+}

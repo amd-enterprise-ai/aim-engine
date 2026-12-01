@@ -45,6 +45,12 @@ import (
 
 const profileCacheReconcilingReason = "ProfileCacheReconciling"
 
+const (
+	draDevicesComponent       = "DRADevices"
+	draDevicesReadyCondition  = draDevicesComponent + controllerutils.ComponentConditionSuffix
+	draDeviceListFailedReason = "DRADeviceListFailed"
+)
+
 // ============================================================================
 // RECONCILERS
 // ============================================================================
@@ -205,6 +211,7 @@ func (obs ProfileObservation) GetComponentHealth(_ context.Context, _ kubernetes
 		obs.matchResult,
 	)
 	health = appendRuntimeProjectionElectionHealth(health, obs.modelSlugElectionErr)
+	health = appendDRADevicesHealth(health, obs.inventory.DRAErr)
 	if obs.projectionWaiting {
 		health = append(health, controllerutils.ComponentHealth{
 			Component:      runtimeProjectionComponent,
@@ -244,6 +251,7 @@ func (obs ClusterProfileObservation) GetComponentHealth(_ context.Context, _ kub
 		obs.matchResult,
 	)
 	health = appendRuntimeProjectionElectionHealth(health, obs.modelSlugElectionErr)
+	health = appendDRADevicesHealth(health, obs.inventory.DRAErr)
 	return appendProjectionComponentHealth(health, obs.projectionErr)
 }
 
@@ -436,10 +444,11 @@ func (r *ProfileReconciler) DecorateStatus(
 	decorateProfileStatus(
 		status, cm,
 		obs.profile.Spec.AIMProfileSpecCommon,
-		obs.resolvedResources, obs.nodeErr, obs.matchResult,
+		obs.resolvedResources, obs.nodeErr, obs.inventory.DRAErr, obs.matchResult,
 		obs.deployable, obs.sourceModel, obs.origin, obs.baseImage,
 	)
 	clearRecoveredRuntimeProjectionElectionCondition(cm, obs.modelSlugElectionErr)
+	clearRecoveredDRADevicesCondition(cm, obs.inventory.DRAErr)
 	if obs.projectionDeferred {
 		if !obs.projectionWaiting {
 			cm.Delete(runtimeProjectionReadyCondition)
@@ -478,10 +487,11 @@ func (r *ClusterProfileReconciler) DecorateStatus(
 	decorateProfileStatus(
 		status, cm,
 		obs.profile.Spec.AIMProfileSpecCommon,
-		obs.resolvedResources, obs.nodeErr, obs.matchResult,
+		obs.resolvedResources, obs.nodeErr, obs.inventory.DRAErr, obs.matchResult,
 		obs.deployable, obs.sourceModel, obs.origin, obs.baseImage,
 	)
 	clearRecoveredRuntimeProjectionElectionCondition(cm, obs.modelSlugElectionErr)
+	clearRecoveredDRADevicesCondition(cm, obs.inventory.DRAErr)
 	decorateProjectionCondition(cm, r.ProjectionMode, obs.modelSlugWinner, obs.projectable, obs.nodeErr, obs.projectionErr)
 	if obs.projectionErr == nil {
 		recordProjectedRuntimeNames(
@@ -506,6 +516,7 @@ func decorateProfileStatus(
 	spec aimv1alpha2.AIMProfileSpecCommon,
 	resolvedResources *corev1.ResourceRequirements,
 	nodeErr error,
+	draErr error,
 	matchResult NodeMatchResult,
 	deployable bool,
 	sourceModel *aimv1alpha2.ProfileSourceModel,
@@ -518,7 +529,7 @@ func decorateProfileStatus(
 	status.ResolvedNodeAffinity = matchResult.NodeAffinity
 	status.MatchingNodes = matchResult.MatchingNodes
 	status.MatchingNodesByAllocation = nil
-	if spec.AcceleratorType == aimv1alpha1.AcceleratorTypeGPU && nodeErr == nil {
+	if spec.AcceleratorType == aimv1alpha1.AcceleratorTypeGPU && nodeErr == nil && draErr == nil {
 		status.MatchingNodesByAllocation = &aimv1alpha2.AIMProfileMatchingNodes{
 			DevicePlugin: matchResult.MatchingNodes,
 			DRA:          matchResult.DRAMatchingNodes,
@@ -575,15 +586,16 @@ func decorateProfileStatus(
 // hardwareUnavailableReason is the reason and message for a profile no node
 // can serve.
 func hardwareUnavailableReason(matchResult NodeMatchResult) (string, string) {
+	message := "No cluster nodes match accelerator labels and resource requests"
 	if matchResult.DRAMatchingNodes > 0 {
-		return aimv1alpha2.AIMProfileReasonHardwareOnlyOnDRANodes, fmt.Sprintf(
-			"Only %d node(s) whose GPUs are published through the AMD GPU DRA driver match, "+
+		message = fmt.Sprintf(
+			"No device-plugin nodes match accelerator labels and resource requests; %d node(s) "+
+				"whose GPUs are published through the AMD GPU DRA driver match, "+
 				"and AIM Engine does not allocate GPUs through DRA yet",
 			matchResult.DRAMatchingNodes,
 		)
 	}
-	return aimv1alpha2.AIMProfileReasonHardwareNotAvailable,
-		"No cluster nodes match accelerator labels and resource requests"
+	return aimv1alpha2.AIMProfileReasonHardwareNotAvailable, message
 }
 
 // ============================================================================
@@ -655,6 +667,34 @@ func appendRuntimeProjectionElectionHealth(
 		Errors:         []error{err},
 		DependencyType: controllerutils.DependencyTypeUpstream,
 	})
+}
+
+// appendDRADevicesHealth reports AMD GPU DRA devices that could not be read.
+// It doesn't gate readiness: the nodes are then matched as on a cluster
+// without DRA, which is right wherever no node uses the DRA driver.
+func appendDRADevicesHealth(
+	health []controllerutils.ComponentHealth,
+	draErr error,
+) []controllerutils.ComponentHealth {
+	if draErr == nil {
+		return health
+	}
+	return append(health, controllerutils.ComponentHealth{
+		Component: draDevicesComponent,
+		State:     constants.AIMStatusDegraded,
+		Reason:    draDeviceListFailedReason,
+		Message: fmt.Sprintf(
+			"Could not read the AMD GPU DRA devices, so nodes are matched as on a cluster without DRA: %v",
+			draErr,
+		),
+		NonBlocking: true,
+	})
+}
+
+func clearRecoveredDRADevicesCondition(cm *controllerutils.ConditionManager, draErr error) {
+	if draErr == nil {
+		cm.Delete(draDevicesReadyCondition)
+	}
 }
 
 func clearRecoveredRuntimeProjectionElectionCondition(

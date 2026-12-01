@@ -39,7 +39,7 @@ The operator runs with a ClusterRole (`aim-engine-manager-role`) that grants:
 - Create/manage KServe InferenceServices
 - Create/manage Gateway API HTTPRoutes
 - Read storage classes
-- Read DRA ResourceSlices (`resource.k8s.io`), to see GPUs published by the AMD GPU DRA driver
+- Read DRA ResourceSlices and DeviceClasses (`resource.k8s.io`), to see GPUs published by the AMD GPU DRA driver and whether a DeviceClass serves `amd.com/gpu` requests from them. The operator caches only the ResourceSlices of the `gpu.amd.com` driver.
 
 ### Helper Roles
 

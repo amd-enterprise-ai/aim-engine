@@ -268,14 +268,7 @@ func (r *AIMModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.NewPredicateFuncs(hasDirectModelOwnerAnnotations)),
 		).
 		WithOptions(controller.Options{MaxConcurrentReconciles: modelMaxConcurrentReconciles})
-	// AMD GPU DRA ResourceSlices change which nodes match, like node changes.
-	if utils.ResourceSliceAPIAvailable(mgr.GetRESTMapper()) {
-		b = b.Watches(
-			&resourcev1.ResourceSlice{},
-			handler.EnqueueRequestsFromMapFunc(r.findModelsForNodeChange),
-			builder.WithPredicates(utils.AMDGPUResourceSlicePredicate()),
-		)
-	}
+	b = utils.WatchAMDGPUDRAInventory(b, mgr.GetRESTMapper(), handler.EnqueueRequestsFromMapFunc(r.findModelsForNodeChange))
 	return b.Named(modelControllerName).Complete(r)
 }
 
@@ -371,7 +364,7 @@ func (r *AIMModelReconciler) findModelsForClusterRuntimeConfig(ctx context.Conte
 
 func (r *AIMModelReconciler) findModelsForNodeChange(ctx context.Context, obj client.Object) []reconcile.Request {
 	switch obj.(type) {
-	case *corev1.Node, *resourcev1.ResourceSlice:
+	case *corev1.Node, *resourcev1.ResourceSlice, *resourcev1.DeviceClass:
 	default:
 		return nil
 	}
