@@ -137,21 +137,26 @@ func TestMatchProfileNodesDRANodeWithExtendedResourceMapping(t *testing.T) {
 		PartitioningSchemeLabelPrefix + PartitioningSchemeDefault: "8",
 	}, hostCapacity("192"))
 	slice := amdSlice("dra", "dra", "dra", 1, repeatDevices(8, "0x74a1", DRADeviceTypeGPU, "spx_nps1")...)
-	spec := aimv1alpha2.AIMProfileSpecCommon{
-		AcceleratorType:  aimv1alpha1.AcceleratorTypeGPU,
-		AcceleratorModel: "MI300X",
-		AcceleratorCount: 1,
-	}
 
 	for _, tt := range []struct {
 		name                 string
 		extendedResourceName *string
+		gpus                 int32
 		wantDevicePlugin     int32
+		wantDRA              int32
 	}{
-		{name: "no mapping", wantDevicePlugin: 0},
-		{name: "class maps amd.com/gpu", extendedResourceName: ptr.To(constants.AMDGPUResourceName), wantDevicePlugin: 1},
+		{name: "no mapping", gpus: 1, wantDevicePlugin: 0, wantDRA: 1},
+		{name: "class maps amd.com/gpu", extendedResourceName: ptr.To(constants.AMDGPUResourceName), gpus: 1, wantDevicePlugin: 1, wantDRA: 1},
+		// The node advertises no amd.com/gpu, so only its DRA devices bound
+		// the GPU count of the mapped request.
+		{name: "class maps amd.com/gpu, more GPUs than the node has", extendedResourceName: ptr.To(constants.AMDGPUResourceName), gpus: 9, wantDevicePlugin: 0, wantDRA: 0},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
+			spec := aimv1alpha2.AIMProfileSpecCommon{
+				AcceleratorType:  aimv1alpha1.AcceleratorTypeGPU,
+				AcceleratorModel: "MI300X",
+				AcceleratorCount: tt.gpus,
+			}
 			class := &resourcev1.DeviceClass{
 				ObjectMeta: metav1.ObjectMeta{Name: constants.AMDGPUDRADriverName},
 				Spec: resourcev1.DeviceClassSpec{
@@ -175,9 +180,9 @@ func TestMatchProfileNodesDRANodeWithExtendedResourceMapping(t *testing.T) {
 				t.Fatal(err)
 			}
 			result := MatchProfileNodes(inventory, spec, ResolveProfileResources(spec))
-			if result.MatchingNodes != tt.wantDevicePlugin || result.DRAMatchingNodes != 1 {
-				t.Errorf("device plugin %d, DRA %d; want %d and 1\nmismatches: %+v",
-					result.MatchingNodes, result.DRAMatchingNodes, tt.wantDevicePlugin, result.NodeMismatches)
+			if result.MatchingNodes != tt.wantDevicePlugin || result.DRAMatchingNodes != tt.wantDRA {
+				t.Errorf("device plugin %d, DRA %d; want %d and %d\nmismatches: %+v",
+					result.MatchingNodes, result.DRAMatchingNodes, tt.wantDevicePlugin, tt.wantDRA, result.NodeMismatches)
 			}
 		})
 	}
