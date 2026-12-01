@@ -326,6 +326,18 @@ These configs are owned by their profile and garbage-collected with it. Set
 
 A sample service is in `config/samples/aim_v1alpha2_aimservice_llminferenceservice.yaml`.
 
+### From v0.2.7 or earlier: GPU services restart once
+
+Every GPU profile's node affinity now excludes nodes with more than one GPU model (see [Nodes with mixed GPU models](../concepts/accelerator-detection.md#nodes-with-mixed-gpu-models)). A node with one unrecognised GPU next to known ones counts as mixed too. The affinity change rolls every GPU InferenceService once after the upgrade, so plan for spare GPU capacity: where no GPUs are free for the replacement pods, a rollout waits with the old pods still serving.
+
+Pods already running on a mixed-model node keep running, but their replacement pods can't be scheduled there. If a model's only GPUs are on mixed-model nodes, its replacement pods stay Pending until an administrator changes the cluster, for example by adding single-model nodes. They don't recover on their own.
+
+Once the accelerator detector has relabelled the nodes after the upgrade, list the mixed-model nodes with:
+
+```bash
+kubectl get nodes -l feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU
+```
+
 ### 6. Verify
 
 ```bash
