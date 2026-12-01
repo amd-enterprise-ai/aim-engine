@@ -55,6 +55,10 @@ type DRADevice struct {
 	// PartitionProfile is the compute-memory partition profile, such as
 	// cpx_nps4. Empty on GPUs that cannot be partitioned.
 	PartitionProfile string
+	// Tainted is true when the device has a DRA device taint. The scheduler
+	// allocates it only to claims that tolerate the taint, and the claims of
+	// AIM Engine tolerate none.
+	Tainted bool
 }
 
 // NodeInventory is the cluster state profile matching reads.
@@ -156,6 +160,7 @@ func BuildNodeInventory(nodes []corev1.Node, slices []resourcev1.ResourceSlice) 
 				DeviceID:         strings.TrimPrefix(strings.ToLower(draStringAttribute(d, "deviceID")), "0x"),
 				Type:             draStringAttribute(d, "type"),
 				PartitionProfile: draStringAttribute(d, "partitionProfile"),
+				Tainted:          len(d.Taints) > 0,
 			})
 		}
 		inventory.DRADevices[node] = devices

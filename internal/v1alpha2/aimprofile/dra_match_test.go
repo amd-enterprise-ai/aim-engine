@@ -215,6 +215,37 @@ func TestMatchProfileNodesExplainsDRAMismatches(t *testing.T) {
 	}
 }
 
+func TestMatchProfileNodesSkipsTaintedDRADevices(t *testing.T) {
+	node := makeNode("dra-tainted", map[string]string{
+		AcceleratorVendorLabelPrefix + "GPU.AMD": "8",
+		AcceleratorLabelPrefix + "MI355X":        "8",
+	}, hostCapacity("192"))
+	devices := repeatDevices(8, "0x75a3", DRADeviceTypeGPU, "spx_nps1")
+	devices[0].Taints = []resourcev1.DeviceTaint{{Key: "example.com/unhealthy", Effect: resourcev1.DeviceTaintEffectNoSchedule}}
+	inventory := BuildNodeInventory([]corev1.Node{node}, []resourcev1.ResourceSlice{
+		amdSlice("dra-tainted", "dra-tainted", "dra-tainted", 1, devices...),
+	})
+	gpus := func(count int32) aimv1alpha2.AIMProfileSpecCommon {
+		return aimv1alpha2.AIMProfileSpecCommon{
+			AcceleratorType:  aimv1alpha1.AcceleratorTypeGPU,
+			AcceleratorModel: "MI355X",
+			AcceleratorCount: count,
+		}
+	}
+
+	if result := MatchProfileNodes(inventory, gpus(7), ResolveProfileResources(gpus(7))); result.DRAMatchingNodes != 1 {
+		t.Errorf("7 GPUs: DRA %d, want 1; mismatches: %+v", result.DRAMatchingNodes, result.NodeMismatches)
+	}
+	result := MatchProfileNodes(inventory, gpus(8), ResolveProfileResources(gpus(8)))
+	if result.DRAMatchingNodes != 0 || len(result.NodeMismatches) != 1 {
+		t.Fatalf("8 GPUs: DRA %d, mismatches %+v; want no match", result.DRAMatchingNodes, result.NodeMismatches)
+	}
+	if got := strings.Join(result.NodeMismatches[0].Reasons, "; "); !strings.Contains(got, "7 of one model") ||
+		!strings.Contains(got, "1 more are tainted") {
+		t.Errorf("8 GPUs: reasons = %q, want the tainted device named", got)
+	}
+}
+
 func TestNewDRAClaimRequest(t *testing.T) {
 	gpu := func(model string, count int32, partitioning string) aimv1alpha2.AIMProfileSpecCommon {
 		return aimv1alpha2.AIMProfileSpecCommon{

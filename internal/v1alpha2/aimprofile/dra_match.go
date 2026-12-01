@@ -98,6 +98,9 @@ func newDRARequirement(
 	return req
 }
 
+// matchesDevice reports whether the device has the requirement's model and
+// partitioning. Like the scheduler, which checks taints apart from a claim's
+// selector, it ignores the device's taints.
 func (r *draRequirement) matchesDevice(d DRADevice) bool {
 	if r.deviceIDs != nil && !r.deviceIDs[d.DeviceID] {
 		return false
@@ -132,18 +135,27 @@ func (r *draRequirement) mismatchReasons(node *corev1.Node, devices []DRADevice)
 		reasons = append(reasons, fmt.Sprintf("no AMD GPU device IDs are known for accelerator model %q", r.model))
 	} else {
 		perModel := map[string]int64{}
-		var best int64
+		var best, tainted int64
 		for _, d := range devices {
-			if r.matchesDevice(d) {
+			switch {
+			case d.Tainted:
+				if r.matchesDevice(d) {
+					tainted++
+				}
+			case r.matchesDevice(d):
 				perModel[d.DeviceID]++
 				best = max(best, perModel[d.DeviceID])
 			}
 		}
 		if best < r.count {
-			reasons = append(reasons, fmt.Sprintf(
+			reason := fmt.Sprintf(
 				"the node's AMD GPU DRA devices have %d of one model matching %s, %d needed",
 				best, r.describe(), r.count,
-			))
+			)
+			if tainted > 0 {
+				reason += fmt.Sprintf("; %d more are tainted, and AIM Engine's claims don't tolerate DRA device taints", tainted)
+			}
+			reasons = append(reasons, reason)
 		}
 	}
 	return append(reasons, resourceMismatchReasons(node, r.hostResources)...)
