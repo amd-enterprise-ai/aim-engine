@@ -72,6 +72,10 @@ const (
 type profileResolution struct {
 	shape profileResolutionShape
 
+	// allocation carries the service's allocation settings, so a selector
+	// skips Ready profiles without nodes for an explicit allocation mode.
+	allocation allocationInput
+
 	// candidates captures the names considered after label + spec filtering
 	// (selector path) or the single name attempted (name path). Used for
 	// ambiguity diagnostics.
@@ -142,13 +146,14 @@ func resolveProfileCandidates(
 	c client.Client,
 	recorder record.EventRecorder,
 	service *aimv1alpha2.AIMService,
+	allocation allocationInput,
 ) (
 	controllerutils.FetchResult[*aimv1alpha2.AIMProfile],
 	controllerutils.FetchResult[*aimv1alpha2.AIMClusterProfile],
 	profileResolution,
 ) {
 	shape := resolutionShapeFor(service)
-	res := profileResolution{shape: shape}
+	res := profileResolution{shape: shape, allocation: allocation}
 
 	switch shape {
 	case resolutionShapeName:
@@ -573,6 +578,19 @@ func resolveBySelector(
 		anyAutoSelectionPass = len(nsCandidates) > 0 || len(clusterCandidates) > 0
 	}
 
+	// With an explicit allocation mode, skip Ready profiles that have no
+	// nodes for it. When no candidate has any, keep them all so the service
+	// still binds and reports which mode would have nodes.
+	nsAllocatable := profilesWithAllocationNodes(nsCandidates, res.allocation, func(p *aimv1alpha2.AIMProfile) (*aimv1alpha2.AIMProfileSpecCommon, *aimv1alpha2.AIMProfileStatus) {
+		return &p.Spec.AIMProfileSpecCommon, &p.Status
+	})
+	clusterAllocatable := profilesWithAllocationNodes(clusterCandidates, res.allocation, func(p *aimv1alpha2.AIMClusterProfile) (*aimv1alpha2.AIMProfileSpecCommon, *aimv1alpha2.AIMProfileStatus) {
+		return &p.Spec.AIMProfileSpecCommon, &p.Status
+	})
+	if len(nsAllocatable)+len(clusterAllocatable) > 0 {
+		nsCandidates, clusterCandidates = nsAllocatable, clusterAllocatable
+	}
+
 	// Namespace candidates win over cluster candidates: if both sets are
 	// non-empty, pick the best namespace profile. This mirrors the rest of
 	// the engine (AIMProfileSet, runtimeconfig merge, model resolution) and
@@ -642,6 +660,37 @@ func resolveBySelector(
 	}
 	return controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{},
 		controllerutils.FetchResult[*aimv1alpha2.AIMClusterProfile]{}, res
+}
+
+// profilesWithAllocationNodes drops the Ready GPU profiles that an explicit
+// allocation mode cannot serve, or that have no nodes for it. Without an
+// explicit mode it returns the profiles unchanged.
+func profilesWithAllocationNodes[P any](
+	profiles []P,
+	allocation allocationInput,
+	parts func(*P) (*aimv1alpha2.AIMProfileSpecCommon, *aimv1alpha2.AIMProfileStatus),
+) []P {
+	if allocation.service == nil {
+		return profiles
+	}
+	if mode, _ := requestedAllocationMode(allocation.service, allocation.runtimeConfig); mode == aimv1alpha1.AcceleratorAllocationAuto {
+		return profiles
+	}
+	out := make([]P, 0, len(profiles))
+	for i := range profiles {
+		spec, status := parts(&profiles[i])
+		if status.Status == constants.AIMStatusReady {
+			candidate := allocation
+			candidate.spec = spec
+			candidate.nodes = status.MatchingNodesByAllocation
+			decision := decideAllocation(candidate)
+			if decision.mode != "" && (decision.err != nil || !allocationAvailable(decision, status)) {
+				continue
+			}
+		}
+		out = append(out, profiles[i])
+	}
+	return out
 }
 
 // modelWithoutProfilesMessage names the AIMModel or AIMClusterModel in

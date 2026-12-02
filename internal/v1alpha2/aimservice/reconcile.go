@@ -810,19 +810,20 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 	}
 	result.staleAutoscaling = fetchStaleAutoscaling(ctx, reader, service, result.hpa, result.servesLLM)
 
-	// Resolve the profile using whichever of the four supported shapes the
-	// AIMService spec authored (name, model, model+selector, selector). The
-	// resolver desugars spec.model.name into selector.modelRef.name, forces
-	// role=Deployable, and emits a ProfileSelectorAmbiguous event when more
-	// than one candidate tied under ranking.
-	result.profile, result.clusterProfile, result.resolution = resolveProfileCandidates(ctx, c, r.Recorder, service)
-
 	// Fetch the merged AIMRuntimeConfig. It supplies routing (HTTPRoute),
 	// label-propagation and accelerator-allocation settings.
 	// FetchMergedRuntimeConfig falls back to the default cluster-scoped
 	// AIMClusterRuntimeConfig when the ref is empty.
 	runtimeConfigRef := service.Spec.RuntimeConfigRef
 	result.mergedRuntimeConfig = aimruntimeconfig.FetchMergedRuntimeConfig(ctx, c, runtimeConfigRef.Name, service.Namespace)
+
+	// Resolve the profile using whichever of the four supported shapes the
+	// AIMService spec authored (name, model, model+selector, selector). The
+	// resolver desugars spec.model.name into selector.modelRef.name, forces
+	// role=Deployable, and emits a ProfileSelectorAmbiguous event when more
+	// than one candidate tied under ranking.
+	result.profile, result.clusterProfile, result.resolution = resolveProfileCandidates(ctx, c, r.Recorder, service,
+		allocationInput{service: service, servesLLM: result.servesLLM, runtimeConfig: result.mergedRuntimeConfig.Value})
 
 	// If the resolver picked a candidate, fetch any service-owned overlay
 	// derived from it (so ComposeState can switch downstream resolution
