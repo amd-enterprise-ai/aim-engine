@@ -130,6 +130,8 @@ const (
 //     services (status.managedProfiles drives downstream profile readiness).
 //   - AIMRuntimeConfig / AIMClusterRuntimeConfig -> services that read the
 //     merged runtime config (routing, label propagation).
+//   - ResourceClaimTemplate -> the owning DRA service, when the cluster
+//     serves resource.k8s.io/v1.
 func RegisterWatches(ctx context.Context, mgr manager.Manager, b *builder.Builder, c client.Client) (*builder.Builder, error) {
 	if err := registerServiceIndexes(ctx, mgr); err != nil {
 		return nil, err
@@ -138,6 +140,11 @@ func RegisterWatches(ctx context.Context, mgr manager.Manager, b *builder.Builde
 	// Services with resource overrides match nodes themselves, so the DRA
 	// inventory changes which nodes match, like node changes.
 	b = utils.WatchAMDGPUDRAInventory(b, mgr.GetRESTMapper(), handler.EnqueueRequestsFromMapFunc(findServicesForResourceNodeChange(c)))
+	// The ResourceClaimTemplates DRA services claim GPUs from. Reconcile lists
+	// them through the cache, so the informer must be started here.
+	if utils.ResourceSliceAPIAvailable(mgr.GetRESTMapper()) {
+		b = b.Owns(&resourcev1.ResourceClaimTemplate{})
+	}
 	return b.
 		Watches(
 			&corev1.Node{},
