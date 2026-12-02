@@ -86,6 +86,24 @@ To run inference pods in such a namespace, see [Restricted Pod Security](../guid
 Users with `aimruntimeconfig-editor` or `aimruntimeconfig-admin` have the same control as AIMService authors. A namespace AIMRuntimeConfig sets the security contexts of the services in its namespace that use it and do not set their own. `aimclusterruntimeconfig-editor` and `aimclusterruntimeconfig-admin` do the same for all namespaces.
 :::
 
+## GPU Quotas
+
+An AIMService that allocates GPUs through DRA (see [Accelerator allocation](../concepts/runtime-config.md#accelerator-allocation)) doesn't request `amd.com/gpu`, so a `ResourceQuota` on `requests.amd.com/gpu` doesn't limit it. To limit the GPUs of a namespace, also set quota on the DeviceClass:
+
+```yaml
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: gpus
+  namespace: team-a
+spec:
+  hard:
+    requests.amd.com/gpu: "8"
+    gpu.amd.com.deviceclass.resource.k8s.io/devices: "8"
+```
+
+The two limits are separate, so a namespace with both can use up to 16 GPUs. Quota on the DeviceClass is the only control for DRA devices. Setting `acceleratorAllocation.mode: DevicePlugin` in the cluster runtime config is not: a namespace `AIMRuntimeConfig` and the AIMService itself take precedence over it, so whoever can edit either can set `DRA`.
+
 ## Inference Route Hostnames
 
 AIM Engine exposes inference services through Gateway API `HTTPRoute` resources. A route with no hostname attaches to **every** listener on its parent Gateway. On a Gateway that fronts multiple hostnames (for example `workloads.*`, `api.*`, and `ui.*`), an unpinned route is therefore reachable on listeners that may not enforce the same authentication, which can expose a model endpoint without auth.
