@@ -13,6 +13,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **GPU workloads are kept off nodes with more than one GPU model.** The accelerator detector now labels every GPU model on a node; it used to label only the first card's model, with the count of all GPUs. Nodes with several GPU models also get `feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU`, and every GPU profile's node affinity requires that label to be absent, because the device plugin can't choose which model a pod receives. The profile's hardware mismatch reasons name these nodes. A GPU whose device ID the detector doesn't recognise counts as another model, since the device plugin still offers it.
 - **Upgrading restarts every GPU inference service once.** The new affinity term changes every GPU profile's node affinity, so every projected runtime and InferenceService pod template changes, and each GPU service rolls out once. Plan for spare GPU capacity: where there are no free GPUs for the replacement pods, a rollout waits with the old pods still serving. Services already running on a node with mixed GPU models keep running, but their replacement pods can't be scheduled there. If a model's only GPUs are on mixed-model nodes, its replacement pods stay Pending until an administrator changes the cluster; `kubectl get nodes -l feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU` lists those nodes. See the upgrade guide.
 
+### Fixed
+- **An `AIMService` that no node can run reports `Pending`.** When `spec.resources` overrides a profile's resources and no node fits them, the service status was `NotAvailable`, which `status.status` doesn't allow. The API server refused the whole status update, so the service kept its previous status and conditions, for example `Running` with `Ready=True`. It now reports `Pending`, and the `Ready` condition keeps the reason.
+
 ## [0.2.8] - 2026-12-03
 
 ### Breaking
