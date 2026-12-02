@@ -538,7 +538,6 @@ _Appears in:_
 | `additionalCABundleRef` _[AdditionalCABundleReference](#additionalcabundlereference)_ | AdditionalCABundleRef selects PEM CA certificates that AIM Engine adds to its standard public trust roots for outbound TLS from inference, artifact-download, size-check, and adapter-staging containers. The ConfigMap is resolved in each workload namespace. When configured on an AIMClusterRuntimeConfig, each consuming namespace needs a ConfigMap with the same name and key to receive the additional trust. AIM Engine checks the reference directly during reconciliation and omits the projection when the ConfigMap or key is absent. Certificate parsing occurs only in a workload init container. CA changes are consumed when workloads are recreated; the ConfigMap is not watched for rotation. |  | Optional: \{\} |
 | `baseImageRegistry` _string_ | BaseImageRegistry is the registry and org that host aim-base, such as registry.example.com/amdenterpriseai. Models whose weights are replaced deploy aim-base from here. When unset, they use the model image's registry and org. |  | MaxLength: 512 <br />Pattern: `^[^[:space:]@/:]+(?::[0-9]+)?(?:/[^[:space:]@/:]+)*$` <br />Optional: \{\} |
 | `model` _[AIMModelConfig](#aimmodelconfig)_ | Model controls model creation and discovery defaults. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
-| `dra` _[AIMDRAConfig](#aimdraconfig)_ | DRA configures GPU allocation through Dynamic Resource Allocation for services whose accelerator allocation mode resolves to DRA. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
 | `artifact` _[AIMArtifactConfig](#aimartifactconfig)_ | Artifact controls artifact-level defaults such as eviction policy. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
 | `caching` _[AIMRuntimeConfigCachingConfig](#aimruntimeconfigcachingconfig)_ | Caching configures the download Jobs that fill model and adapter caches. This field only applies to RuntimeConfig/ClusterRuntimeConfig; an AIMService uses its own spec.caching. |  | Optional: \{\} |
 | `artifactCache` _[ArtifactCacheConfig](#artifactcacheconfig)_ | DEPRECATED: The embedded Hugging Face-to-S3 artifact cache has been removed. This field is retained temporarily for API compatibility and is no longer honored by the controller. Use direct s3:// model sources with Artifact.S3 connection settings instead. |  | Optional: \{\} |
@@ -621,24 +620,6 @@ _Appears in:_
 | `aimId` _string_ | AimId is the AIM product family identifier (e.g., "meta-llama/Llama-3-8B"). Required when customProfile is set. |  | Optional: \{\} |
 | `modelId` _string_ | ModelId is the specific model identifier / HuggingFace URI (e.g., "Qwen/Qwen3-32B-FP8"). Required when customProfile is set. |  | Optional: \{\} |
 | `customProfile` _[AIMCustomProfile](#aimcustomprofile)_ | CustomProfile defines inline custom profile data for the inference engine. When set, the resulting template will have a custom profile ConfigMap mounted. Requires aimId, modelId, hardware, profile.metric, and profile.precision. |  | Optional: \{\} |
-
-
-#### AIMDRAConfig
-
-
-
-AIMDRAConfig configures GPU allocation through Dynamic Resource Allocation.
-
-
-
-_Appears in:_
-- [AIMClusterRuntimeConfigSpec](#aimclusterruntimeconfigspec)
-- [AIMRuntimeConfigCommon](#aimruntimeconfigcommon)
-- [AIMRuntimeConfigSpec](#aimruntimeconfigspec)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `deviceClassName` _string_ | DeviceClassName is the DeviceClass that AMD GPU ResourceClaims request devices from. Defaults to gpu.amd.com, the class the AMD GPU DRA driver installs. |  | Optional: \{\} |
 
 
 
@@ -1442,7 +1423,6 @@ _Appears in:_
 | `additionalCABundleRef` _[AdditionalCABundleReference](#additionalcabundlereference)_ | AdditionalCABundleRef selects PEM CA certificates that AIM Engine adds to its standard public trust roots for outbound TLS from inference, artifact-download, size-check, and adapter-staging containers. The ConfigMap is resolved in each workload namespace. When configured on an AIMClusterRuntimeConfig, each consuming namespace needs a ConfigMap with the same name and key to receive the additional trust. AIM Engine checks the reference directly during reconciliation and omits the projection when the ConfigMap or key is absent. Certificate parsing occurs only in a workload init container. CA changes are consumed when workloads are recreated; the ConfigMap is not watched for rotation. |  | Optional: \{\} |
 | `baseImageRegistry` _string_ | BaseImageRegistry is the registry and org that host aim-base, such as registry.example.com/amdenterpriseai. Models whose weights are replaced deploy aim-base from here. When unset, they use the model image's registry and org. |  | MaxLength: 512 <br />Pattern: `^[^[:space:]@/:]+(?::[0-9]+)?(?:/[^[:space:]@/:]+)*$` <br />Optional: \{\} |
 | `model` _[AIMModelConfig](#aimmodelconfig)_ | Model controls model creation and discovery defaults. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
-| `dra` _[AIMDRAConfig](#aimdraconfig)_ | DRA configures GPU allocation through Dynamic Resource Allocation for services whose accelerator allocation mode resolves to DRA. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
 | `artifact` _[AIMArtifactConfig](#aimartifactconfig)_ | Artifact controls artifact-level defaults such as eviction policy. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
 | `caching` _[AIMRuntimeConfigCachingConfig](#aimruntimeconfigcachingconfig)_ | Caching configures the download Jobs that fill model and adapter caches. This field only applies to RuntimeConfig/ClusterRuntimeConfig; an AIMService uses its own spec.caching. |  | Optional: \{\} |
 | `artifactCache` _[ArtifactCacheConfig](#artifactcacheconfig)_ | DEPRECATED: The embedded Hugging Face-to-S3 artifact cache has been removed. This field is retained temporarily for API compatibility and is no longer honored by the controller. Use direct s3:// model sources with Artifact.S3 connection settings instead. |  | Optional: \{\} |
@@ -1514,7 +1494,6 @@ _Appears in:_
 | `additionalCABundleRef` _[AdditionalCABundleReference](#additionalcabundlereference)_ | AdditionalCABundleRef selects PEM CA certificates that AIM Engine adds to its standard public trust roots for outbound TLS from inference, artifact-download, size-check, and adapter-staging containers. The ConfigMap is resolved in each workload namespace. When configured on an AIMClusterRuntimeConfig, each consuming namespace needs a ConfigMap with the same name and key to receive the additional trust. AIM Engine checks the reference directly during reconciliation and omits the projection when the ConfigMap or key is absent. Certificate parsing occurs only in a workload init container. CA changes are consumed when workloads are recreated; the ConfigMap is not watched for rotation. |  | Optional: \{\} |
 | `baseImageRegistry` _string_ | BaseImageRegistry is the registry and org that host aim-base, such as registry.example.com/amdenterpriseai. Models whose weights are replaced deploy aim-base from here. When unset, they use the model image's registry and org. |  | MaxLength: 512 <br />Pattern: `^[^[:space:]@/:]+(?::[0-9]+)?(?:/[^[:space:]@/:]+)*$` <br />Optional: \{\} |
 | `model` _[AIMModelConfig](#aimmodelconfig)_ | Model controls model creation and discovery defaults. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
-| `dra` _[AIMDRAConfig](#aimdraconfig)_ | DRA configures GPU allocation through Dynamic Resource Allocation for services whose accelerator allocation mode resolves to DRA. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
 | `artifact` _[AIMArtifactConfig](#aimartifactconfig)_ | Artifact controls artifact-level defaults such as eviction policy. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
 | `caching` _[AIMRuntimeConfigCachingConfig](#aimruntimeconfigcachingconfig)_ | Caching configures the download Jobs that fill model and adapter caches. This field only applies to RuntimeConfig/ClusterRuntimeConfig; an AIMService uses its own spec.caching. |  | Optional: \{\} |
 | `artifactCache` _[ArtifactCacheConfig](#artifactcacheconfig)_ | DEPRECATED: The embedded Hugging Face-to-S3 artifact cache has been removed. This field is retained temporarily for API compatibility and is no longer honored by the controller. Use direct s3:// model sources with Artifact.S3 connection settings instead. |  | Optional: \{\} |
@@ -2208,8 +2187,8 @@ _Appears in:_
 
 | Field | Description |
 | --- | --- |
-| `Auto` | AcceleratorAllocationAuto uses the device plugin when a device-plugin node has the profile's GPUs, and DRA when only nodes with the AMD GPU DRA driver have them. A service that already runs keeps the mode it runs with. |
-| `DRA` | AcceleratorAllocationDRA requests GPUs through ResourceClaims for the AMD GPU DRA driver. Only AMD GPU profiles support it. |
+| `Auto` | AcceleratorAllocationAuto uses the device plugin when a device-plugin node has the profile's GPUs, and DRA when only nodes with the AMD GPU DRA driver have them. A service that already runs keeps its mode while that mode has nodes. |
+| `DRA` | AcceleratorAllocationDRA requests GPUs through ResourceClaims for the AMD GPU DRA driver. Experimental. Only AMD GPU profiles served as an InferenceService support it; from a runtime config, other services use the device plugin. |
 | `DevicePlugin` | AcceleratorAllocationDevicePlugin requests GPUs as device-plugin resources such as amd.com/gpu. |
 
 

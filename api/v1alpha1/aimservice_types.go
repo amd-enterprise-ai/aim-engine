@@ -941,8 +941,9 @@ const (
 	// metrics that the query reads (PodMetricsForwarded=False).
 	AIMServiceReasonQueryMetricsNotListed = "QueryMetricsNotListed"
 	// AIMServiceReasonAcceleratorAllocationUnsupported indicates an
-	// acceleratorAllocation.mode the service cannot use, such as DRA on a
-	// service served as an LLMInferenceService or with a non-AMD GPU profile.
+	// acceleratorAllocation.mode the service sets but cannot use, such as DRA
+	// on a service served as an LLMInferenceService or with a non-AMD GPU
+	// profile.
 	AIMServiceReasonAcceleratorAllocationUnsupported = "AcceleratorAllocationUnsupported"
 
 	// Scale-from-zero activation signal (ActivationMetricAvailable).

@@ -166,6 +166,10 @@ func (r *draRequirement) mismatchReasons(node *corev1.Node, devices []DRADevice)
 type DRAClaimRequest struct {
 	// Count is the number of devices, all of one GPU model.
 	Count int64
+	// Model is the upper-cased GPU model; empty accepts every model.
+	Model string
+	// Partitioning is the canonical partitioning mode.
+	Partitioning string
 	// Selector is a CEL expression over the driver's device attributes that
 	// accepts the same devices as the DRA node matcher.
 	Selector string
@@ -186,7 +190,16 @@ func NewDRAClaimRequest(spec aimv1alpha2.AIMProfileSpecCommon, resolvedResources
 	if req == nil || (req.deviceIDs != nil && len(req.deviceIDs) == 0) {
 		return DRAClaimRequest{}, false
 	}
-	return DRAClaimRequest{Count: req.count, Selector: req.celSelector()}, true
+	model := ""
+	if req.deviceIDs != nil {
+		model = strings.ToUpper(req.model)
+	}
+	return DRAClaimRequest{
+		Count:        req.count,
+		Model:        model,
+		Partitioning: req.partitioning,
+		Selector:     req.celSelector(),
+	}, true
 }
 
 // celSelector expresses matchesDevice in CEL. Device IDs are published

@@ -29,10 +29,13 @@ import (
 	"testing"
 
 	servingv1beta1 "github.com/kserve/kserve/pkg/apis/serving/v1beta1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
@@ -61,9 +64,17 @@ func TestDecideAllocation(t *testing.T) {
 	nvidia.AcceleratorVendor = aimv1alpha1.AcceleratorVendorNVIDIA
 	cpu := sampleProfileSpec()
 	cpu.AcceleratorType = aimv1alpha1.AcceleratorTypeCPU
-	devicePluginISVC := &servingv1beta1.InferenceService{}
-	draISVC := &servingv1beta1.InferenceService{}
-	draISVC.Spec.Predictor.ResourceClaims = []corev1.PodResourceClaim{{Name: draClaimName}}
+	running := func(runtime string, dra bool) *servingv1beta1.InferenceService {
+		isvc := &servingv1beta1.InferenceService{}
+		isvc.Spec.Predictor.Model = &servingv1beta1.ModelSpec{Runtime: ptr.To(runtime)}
+		if dra {
+			isvc.Spec.Predictor.ResourceClaims = []corev1.PodResourceClaim{{Name: draClaimName}}
+		}
+		return isvc
+	}
+	devicePluginISVC := running(serving.RuntimeName("profile"), false)
+	draISVC := running(serving.DRARuntimeName("profile"), true)
+	otherProfileISVC := running(serving.RuntimeName("other-profile"), false)
 
 	tests := []struct {
 		name          string
@@ -81,13 +92,34 @@ func TestDecideAllocation(t *testing.T) {
 		{name: "Auto uses DRA when only DRA nodes match", spec: amd, status: profileStatusWith(0, 2), want: aimv1alpha1.AcceleratorAllocationDRA},
 		{name: "Auto without DRA nodes", spec: amd, status: profileStatusWith(1, 0), want: aimv1alpha1.AcceleratorAllocationDevicePlugin},
 		{name: "Auto without any matching node", spec: amd, status: profileStatusWith(0, 0), want: aimv1alpha1.AcceleratorAllocationDevicePlugin},
+		{name: "Auto without node counts", spec: amd, status: &aimv1alpha2.AIMProfileStatus{}, want: aimv1alpha1.AcceleratorAllocationDevicePlugin},
 		{
 			name: "Auto keeps a running device-plugin service on the device plugin", spec: amd,
 			status: profileStatusWith(1, 2), existing: devicePluginISVC, want: aimv1alpha1.AcceleratorAllocationDevicePlugin,
 		},
 		{
 			name: "Auto keeps a running DRA service on DRA", spec: amd,
-			status: profileStatusWith(2, 0), existing: draISVC, want: aimv1alpha1.AcceleratorAllocationDRA,
+			status: profileStatusWith(2, 1), existing: draISVC, want: aimv1alpha1.AcceleratorAllocationDRA,
+		},
+		{
+			name: "Auto keeps the running mode while neither mode has nodes", spec: amd,
+			status: profileStatusWith(0, 0), existing: draISVC, want: aimv1alpha1.AcceleratorAllocationDRA,
+		},
+		{
+			name: "Auto keeps the running mode without node counts", spec: amd,
+			status: &aimv1alpha2.AIMProfileStatus{}, existing: draISVC, want: aimv1alpha1.AcceleratorAllocationDRA,
+		},
+		{
+			name: "Auto moves a DRA service whose DRA nodes are gone", spec: amd,
+			status: profileStatusWith(2, 0), existing: draISVC, want: aimv1alpha1.AcceleratorAllocationDevicePlugin,
+		},
+		{
+			name: "Auto moves a device-plugin service whose device-plugin nodes are gone", spec: amd,
+			status: profileStatusWith(0, 2), existing: devicePluginISVC, want: aimv1alpha1.AcceleratorAllocationDRA,
+		},
+		{
+			name: "Auto decides afresh for a service that moves to another profile", spec: amd,
+			status: profileStatusWith(0, 2), existing: otherProfileISVC, want: aimv1alpha1.AcceleratorAllocationDRA,
 		},
 		{name: "Auto uses the device plugin for NVIDIA", spec: nvidia, status: profileStatusWith(1, 0), want: aimv1alpha1.AcceleratorAllocationDevicePlugin},
 		{
@@ -105,6 +137,18 @@ func TestDecideAllocation(t *testing.T) {
 		{
 			name: "runtime config mode applies", runtimeMode: aimv1alpha1.AcceleratorAllocationDevicePlugin, spec: amd,
 			status: profileStatusWith(0, 1), want: aimv1alpha1.AcceleratorAllocationDevicePlugin,
+		},
+		{
+			name: "runtime config DRA applies to AMD profiles", runtimeMode: aimv1alpha1.AcceleratorAllocationDRA, spec: amd,
+			status: profileStatusWith(1, 1), existing: devicePluginISVC, want: aimv1alpha1.AcceleratorAllocationDRA,
+		},
+		{
+			name: "runtime config DRA leaves NVIDIA profiles on the device plugin", runtimeMode: aimv1alpha1.AcceleratorAllocationDRA,
+			spec: nvidia, status: profileStatusWith(1, 0), want: aimv1alpha1.AcceleratorAllocationDevicePlugin,
+		},
+		{
+			name: "runtime config DRA leaves LLMInferenceService serving on the device plugin", runtimeMode: aimv1alpha1.AcceleratorAllocationDRA,
+			spec: amd, servesLLM: true, status: profileStatusWith(1, 1), want: aimv1alpha1.AcceleratorAllocationDevicePlugin,
 		},
 		{
 			name: "service mode overrides the runtime config", serviceMode: aimv1alpha1.AcceleratorAllocationDRA,
@@ -132,7 +176,15 @@ func TestDecideAllocation(t *testing.T) {
 				runtimeConfig = &aimv1alpha1.AIMRuntimeConfigCommon{}
 				runtimeConfig.AcceleratorAllocation = withAllocationMode(tt.runtimeMode)
 			}
-			got := decideAllocation(service, tt.servesLLM, "profile", tt.spec, tt.status.MatchingNodesByAllocation, tt.existing, runtimeConfig)
+			got := decideAllocation(allocationInput{
+				service:       service,
+				servesLLM:     tt.servesLLM,
+				profileName:   "profile",
+				spec:          tt.spec,
+				nodes:         tt.status.MatchingNodesByAllocation,
+				existing:      tt.existing,
+				runtimeConfig: runtimeConfig,
+			})
 			if got.mode != tt.want {
 				t.Errorf("mode = %q, want %q", got.mode, tt.want)
 			}
@@ -152,7 +204,7 @@ func TestBuildResourceClaimTemplate(t *testing.T) {
 		t.Fatal("NewDRAClaimRequest() = false for an MI300X profile")
 	}
 
-	template, err := buildResourceClaimTemplate(service, "gpu.amd.com", request)
+	template, err := buildResourceClaimTemplate(service, request)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -173,7 +225,7 @@ func TestBuildResourceClaimTemplate(t *testing.T) {
 
 	single := request
 	single.Count = 1
-	one, err := buildResourceClaimTemplate(service, "gpu.amd.com", single)
+	one, err := buildResourceClaimTemplate(service, single)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,6 +234,27 @@ func TestBuildResourceClaimTemplate(t *testing.T) {
 	}
 	if len(one.Spec.Spec.Devices.Constraints) != 0 {
 		t.Errorf("a single-device request has constraints %+v", one.Spec.Spec.Devices.Constraints)
+	}
+
+	rewritten := request
+	rewritten.Selector += " && true"
+	if same, err := buildResourceClaimTemplate(service, rewritten); err != nil || same.Name != template.Name {
+		t.Errorf("name = %v (err %v), want %s: rewriting the selector must not restart DRA services", same, err, template.Name)
+	}
+
+	long := strings.Repeat("a", 70)
+	first := &aimv1alpha2.AIMService{ObjectMeta: metav1.ObjectMeta{Name: long + "-one", Namespace: "ns"}}
+	second := &aimv1alpha2.AIMService{ObjectMeta: metav1.ObjectMeta{Name: long + "-two", Namespace: "ns"}}
+	firstTemplate, err := buildResourceClaimTemplate(first, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondTemplate, err := buildResourceClaimTemplate(second, request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if firstTemplate.Name == secondTemplate.Name {
+		t.Errorf("services %s and %s share template %s", first.Name, second.Name, firstTemplate.Name)
 	}
 }
 
@@ -347,8 +420,15 @@ func TestAutoKeepsRunningDevicePluginServiceOnMappedDRANode(t *testing.T) {
 	match := aimprofile.MatchProfileNodes(inventory, *spec, aimprofile.ResolveProfileResources(*spec))
 	status := profileStatusWith(match.MatchingNodes, match.DRAMatchingNodes)
 	running := &servingv1beta1.InferenceService{}
+	running.Spec.Predictor.Model = &servingv1beta1.ModelSpec{Runtime: ptr.To(serving.RuntimeName(testClusterProfileName))}
 
-	decision := decideAllocation(service, false, testClusterProfileName, spec, status.MatchingNodesByAllocation, running, nil)
+	decision := decideAllocation(allocationInput{
+		service:     service,
+		profileName: testClusterProfileName,
+		spec:        spec,
+		nodes:       status.MatchingNodesByAllocation,
+		existing:    running,
+	})
 
 	if decision.mode != aimv1alpha1.AcceleratorAllocationDevicePlugin || !allocationAvailable(decision, status) {
 		t.Errorf("mode %q, nodes available %t (device plugin %d, DRA %d); want DevicePlugin with a node",
@@ -357,31 +437,141 @@ func TestAutoKeepsRunningDevicePluginServiceOnMappedDRANode(t *testing.T) {
 }
 
 func TestStaleClaimTemplateCleanup(t *testing.T) {
-	obs := ServiceObservation{}
 	named := func(name string) resourcev1.ResourceClaimTemplate {
 		return resourcev1.ResourceClaimTemplate{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "ns"}}
 	}
-	current := named("svc-gpus-current")
-	obs.desiredClaimTemplate = &current
-	obs.claimTemplates = controllerutils.FetchResult[[]resourcev1.ResourceClaimTemplate]{
-		Value: []resourcev1.ResourceClaimTemplate{current, named("svc-gpus-old")},
+	current, old := named("svc-gpus-current"), named("svc-gpus-old")
+	claiming := func(template string) []corev1.PodResourceClaim {
+		if template == "" {
+			return nil
+		}
+		return []corev1.PodResourceClaim{{Name: draClaimName, ResourceClaimTemplateName: ptr.To(template)}}
 	}
-	plan := controllerutils.PlanResult{}
-	planStaleClaimTemplateCleanup(&plan, obs)
-	deleted := plan.GetToDelete()
-	if len(deleted) != 1 || deleted[0].GetName() != "svc-gpus-old" {
-		t.Errorf("deleted = %v, want only svc-gpus-old", deleted)
+	isvcClaiming := func(template string) controllerutils.FetchResult[*servingv1beta1.InferenceService] {
+		isvc := currentReadyInferenceService("ns")
+		isvc.Spec.Predictor.ResourceClaims = claiming(template)
+		return controllerutils.FetchResult[*servingv1beta1.InferenceService]{Value: isvc}
+	}
+	podsClaiming := func(templates ...string) *controllerutils.FetchResult[*corev1.PodList] {
+		list := &corev1.PodList{}
+		for _, template := range templates {
+			list.Items = append(list.Items, corev1.Pod{Spec: corev1.PodSpec{ResourceClaims: claiming(template)}})
+		}
+		return &controllerutils.FetchResult[*corev1.PodList]{Value: list}
+	}
+	rolledOut := &appsv1.Deployment{
+		ObjectMeta: metav1.ObjectMeta{Generation: 2},
+		Spec:       appsv1.DeploymentSpec{Replicas: ptr.To[int32](1)},
+		Status:     appsv1.DeploymentStatus{ObservedGeneration: 2, Replicas: 1, UpdatedReplicas: 1, AvailableReplicas: 1},
+	}
+	rollingOut := rolledOut.DeepCopy()
+	rollingOut.Status.UpdatedReplicas = 0
+	notFound := controllerutils.FetchResult[*servingv1beta1.InferenceService]{
+		Error: apierrors.NewNotFound(schema.GroupResource{Resource: "inferenceservices"}, "svc"),
 	}
 
-	obs.desiredClaimTemplate = nil
-	plan = controllerutils.PlanResult{}
-	planStaleClaimTemplateCleanup(&plan, obs)
-	if len(plan.GetToDelete()) != 2 {
-		t.Errorf("a service that stopped using DRA keeps templates: %v", plan.GetToDelete())
+	tests := []struct {
+		name       string
+		desired    *resourcev1.ResourceClaimTemplate
+		isvc       controllerutils.FetchResult[*servingv1beta1.InferenceService]
+		pods       *controllerutils.FetchResult[*corev1.PodList]
+		deployment *appsv1.Deployment
+		want       []string
+	}{
+		{
+			name: "rollout onto the new template finished", desired: &current,
+			isvc: isvcClaiming(current.Name), pods: podsClaiming(current.Name), deployment: rolledOut, want: []string{old.Name},
+		},
+		{
+			name: "rollout onto the device plugin finished",
+			isvc: isvcClaiming(""), pods: podsClaiming(""), deployment: rolledOut, want: []string{current.Name, old.Name},
+		},
+		{name: "no InferenceService", desired: &current, isvc: notFound, want: []string{old.Name}},
+		{
+			name: "InferenceService still claims from the old template", desired: &current,
+			isvc: isvcClaiming(old.Name), pods: podsClaiming(old.Name), deployment: rolledOut,
+		},
+		{
+			name: "rollout in progress", desired: &current,
+			isvc: isvcClaiming(current.Name), pods: podsClaiming(current.Name, old.Name), deployment: rollingOut,
+		},
+		{
+			name: "a terminating pod claims from the old template", desired: &current,
+			isvc: isvcClaiming(current.Name), pods: podsClaiming(current.Name, old.Name), deployment: rolledOut,
+		},
+		{name: "pods not observed", desired: &current, isvc: isvcClaiming(current.Name), deployment: rolledOut},
+		{
+			name: "InferenceService not observed", desired: &current,
+			isvc: controllerutils.FetchResult[*servingv1beta1.InferenceService]{Error: errors.New("boom")},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			obs := ServiceObservation{ServiceFetchResult: ServiceFetchResult{
+				inferenceService:     tt.isvc,
+				inferenceServicePods: tt.pods,
+				predictorDeployment:  controllerutils.FetchResult[*appsv1.Deployment]{Value: tt.deployment},
+				claimTemplates: controllerutils.FetchResult[[]resourcev1.ResourceClaimTemplate]{
+					Value: []resourcev1.ResourceClaimTemplate{current, old},
+				},
+			}}
+			obs.desiredClaimTemplate = tt.desired
+			plan := controllerutils.PlanResult{}
+			planStaleClaimTemplateCleanup(&plan, obs)
+			var got []string
+			for _, obj := range plan.GetToDelete() {
+				got = append(got, obj.GetName())
+			}
+			if strings.Join(got, ",") != strings.Join(tt.want, ",") {
+				t.Errorf("deleted = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
-func TestFetchDecidesAutoAllocationFromServiceResources(t *testing.T) {
+// A service whose profileOverrides change the GPU model runs its overlay
+// profile, so the node counts that decide Auto come from the overlay's status.
+func TestAutoAllocationUsesOverlayProfileNodes(t *testing.T) {
+	ctx := context.Background()
+	service := &aimv1alpha2.AIMService{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "service-uid"},
+		Spec: aimv1alpha1.AIMServiceSpec{
+			Profile:          &aimv1alpha1.AIMServiceProfileConfig{Name: testClusterProfileName},
+			ProfileOverrides: &aimv1alpha1.AIMServiceProfileOverrides{AcceleratorModel: "MI325X"},
+		},
+	}
+	seed := &aimv1alpha2.AIMClusterProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: testClusterProfileName, UID: "profile-uid"},
+		Spec:       aimv1alpha2.AIMClusterProfileSpec{AIMProfileSpecCommon: *sampleProfileSpec()},
+		Status:     *profileStatusWith(1, 0),
+	}
+	seed.Status.Deployable = true
+
+	c, pipeline := newProfileRuntimePipelineFixture(t, service, seed)
+	reconcileCtx := controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service}
+	obs := pipeline.Reconciler.ComposeState(ctx, reconcileCtx, pipeline.Reconciler.FetchRemoteState(ctx, c, reconcileCtx))
+	if obs.desiredOverlayProfile == nil {
+		t.Fatalf("no overlay profile (configErr %v)", obs.configErr)
+	}
+	overlay := obs.desiredOverlayProfile.DeepCopy()
+	overlay.Generation = 1
+	overlay.Status = *profileStatusWith(0, 1)
+	overlay.Status.ObservedGeneration = 1
+	if err := c.Create(ctx, overlay); err != nil {
+		t.Fatal(err)
+	}
+
+	obs = pipeline.Reconciler.ComposeState(ctx, reconcileCtx, pipeline.Reconciler.FetchRemoteState(ctx, c, reconcileCtx))
+	if obs.profileName != overlay.Name || obs.allocation.mode != aimv1alpha1.AcceleratorAllocationDRA {
+		t.Errorf("profile %s, allocation %q; want %s with DRA, from the overlay's DRA-only nodes",
+			obs.profileName, obs.allocation.mode, overlay.Name)
+	}
+	if obs.profileRuntimeName != serving.DRARuntimeName(overlay.Name) {
+		t.Errorf("runtime = %s, want the overlay's DRA variant", obs.profileRuntimeName)
+	}
+}
+
+func TestComposeDecidesAutoAllocationFromServiceResources(t *testing.T) {
 	gpuLabels := map[string]string{
 		aimprofile.AcceleratorLabelPrefix + "MI300X":                                    "8",
 		aimprofile.PartitioningSchemeLabelPrefix + aimprofile.PartitioningSchemeDefault: "8",
@@ -445,10 +635,11 @@ func TestFetchDecidesAutoAllocationFromServiceResources(t *testing.T) {
 			profile.Status.Deployable = true
 			c, pipeline := newProfileRuntimePipelineFixture(t, service, profile, node("dp", "8", true), node("dra", "192", false), slice)
 
-			fetched := pipeline.Reconciler.FetchRemoteState(context.Background(), c,
-				controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service})
-			if fetched.allocation.mode != tt.want {
-				t.Errorf("allocation mode = %q, want %q", fetched.allocation.mode, tt.want)
+			reconcileCtx := controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service}
+			fetched := pipeline.Reconciler.FetchRemoteState(context.Background(), c, reconcileCtx)
+			obs := pipeline.Reconciler.ComposeState(context.Background(), reconcileCtx, fetched)
+			if obs.allocation.mode != tt.want {
+				t.Errorf("allocation mode = %q, want %q", obs.allocation.mode, tt.want)
 			}
 		})
 	}

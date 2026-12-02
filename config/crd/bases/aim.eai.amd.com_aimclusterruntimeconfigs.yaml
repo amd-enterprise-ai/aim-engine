@@ -681,19 +681,6 @@ spec:
                   For backward compatibility, if this field is set and Storage.DefaultStorageClassName is not set,
                   the value will be automatically migrated.
                 type: string
-              dra:
-                description: |-
-                  DRA configures GPU allocation through Dynamic Resource Allocation for
-                  services whose accelerator allocation mode resolves to DRA.
-                  This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services.
-                properties:
-                  deviceClassName:
-                    description: |-
-                      DeviceClassName is the DeviceClass that AMD GPU ResourceClaims request
-                      devices from. Defaults to gpu.amd.com, the class the AMD GPU DRA driver
-                      installs.
-                    type: string
-                type: object
               env:
                 description: |-
                   Env specifies environment variables for inference containers. On an
@@ -2644,19 +2631,6 @@ spec:
                   For backward compatibility, if this field is set and Storage.DefaultStorageClassName is not set,
                   the value will be automatically migrated.
                 type: string
-              dra:
-                description: |-
-                  DRA configures GPU allocation through Dynamic Resource Allocation for
-                  services whose accelerator allocation mode resolves to DRA.
-                  This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services.
-                properties:
-                  deviceClassName:
-                    description: |-
-                      DeviceClassName is the DeviceClass that AMD GPU ResourceClaims request
-                      devices from. Defaults to gpu.amd.com, the class the AMD GPU DRA driver
-                      installs.
-                    type: string
-                type: object
               env:
                 description: |-
                   Env specifies environment variables for inference containers. On an
