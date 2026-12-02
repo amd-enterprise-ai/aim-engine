@@ -27,6 +27,7 @@ import (
 	"errors"
 	"fmt"
 
+	kservev1alpha1 "github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	servingv1beta1 "github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
@@ -42,6 +43,7 @@ import (
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/aimprofile"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/serving"
 )
 
 // draClaimName names the GPU claim in the pod spec and its device request.
@@ -60,36 +62,51 @@ func (d allocationDecision) dra() bool {
 }
 
 // requestedAllocationMode is the service's mode, else the runtime config's,
-// else Auto.
+// else Auto. fromService reports whether the service set it.
 func requestedAllocationMode(
 	service *aimv1alpha2.AIMService,
 	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
-) aimv1alpha1.AcceleratorAllocationMode {
+) (mode aimv1alpha1.AcceleratorAllocationMode, fromService bool) {
 	if service.Spec.AcceleratorAllocation != nil && service.Spec.AcceleratorAllocation.Mode != "" {
-		return service.Spec.AcceleratorAllocation.Mode
+		return service.Spec.AcceleratorAllocation.Mode, true
 	}
 	if runtimeConfig != nil && runtimeConfig.AcceleratorAllocation != nil && runtimeConfig.AcceleratorAllocation.Mode != "" {
-		return runtimeConfig.AcceleratorAllocation.Mode
+		return runtimeConfig.AcceleratorAllocation.Mode, false
 	}
-	return aimv1alpha1.AcceleratorAllocationAuto
+	return aimv1alpha1.AcceleratorAllocationAuto, false
+}
+
+// allocationInput is what the allocation mode of a service depends on.
+type allocationInput struct {
+	service   *aimv1alpha2.AIMService
+	servesLLM bool
+	// profileName and spec are the profile the service runs: its overlay
+	// profile when it sets profileOverrides.
+	profileName string
+	spec        *aimv1alpha2.AIMProfileSpecCommon
+	// nodes are the matching-node counts for the service's resources; nil
+	// when they are not known yet.
+	nodes *aimv1alpha2.AIMProfileMatchingNodes
+	// existing is the service's InferenceService, if it has one.
+	existing      *servingv1beta1.InferenceService
+	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon
 }
 
 // decideAllocation resolves the allocation mode of a service with a GPU
-// profile. An explicit mode is used as is. Auto keeps the mode of an existing
-// InferenceService, so adding or removing DRA nodes never moves a running
-// service; a new service uses DRA when only DRA nodes have the profile's
-// GPUs. nodes are the matching-node counts for the service's resources.
+// profile. A mode the service sets is used as is. A DRA mode inherited from a
+// runtime config applies only to services that can use DRA; the others keep
+// the device plugin.
+//
+// Auto uses DRA only when no device-plugin node fits: device-plugin GPUs
+// count against amd.com/gpu quotas and tolerate GPU taints through
+// ExtendedResourceToleration. A running InferenceService of the same profile
+// keeps its mode while that mode has nodes, or while neither mode has any,
+// so adding DRA nodes never restarts a running service.
+//
 // Services served as an LLMInferenceService use the device plugin: the
 // LLMInferenceServiceConfig projection requests amd.com/gpu.
-func decideAllocation(
-	service *aimv1alpha2.AIMService,
-	servesLLM bool,
-	profileName string,
-	spec *aimv1alpha2.AIMProfileSpecCommon,
-	nodes *aimv1alpha2.AIMProfileMatchingNodes,
-	existing *servingv1beta1.InferenceService,
-	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
-) allocationDecision {
+func decideAllocation(in allocationInput) allocationDecision {
+	spec := in.spec
 	if spec == nil || spec.AcceleratorType != aimv1alpha1.AcceleratorTypeGPU {
 		return allocationDecision{}
 	}
@@ -97,35 +114,48 @@ func decideAllocation(
 	dra := allocationDecision{mode: aimv1alpha1.AcceleratorAllocationDRA}
 	amd := spec.AcceleratorVendor == "" || spec.AcceleratorVendor == aimv1alpha1.AcceleratorVendorAMD
 
-	switch requestedAllocationMode(service, runtimeConfig) {
+	mode, fromService := requestedAllocationMode(in.service, in.runtimeConfig)
+	switch mode {
 	case aimv1alpha1.AcceleratorAllocationDevicePlugin:
 		return dp
 	case aimv1alpha1.AcceleratorAllocationDRA:
+		if amd && !in.servesLLM {
+			return dra
+		}
+		if !fromService {
+			return dp
+		}
 		switch {
-		case servesLLM:
+		case in.servesLLM:
 			dra.err = errors.New("acceleratorAllocation.mode DRA is not supported for services with " +
 				"spec.servingAPI LLMInferenceService; remove the mode, set it to DevicePlugin, or use " +
 				"spec.servingAPI InferenceService")
-		case !amd:
+		default:
 			dra.err = fmt.Errorf("acceleratorAllocation.mode DRA needs an AMD GPU profile; profile %q targets %s GPUs",
-				profileName, spec.AcceleratorVendor)
+				in.profileName, spec.AcceleratorVendor)
 		}
 		return dra
 	}
 
-	if servesLLM || !amd {
+	if in.servesLLM || !amd {
 		return dp
 	}
-	if existing != nil {
-		if inferenceServiceUsesDRA(existing) {
-			return dra
+	nodesFor := func(d allocationDecision) int32 {
+		if d.dra() {
+			return in.nodes.DRA
 		}
-		return dp
+		return in.nodes.DevicePlugin
 	}
-	// Device-plugin GPUs count against amd.com/gpu quotas and tolerate GPU
-	// taints through ExtendedResourceToleration, so Auto uses DRA only when no
-	// device-plugin node fits.
-	if nodes != nil && nodes.DevicePlugin == 0 && nodes.DRA > 0 {
+	if in.existing != nil && inferenceServiceServesProfile(in.existing, in.profileName) {
+		keep, other := dp, dra
+		if inferenceServiceUsesDRA(in.existing) {
+			keep, other = dra, dp
+		}
+		if in.nodes == nil || nodesFor(keep) > 0 || nodesFor(other) == 0 {
+			return keep
+		}
+	}
+	if in.nodes != nil && in.nodes.DevicePlugin == 0 && in.nodes.DRA > 0 {
 		return dra
 	}
 	return dp
@@ -138,6 +168,17 @@ func inferenceServiceUsesDRA(isvc *servingv1beta1.InferenceService) bool {
 		}
 	}
 	return false
+}
+
+// inferenceServiceServesProfile reports whether an InferenceService
+// references one of the profile's ServingRuntimes.
+func inferenceServiceServesProfile(isvc *servingv1beta1.InferenceService, profileName string) bool {
+	model := isvc.Spec.Predictor.Model
+	if model == nil || model.Runtime == nil {
+		return false
+	}
+	runtime := *model.Runtime
+	return runtime == serving.RuntimeName(profileName) || runtime == serving.DRARuntimeName(profileName)
 }
 
 // allocationAvailable reports whether a Ready profile has nodes for the
@@ -176,26 +217,20 @@ func noNodesForAllocationMessage(
 	return message
 }
 
-// draDeviceClassName is the DeviceClass GPU claims request devices from.
-func draDeviceClassName(runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon) string {
-	if runtimeConfig != nil && runtimeConfig.DRA != nil && runtimeConfig.DRA.DeviceClassName != "" {
-		return runtimeConfig.DRA.DeviceClassName
-	}
-	return constants.AMDGPUDRADriverName
-}
-
 // buildResourceClaimTemplate returns the service's ResourceClaimTemplate for
-// a DRA device request. Its name carries a hash of the request: a pod's
-// claims cannot change, so a different request needs a new template, and the
-// InferenceService's pod template then rolls out.
+// a DRA device request. A template's spec cannot change, so its name carries
+// a hash of the service name and the request: a different request needs a
+// new template, and the InferenceService's pod template then rolls out. The
+// hash leaves out the CEL text, so an operator upgrade that only rewrites the
+// selector keeps existing templates and running pods.
 func buildResourceClaimTemplate(
 	service *aimv1alpha2.AIMService,
-	deviceClassName string,
 	request aimprofile.DRAClaimRequest,
 ) (*resourcev1.ResourceClaimTemplate, error) {
+	deviceClassName := constants.AMDGPUDRADriverName
 	name, err := utils.GenerateDerivedName(
 		[]string{service.Name, draClaimName},
-		utils.WithHashSource(deviceClassName, request.Count, request.Selector),
+		utils.WithHashSource(service.Name, deviceClassName, request.Count, request.Model, request.Partitioning),
 		utils.WithMaxLength(utils.MaxKubernetesNameLength),
 	)
 	if err != nil {
@@ -241,6 +276,61 @@ func buildResourceClaimTemplate(
 	}, nil
 }
 
+// fetchedProfileRuntime is a namespaced ServingRuntime projection and its
+// ConfigMap, which share a name.
+type fetchedProfileRuntime struct {
+	name      string
+	runtime   controllerutils.FetchResult[*kservev1alpha1.ServingRuntime]
+	configMap controllerutils.FetchResult[*corev1.ConfigMap]
+}
+
+func fetchProfileRuntime(ctx context.Context, c client.Client, namespace, name string) fetchedProfileRuntime {
+	key := client.ObjectKey{Namespace: namespace, Name: name}
+	return fetchedProfileRuntime{
+		name:      name,
+		runtime:   controllerutils.Fetch(ctx, c, key, &kservev1alpha1.ServingRuntime{}),
+		configMap: controllerutils.Fetch(ctx, c, key, &corev1.ConfigMap{}),
+	}
+}
+
+// decideServiceAllocation decides the allocation mode for the profile the
+// service runs, after any profileOverrides overlay has been resolved. A DRA
+// service uses the profile's DRA ServingRuntime projection.
+func decideServiceAllocation(obs *ServiceObservation) {
+	if obs.resolvedProfileSpec == nil {
+		return
+	}
+	var nodes *aimv1alpha2.AIMProfileMatchingNodes
+	switch {
+	case obs.serviceResourceMatchEvaluated:
+		nodes = &aimv1alpha2.AIMProfileMatchingNodes{
+			DevicePlugin: obs.serviceResourceMatch.MatchingNodes,
+			DRA:          obs.serviceResourceMatch.DRAMatchingNodes,
+		}
+	case obs.resolvedProfileStatus != nil:
+		nodes = obs.resolvedProfileStatus.MatchingNodesByAllocation
+	}
+	var existing *servingv1beta1.InferenceService
+	if obs.inferenceService.OK() {
+		existing = obs.inferenceService.Value
+	}
+	obs.allocation = decideAllocation(allocationInput{
+		service:       obs.service,
+		servesLLM:     obs.servesLLM,
+		profileName:   obs.profileName,
+		spec:          obs.resolvedProfileSpec,
+		nodes:         nodes,
+		existing:      existing,
+		runtimeConfig: obs.mergedRuntimeConfig.Value,
+	})
+
+	if obs.allocation.dra() && obs.allocation.err == nil {
+		obs.profileRuntimeName = obs.draRuntime.name
+		obs.profileRuntime = obs.draRuntime.runtime
+		obs.profileRuntimeConfigMap = obs.draRuntime.configMap
+	}
+}
+
 // composeAllocation validates the allocation decision and, for DRA services,
 // builds the ResourceClaimTemplate their pods claim GPUs from. Problems are
 // reported through configErr.
@@ -276,7 +366,7 @@ func composeAllocation(obs *ServiceObservation) {
 		)
 		return
 	}
-	template, err := buildResourceClaimTemplate(obs.service, draDeviceClassName(obs.mergedRuntimeConfig.Value), request)
+	template, err := buildResourceClaimTemplate(obs.service, request)
 	if err != nil {
 		obs.configErr = err
 		return
@@ -286,19 +376,63 @@ func composeAllocation(obs *ServiceObservation) {
 
 // planStaleClaimTemplateCleanup deletes the service's ResourceClaimTemplates
 // other than the one its pods now claim from: those of earlier device
-// requests, and all of them once the service no longer uses DRA. Claims that
-// running pods already hold are not affected.
+// requests, and all of them once the service no longer uses DRA. A pod's
+// claim is created from its template, so a template is kept until the
+// InferenceService no longer references it, its rollout has finished and no
+// predictor pod references it: until then the old ReplicaSet can still
+// recreate pods.
 func planStaleClaimTemplateCleanup(plan *controllerutils.PlanResult, obs ServiceObservation) {
-	if !obs.claimTemplates.OK() {
+	if !obs.claimTemplates.OK() || len(obs.claimTemplates.Value) == 0 {
+		return
+	}
+	desiredName := ""
+	if obs.desiredClaimTemplate != nil {
+		desiredName = obs.desiredClaimTemplate.Name
+	}
+	referenced := map[string]bool{}
+	if isvc := obs.inferenceService.Value; isvc != nil {
+		pods := obs.inferenceServicePods
+		if pods == nil || !pods.OK() || pods.Value == nil ||
+			inferenceServiceClaimTemplate(isvc) != desiredName || !predictorRolloutFinished(obs) {
+			return
+		}
+		for i := range pods.Value.Items {
+			for _, claim := range pods.Value.Items[i].Spec.ResourceClaims {
+				referenced[ptr.Deref(claim.ResourceClaimTemplateName, "")] = true
+			}
+		}
+	} else if !obs.inferenceService.IsNotFound() {
 		return
 	}
 	for i := range obs.claimTemplates.Value {
 		template := &obs.claimTemplates.Value[i]
-		if obs.desiredClaimTemplate != nil && template.Name == obs.desiredClaimTemplate.Name {
-			continue
+		if template.Name != desiredName && !referenced[template.Name] {
+			plan.Delete(template)
 		}
-		plan.Delete(template)
 	}
+}
+
+// claimTemplateExists reports whether the service already owns a
+// ResourceClaimTemplate of this name. Its spec is immutable, so it is created
+// once and not applied again.
+func (obs *ServiceObservation) claimTemplateExists(name string) bool {
+	for i := range obs.claimTemplates.Value {
+		if obs.claimTemplates.Value[i].Name == name {
+			return true
+		}
+	}
+	return false
+}
+
+// inferenceServiceClaimTemplate is the ResourceClaimTemplate the predictor
+// claims its GPUs from; empty when it uses the device plugin.
+func inferenceServiceClaimTemplate(isvc *servingv1beta1.InferenceService) string {
+	for _, claim := range isvc.Spec.Predictor.ResourceClaims {
+		if claim.Name == draClaimName {
+			return ptr.Deref(claim.ResourceClaimTemplateName, "")
+		}
+	}
+	return ""
 }
 
 // fetchResourceClaimTemplates lists the ResourceClaimTemplates the service

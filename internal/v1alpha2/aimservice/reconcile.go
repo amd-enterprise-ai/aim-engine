@@ -185,15 +185,12 @@ type ServiceFetchResult struct {
 	// from the bare ClusterServingRuntime before the lazy ServingRuntime
 	// projection controller has
 	// materialised the profile volume.
+	// ComposeState replaces them with draRuntime, the DRA variant fetched for
+	// GPU profiles served as an InferenceService, when the service uses DRA.
 	profileRuntime          controllerutils.FetchResult[*kservev1alpha1.ServingRuntime]
 	profileRuntimeConfigMap controllerutils.FetchResult[*corev1.ConfigMap]
-	// profileRuntimeName is the namespaced ServingRuntime the InferenceService
-	// references: the profile's runtime, or its DRA variant for DRA services.
-	profileRuntimeName string
+	draRuntime              fetchedProfileRuntime
 
-	// allocation is how the inference pods request GPUs. It is decided while
-	// fetching, because DRA services reference a different ServingRuntime.
-	allocation allocationDecision
 	// claimTemplates are the ResourceClaimTemplates the service owns, fetched
 	// for GPU profiles so templates of earlier device requests can be removed.
 	claimTemplates controllerutils.FetchResult[[]resourcev1.ResourceClaimTemplate]
@@ -234,6 +231,12 @@ type ServiceObservation struct {
 
 	hasModelSources   bool
 	profileCacheReady bool
+
+	// allocation is how the inference pods request GPUs.
+	allocation allocationDecision
+	// profileRuntimeName is the namespaced ServingRuntime the InferenceService
+	// references when it is not the profile's own: its DRA variant.
+	profileRuntimeName string
 
 	// effectiveResources is the profile's resolved resource block with
 	// AIMService.spec.resources merged on top. serviceResourceMatch evaluates
@@ -864,50 +867,25 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 		}
 
 		// Profile status reflects the profile's own defaults, but service
-		// resources are a documented per-key overlay. Fetch nodes here so the
-		// allocation mode and ComposeState can evaluate the final service
-		// footprint, and an oversized base default doesn't block a smaller,
-		// valid service.
-		var nodeCounts *aimv1alpha2.AIMProfileMatchingNodes
-		if seedObs.resolvedProfileStatus != nil {
-			nodeCounts = seedObs.resolvedProfileStatus.MatchingNodesByAllocation
-		}
+		// resources are a documented per-key overlay. Fetch nodes here so
+		// ComposeState can evaluate the final service footprint, and an
+		// oversized base default doesn't block a smaller, valid service.
 		if service.Spec.Resources != nil && aimprofile.HasProfileAcceleratorRequirement(*resourceMatchSpec) {
 			inventory, err := aimprofile.ListNodeInventory(ctx, c, r.DRAAPIServed)
 			if err != nil {
 				result.resourceMatchNodeErr = err
 			} else {
 				result.resourceMatchNodes = inventory
-				match := aimprofile.MatchProfileNodes(inventory, *resourceMatchSpec,
-					effectiveResourcesForService(service, resourceMatchSpec, seedObs.resolvedProfileStatus))
-				nodeCounts = &aimv1alpha2.AIMProfileMatchingNodes{
-					DevicePlugin: match.MatchingNodes,
-					DRA:          match.DRAMatchingNodes,
-				}
 			}
-		}
-
-		var existing *servingv1beta1.InferenceService
-		if result.inferenceService.OK() {
-			existing = result.inferenceService.Value
-		}
-		result.allocation = decideAllocation(
-			service, result.servesLLM, cacheProfileName, resourceMatchSpec, nodeCounts,
-			existing, result.mergedRuntimeConfig.Value,
-		)
-		if result.allocation.mode != "" {
-			result.claimTemplates = fetchResourceClaimTemplates(ctx, c, service)
 		}
 
 		// Fetch both namespaced projection resources before planning the ISVC.
 		// Cluster profiles only project a bare ClusterServingRuntime eagerly; the
 		// namespaced ServingRuntime and ConfigMap must be present first so KServe
-		// cannot render an initial pod without the profile mount.
+		// cannot render an initial pod without the profile mount. The allocation
+		// mode, decided in ComposeState, picks between the profile's runtime and
+		// its DRA variant, so a GPU profile fetches both.
 		runtimeName := serving.RuntimeName(cacheProfileName)
-		if result.allocation.dra() {
-			runtimeName = serving.DRARuntimeName(cacheProfileName)
-		}
-		result.profileRuntimeName = runtimeName
 		result.profileRuntime = controllerutils.Fetch(ctx, c, client.ObjectKey{
 			Namespace: service.Namespace,
 			Name:      runtimeName,
@@ -916,6 +894,12 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 			Namespace: service.Namespace,
 			Name:      runtimeName,
 		}, &corev1.ConfigMap{})
+		if resourceMatchSpec.AcceleratorType == aimv1alpha1.AcceleratorTypeGPU {
+			result.claimTemplates = fetchResourceClaimTemplates(ctx, c, service)
+			if !result.servesLLM {
+				result.draRuntime = fetchProfileRuntime(ctx, c, service.Namespace, serving.DRARuntimeName(cacheProfileName))
+			}
+		}
 		if result.servesLLM {
 			result.profileLLMConfig = controllerutils.Fetch(ctx, c, client.ObjectKey{
 				Namespace: service.Namespace,
@@ -1064,6 +1048,7 @@ func (r *ProfileServiceReconciler) ComposeState(
 		obs.profileCacheReady = fetch.profileCache.Value.Status.Status == constants.AIMStatusReady
 	}
 
+	decideServiceAllocation(&obs)
 	composeAllocation(&obs)
 	r.composeDerivedNames(ctx, &obs)
 	r.composeProfileRuntimeProjection(&obs)
@@ -1653,7 +1638,7 @@ func planServingWorkload(
 			obs.adapterState.MaxRank,
 		)
 	}
-	if obs.desiredClaimTemplate != nil {
+	if obs.desiredClaimTemplate != nil && !obs.claimTemplateExists(obs.desiredClaimTemplate.Name) {
 		planResult.Apply(obs.desiredClaimTemplate)
 	}
 	planResult.Apply(isvc)

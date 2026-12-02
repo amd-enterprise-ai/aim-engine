@@ -268,11 +268,13 @@ type AcceleratorAllocationMode string
 const (
 	// AcceleratorAllocationAuto uses the device plugin when a device-plugin
 	// node has the profile's GPUs, and DRA when only nodes with the AMD GPU
-	// DRA driver have them. A service that already runs keeps the mode it
-	// runs with.
+	// DRA driver have them. A service that already runs keeps its mode while
+	// that mode has nodes.
 	AcceleratorAllocationAuto AcceleratorAllocationMode = "Auto"
 	// AcceleratorAllocationDRA requests GPUs through ResourceClaims for the
-	// AMD GPU DRA driver. Only AMD GPU profiles support it.
+	// AMD GPU DRA driver. Experimental. Only AMD GPU profiles served as an
+	// InferenceService support it; from a runtime config, other services use
+	// the device plugin.
 	AcceleratorAllocationDRA AcceleratorAllocationMode = "DRA"
 	// AcceleratorAllocationDevicePlugin requests GPUs as device-plugin
 	// resources such as amd.com/gpu.
@@ -284,15 +286,6 @@ type AIMAcceleratorAllocationConfig struct {
 	// Mode is Auto (the default), DRA or DevicePlugin.
 	// +optional
 	Mode AcceleratorAllocationMode `json:"mode,omitempty"`
-}
-
-// AIMDRAConfig configures GPU allocation through Dynamic Resource Allocation.
-type AIMDRAConfig struct {
-	// DeviceClassName is the DeviceClass that AMD GPU ResourceClaims request
-	// devices from. Defaults to gpu.amd.com, the class the AMD GPU DRA driver
-	// installs.
-	// +optional
-	DeviceClassName string `json:"deviceClassName,omitempty"`
 }
 
 type AIMModelConfig struct {
@@ -506,12 +499,6 @@ type AIMRuntimeConfigCommon struct {
 	// This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services.
 	// +optional
 	Model *AIMModelConfig `json:"model,omitempty"`
-
-	// DRA configures GPU allocation through Dynamic Resource Allocation for
-	// services whose accelerator allocation mode resolves to DRA.
-	// This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services.
-	// +optional
-	DRA *AIMDRAConfig `json:"dra,omitempty"`
 
 	// Artifact controls artifact-level defaults such as eviction policy.
 	// This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services.
