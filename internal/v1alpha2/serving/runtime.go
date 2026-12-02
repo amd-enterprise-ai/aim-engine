@@ -114,9 +114,13 @@ func RuntimeName(profileName string) string {
 // DRARuntimeName returns the name of the namespaced ServingRuntime that
 // AIMServices allocating GPUs through DRA reference for a profile. It is the
 // profile's runtime without the device-plugin GPU request and node affinity:
-// the service's ResourceClaim requests the GPUs and decides placement. Unlike
-// RuntimeName and ModelSlugRuntimeName it is never projected eagerly, because
-// on its own it does not describe a pod that gets a GPU.
+// the service's ResourceClaim requests the GPUs and decides placement. The
+// InferenceService can't drop the request from the profile's runtime itself:
+// KServe merges the model container into the runtime container with a
+// strategic merge patch (MergeContainerWithPatch), which can override
+// amd.com/gpu but not remove it. Unlike RuntimeName and ModelSlugRuntimeName
+// it is never projected eagerly, because on its own it does not describe a
+// pod that gets a GPU.
 func DRARuntimeName(profileName string) string {
 	name, _ := utils.GenerateDerivedName(
 		[]string{runtimeNameStem, profileName, "dra"},
