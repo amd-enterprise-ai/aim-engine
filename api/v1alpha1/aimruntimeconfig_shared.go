@@ -273,10 +273,10 @@ const (
 	// that request amd.com/gpu in spec.resources use the device plugin.
 	AcceleratorAllocationAuto AcceleratorAllocationMode = "Auto"
 	// AcceleratorAllocationDRA requests GPUs through ResourceClaims for the
-	// AMD GPU DRA driver. Experimental. Only services with an AMD GPU profile,
-	// served as an InferenceService and not requesting amd.com/gpu in
-	// spec.resources, support it; from a runtime config, other services use
-	// the device plugin.
+	// AMD GPU DRA driver. Experimental. Only services with an AMD GPU profile
+	// that sets an accelerator vendor, model or count, served as an
+	// InferenceService and not requesting amd.com/gpu in spec.resources,
+	// support it; from a runtime config, other services use the device plugin.
 	AcceleratorAllocationDRA AcceleratorAllocationMode = "DRA"
 	// AcceleratorAllocationDevicePlugin requests GPUs as device-plugin
 	// resources such as amd.com/gpu.

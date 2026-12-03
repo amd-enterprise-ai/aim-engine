@@ -115,9 +115,24 @@ type allocationInput struct {
 // Services served as an LLMInferenceService use the device plugin: the
 // LLMInferenceServiceConfig projection requests amd.com/gpu. So do services
 // that request amd.com/gpu in spec.resources.
+//
+// A GPU profile without an accelerator requirement (no vendor, model, count
+// or accelerator request) gets no mode: node matching doesn't count nodes per
+// mode for it, and it deploys with its resources as they are.
 func decideAllocation(in allocationInput) allocationDecision {
 	spec := in.spec
 	if spec == nil || spec.AcceleratorType != aimv1alpha1.AcceleratorTypeGPU {
+		return allocationDecision{}
+	}
+	if !aimprofile.HasProfileAcceleratorRequirement(*spec) {
+		if mode, fromService := requestedAllocationMode(in.service, in.runtimeConfig); fromService &&
+			mode == aimv1alpha1.AcceleratorAllocationDRA {
+			return allocationDecision{
+				mode: aimv1alpha1.AcceleratorAllocationDRA,
+				err: fmt.Errorf("acceleratorAllocation.mode DRA needs a profile with an accelerator requirement; "+
+					"profile %q sets no accelerator vendor, model or count", in.profileName),
+			}
+		}
 		return allocationDecision{}
 	}
 	dp := allocationDecision{mode: aimv1alpha1.AcceleratorAllocationDevicePlugin}
