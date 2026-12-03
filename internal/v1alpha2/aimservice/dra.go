@@ -58,6 +58,9 @@ type allocationDecision struct {
 	// heldByPods is set when Auto keeps a mode without nodes because pods of
 	// the service still hold GPUs through it.
 	heldByPods bool
+	// draSupported is set when the service can use DRA allocation with this
+	// profile.
+	draSupported bool
 }
 
 func (d allocationDecision) dra() bool {
@@ -135,17 +138,18 @@ func decideAllocation(in allocationInput) allocationDecision {
 		}
 		return allocationDecision{}
 	}
-	dp := allocationDecision{mode: aimv1alpha1.AcceleratorAllocationDevicePlugin}
-	dra := allocationDecision{mode: aimv1alpha1.AcceleratorAllocationDRA}
 	amd := spec.AcceleratorVendor == "" || spec.AcceleratorVendor == aimv1alpha1.AcceleratorVendorAMD
 	requestsGPU := in.service != nil && requestsDevicePluginGPU(in.service.Spec.Resources)
+	draSupported := amd && !in.servesLLM && !requestsGPU
+	dp := allocationDecision{mode: aimv1alpha1.AcceleratorAllocationDevicePlugin, draSupported: draSupported}
+	dra := allocationDecision{mode: aimv1alpha1.AcceleratorAllocationDRA, draSupported: draSupported}
 
 	mode, fromService := requestedAllocationMode(in.service, in.runtimeConfig)
 	switch mode {
 	case aimv1alpha1.AcceleratorAllocationDevicePlugin:
 		return dp
 	case aimv1alpha1.AcceleratorAllocationDRA:
-		if amd && !in.servesLLM && !requestsGPU {
+		if draSupported {
 			return dra
 		}
 		if !fromService {
@@ -167,7 +171,7 @@ func decideAllocation(in allocationInput) allocationDecision {
 		return dra
 	}
 
-	if in.servesLLM || !amd || requestsGPU {
+	if !draSupported {
 		return dp
 	}
 	nodesFor := func(d allocationDecision) int32 {
@@ -283,7 +287,7 @@ func noNodesForAllocationMessage(
 			"because the other allocator could hand out the GPUs they hold", other, decision.mode)
 	case decision.dra() && devicePlugin > 0:
 		message += "; set acceleratorAllocation.mode to DevicePlugin to use the device-plugin nodes"
-	case !decision.dra() && dra > 0:
+	case !decision.dra() && dra > 0 && decision.draSupported:
 		message += "; set acceleratorAllocation.mode to DRA to use the DRA nodes"
 	}
 	return message

@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -705,7 +706,8 @@ func TestResolveBySelector_CleanTiebreakDoesNotEmitAmbiguous(t *testing.T) {
 	}
 }
 
-// An explicit allocation mode skips Ready profiles without nodes for it.
+// A selector skips Ready profiles without nodes for the allocation mode the
+// service would get with them; Auto decides that mode per profile.
 func TestResolveBySelector_SkipsProfilesWithoutNodesForTheAllocationMode(t *testing.T) {
 	scheme := newResolverTestScheme(t)
 	labels := map[string]string{constants.LabelKeyProfileRole: constants.LabelValueProfileRoleDeployable}
@@ -721,6 +723,8 @@ func TestResolveBySelector_SkipsProfilesWithoutNodesForTheAllocationMode(t *test
 		name        string
 		serviceMode aimv1alpha1.AcceleratorAllocationMode
 		runtimeMode aimv1alpha1.AcceleratorAllocationMode
+		servesLLM   bool
+		resources   *corev1.ResourceRequirements
 		profiles    []*aimv1alpha2.AIMProfile
 		want        string
 	}{
@@ -744,6 +748,24 @@ func TestResolveBySelector_SkipsProfilesWithoutNodesForTheAllocationMode(t *test
 			profiles: []*aimv1alpha2.AIMProfile{withNodes("mi300x", "MI300X", 0, 1)},
 			want:     "mi300x",
 		},
+		{
+			name:     "Auto keeps the ranking when the service can use DRA",
+			profiles: []*aimv1alpha2.AIMProfile{withNodes("mi300x", "MI300X", 1, 0), withNodes("mi325x", "MI325X", 0, 1)},
+			want:     "mi325x",
+		},
+		{
+			name: "Auto skips DRA-only profiles for an LLMInferenceService", servesLLM: true,
+			profiles: []*aimv1alpha2.AIMProfile{withNodes("mi300x", "MI300X", 1, 0), withNodes("mi325x", "MI325X", 0, 1)},
+			want:     "mi300x",
+		},
+		{
+			name: "Auto skips DRA-only profiles for a service that requests amd.com/gpu",
+			resources: &corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{corev1.ResourceName(constants.AMDGPUResourceName): resource.MustParse("1")},
+			},
+			profiles: []*aimv1alpha2.AIMProfile{withNodes("mi300x", "MI300X", 1, 0), withNodes("mi325x", "MI325X", 0, 1)},
+			want:     "mi300x",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -761,6 +783,7 @@ func TestResolveBySelector_SkipsProfilesWithoutNodesForTheAllocationMode(t *test
 			if tt.serviceMode != "" {
 				service.Spec.AcceleratorAllocation = withAllocationMode(tt.serviceMode)
 			}
+			service.Spec.Resources = tt.resources
 			var runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon
 			if tt.runtimeMode != "" {
 				runtimeConfig = &aimv1alpha1.AIMRuntimeConfigCommon{}
@@ -768,7 +791,7 @@ func TestResolveBySelector_SkipsProfilesWithoutNodesForTheAllocationMode(t *test
 			}
 
 			ns, _, _ := resolveProfileCandidates(context.Background(), c, nil, service,
-				allocationInput{service: service, runtimeConfig: runtimeConfig})
+				allocationInput{service: service, servesLLM: tt.servesLLM, runtimeConfig: runtimeConfig})
 			if ns.Value == nil || ns.Value.Name != tt.want {
 				t.Errorf("winner = %v, want %s", ns.Value, tt.want)
 			}

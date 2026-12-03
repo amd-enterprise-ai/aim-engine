@@ -449,9 +449,14 @@ func TestAllocationAvailable(t *testing.T) {
 	if allocationAvailable(devicePlugin, profileStatusWith(0, 2)) || !allocationAvailable(dra, profileStatusWith(0, 2)) {
 		t.Error("allocationAvailable does not follow the breakdown")
 	}
-	message := noNodesForAllocationMessage("p", devicePlugin, profileStatusWith(0, 2).MatchingNodesByAllocation, false)
-	if !strings.Contains(message, "set acceleratorAllocation.mode to DRA") {
+	draNodes := profileStatusWith(0, 2).MatchingNodesByAllocation
+	supported := devicePlugin
+	supported.draSupported = true
+	if message := noNodesForAllocationMessage("p", supported, draNodes, false); !strings.Contains(message, "set acceleratorAllocation.mode to DRA") {
 		t.Errorf("message = %q, want a pointer to DRA", message)
+	}
+	if message := noNodesForAllocationMessage("p", devicePlugin, draNodes, false); strings.Contains(message, "acceleratorAllocation.mode") {
+		t.Errorf("message = %q, want no pointer to DRA for a service that can't use it", message)
 	}
 }
 
