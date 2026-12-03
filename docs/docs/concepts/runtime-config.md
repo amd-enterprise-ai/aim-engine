@@ -439,8 +439,10 @@ GPU allocation through DRA is experimental. The ResourceClaimTemplate and Servin
 `spec.acceleratorAllocation.mode` selects how the inference pods of AIMServices request GPUs:
 
 - **`Auto`** (the default) uses the device plugin when a device-plugin node has the profile's GPUs, and DRA when only nodes with the AMD GPU DRA driver have them, such as nodes with more than one GPU model. With a `spec.resources` override, the nodes that fit the service's resources decide. A service that already runs keeps its mode while that mode has nodes, so adding DRA nodes never moves it. It moves to the other mode only when its own mode has no node left, none of its pods still holds GPUs through its own mode, and the other mode has a node; or when it moves to another profile. While its pods still hold GPUs, it keeps serving from them and reports `NoNodesForAllocation`.
-- **`DRA`** requests the GPUs through a ResourceClaim for the AMD GPU DRA driver. Only AMD GPU profiles served as an InferenceService support it.
+- **`DRA`** requests the GPUs through a ResourceClaim for the AMD GPU DRA driver. It needs a service served as an InferenceService, with an AMD GPU profile that sets an accelerator vendor, model or count.
 - **`DevicePlugin`** requests them as `amd.com/gpu` (or `nvidia.com/gpu`).
+
+A GPU profile that sets no accelerator vendor, model or count gets no mode: its pods request what its `resources` say, as on a cluster without DRA.
 
 ```yaml
 apiVersion: aim.eai.amd.com/v1alpha1

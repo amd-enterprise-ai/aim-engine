@@ -66,6 +66,12 @@ func TestDecideAllocation(t *testing.T) {
 	nvidia.AcceleratorVendor = aimv1alpha1.AcceleratorVendorNVIDIA
 	cpu := sampleProfileSpec()
 	cpu.AcceleratorType = aimv1alpha1.AcceleratorTypeCPU
+	unconstrained := sampleProfileSpec()
+	unconstrained.AcceleratorModel = ""
+	unconstrained.AcceleratorCount = 0
+	unconstrained.Resources = &corev1.ResourceRequirements{
+		Limits: corev1.ResourceList{corev1.ResourceName(constants.AMDGPUResourceName): resource.MustParse("1")},
+	}
 	running := func(runtime string, dra bool) *servingv1beta1.InferenceService {
 		isvc := &servingv1beta1.InferenceService{}
 		isvc.Spec.Predictor.Model = &servingv1beta1.ModelSpec{Runtime: ptr.To(runtime)}
@@ -107,6 +113,19 @@ func TestDecideAllocation(t *testing.T) {
 		wantErrSubstr string
 	}{
 		{name: "CPU profiles need no allocation", spec: cpu, status: profileStatusWith(1, 1), want: ""},
+		{
+			name: "GPU profiles without an accelerator requirement need no allocation", spec: unconstrained,
+			status: profileStatusWith(0, 0), want: "",
+		},
+		{
+			name: "a DRA runtime config doesn't apply to GPU profiles without an accelerator requirement",
+			spec: unconstrained, runtimeMode: aimv1alpha1.AcceleratorAllocationDRA, status: profileStatusWith(0, 0), want: "",
+		},
+		{
+			name: "the service's DRA mode needs an accelerator requirement", spec: unconstrained,
+			serviceMode: aimv1alpha1.AcceleratorAllocationDRA, status: profileStatusWith(0, 0),
+			want: aimv1alpha1.AcceleratorAllocationDRA, wantErrSubstr: "sets no accelerator vendor, model or count",
+		},
 		{name: "Auto prefers device-plugin nodes", spec: amd, status: profileStatusWith(1, 1), want: aimv1alpha1.AcceleratorAllocationDevicePlugin},
 		{name: "Auto uses DRA when only DRA nodes match", spec: amd, status: profileStatusWith(0, 2), want: aimv1alpha1.AcceleratorAllocationDRA},
 		{name: "Auto without DRA nodes", spec: amd, status: profileStatusWith(1, 0), want: aimv1alpha1.AcceleratorAllocationDevicePlugin},
