@@ -213,7 +213,7 @@ func TestDecideAllocation(t *testing.T) {
 			resources: gpuResources, status: profileStatusWith(0, 1), want: aimv1alpha1.AcceleratorAllocationDevicePlugin,
 		},
 		{
-			name: "runtime config DRA leaves a service that requests amd.com/gpu on the device plugin",
+			name:        "runtime config DRA leaves a service that requests amd.com/gpu on the device plugin",
 			runtimeMode: aimv1alpha1.AcceleratorAllocationDRA, spec: amd, resources: gpuResources,
 			status: profileStatusWith(1, 1), want: aimv1alpha1.AcceleratorAllocationDevicePlugin,
 		},
