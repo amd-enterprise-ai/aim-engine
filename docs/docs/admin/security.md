@@ -88,7 +88,7 @@ Users with `aimruntimeconfig-editor` or `aimruntimeconfig-admin` have the same c
 
 ## GPU Quotas
 
-An AIMService that allocates GPUs through DRA (see [Accelerator allocation](../concepts/runtime-config.md#accelerator-allocation)) doesn't request `amd.com/gpu`, so a `ResourceQuota` on `requests.amd.com/gpu` doesn't limit it. To limit the GPUs of a namespace, also set quota on the DeviceClass:
+An AIMService that allocates GPUs through DRA (see [Accelerator allocation](../concepts/runtime-config.md#accelerator-allocation)) doesn't request `amd.com/gpu`. Kubernetes charges its ResourceClaims to quota on the DeviceClass, `gpu.amd.com.deviceclass.resource.k8s.io/devices`. Only while the DeviceClass maps `amd.com/gpu` (`extendedResourceName: amd.com/gpu`) does it also charge them to `requests.amd.com/gpu`. To limit the GPUs of a namespace, set both:
 
 ```yaml
 apiVersion: v1
@@ -102,7 +102,9 @@ spec:
     gpu.amd.com.deviceclass.resource.k8s.io/devices: "8"
 ```
 
-The two limits are separate, so a namespace with both can use up to 16 GPUs. Quota on the DeviceClass is the only control for DRA devices. Setting `acceleratorAllocation.mode: DevicePlugin` in the cluster runtime config is not: a namespace `AIMRuntimeConfig` and the AIMService itself take precedence over it, so whoever can edit either can set `DRA`.
+Without the mapping, the two limits are separate: a namespace with both can use up to 16 GPUs, 8 through the device plugin and 8 through DRA, and quota on the DeviceClass is the only control for DRA devices. With the mapping, DRA claims count against both limits, so the namespace gets at most 8 GPUs. When a quota refuses the ResourceClaim of a DRA pod, the service is `Failed` with the reason `PodCreationFailed`, and its `InferenceServicePodsReady` condition gives the quota message.
+
+Setting `acceleratorAllocation.mode: DevicePlugin` in the cluster runtime config is not: a namespace `AIMRuntimeConfig` and the AIMService itself take precedence over it, so whoever can edit either can set `DRA`.
 
 ## Inference Route Hostnames
 
