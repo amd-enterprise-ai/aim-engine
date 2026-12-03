@@ -241,7 +241,7 @@ GPU profiles also get a `feature.node.kubernetes.io/aim-accelerator.mixed-models
 
 ### Nodes with DRA GPUs
 
-The AMD GPU DRA driver publishes a node's GPUs in `gpu.amd.com` ResourceSlices instead of advertising `amd.com/gpu`. AIM Engine reads the GPUs of these nodes from the ResourceSlices, not the node labels. This needs Kubernetes 1.34 or later, which serves `resource.k8s.io/v1`; on older clusters AIM Engine doesn't detect DRA nodes and matches every node by its labels and `amd.com/gpu`.
+The AMD GPU DRA driver publishes a node's GPUs in `gpu.amd.com` ResourceSlices instead of advertising `amd.com/gpu`. AIM Engine reads the GPUs of these nodes from the ResourceSlices, not the node labels. This needs Kubernetes 1.34 or later, which serves `resource.k8s.io/v1`; on older clusters AIM Engine doesn't detect DRA nodes and matches every node by its labels and `amd.com/gpu`. The operator checks once at startup whether the API is served, so restart it after upgrading the cluster to 1.34.
 
 A node that publishes ResourceSlices while `amd.com/gpu` is still allocatable counts as both kinds of node. While a DeviceClass sets `extendedResourceName: amd.com/gpu`, the scheduler serves `amd.com/gpu` requests from DRA devices, so a DRA node then also counts as a device-plugin node, but only where its DRA devices match the profile. The GPU count is checked against the DRA devices, not against `amd.com/gpu`, which the kubelet keeps on the node at 0 after the device plugin stops. AIM Engine checks only that some DeviceClass has the mapping, not which devices its selector covers.
 
