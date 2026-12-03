@@ -37,11 +37,13 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
+	v1alpha1service "github.com/amd-enterprise-ai/aim-engine/internal/v1alpha1/aimservice"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/aimprofile"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/serving"
 )
@@ -75,16 +77,29 @@ func TestDecideAllocation(t *testing.T) {
 	devicePluginISVC := running(serving.RuntimeName("profile"), false)
 	draISVC := running(serving.DRARuntimeName("profile"), true)
 	otherProfileISVC := running(serving.RuntimeName("other-profile"), false)
+	pods := func(nodeName string, phase corev1.PodPhase, dra bool) *corev1.PodList {
+		pod := corev1.Pod{}
+		pod.Spec.NodeName = nodeName
+		pod.Status.Phase = phase
+		if dra {
+			pod.Spec.ResourceClaims = []corev1.PodResourceClaim{{Name: draClaimName}}
+		}
+		return &corev1.PodList{Items: []corev1.Pod{pod}}
+	}
 
 	tests := []struct {
-		name          string
-		serviceMode   aimv1alpha1.AcceleratorAllocationMode
-		runtimeMode   aimv1alpha1.AcceleratorAllocationMode
-		spec          *aimv1alpha2.AIMProfileSpecCommon
-		status        *aimv1alpha2.AIMProfileStatus
-		existing      *servingv1beta1.InferenceService
+		name        string
+		serviceMode aimv1alpha1.AcceleratorAllocationMode
+		runtimeMode aimv1alpha1.AcceleratorAllocationMode
+		spec        *aimv1alpha2.AIMProfileSpecCommon
+		status      *aimv1alpha2.AIMProfileStatus
+		existing    *servingv1beta1.InferenceService
+		// pods default to an empty list; podsUnknown passes nil.
+		pods          *corev1.PodList
+		podsUnknown   bool
 		servesLLM     bool
 		want          aimv1alpha1.AcceleratorAllocationMode
+		wantHeld      bool
 		wantErrSubstr string
 	}{
 		{name: "CPU profiles need no allocation", spec: cpu, status: profileStatusWith(1, 1), want: ""},
@@ -116,6 +131,36 @@ func TestDecideAllocation(t *testing.T) {
 		{
 			name: "Auto moves a device-plugin service whose device-plugin nodes are gone", spec: amd,
 			status: profileStatusWith(0, 2), existing: devicePluginISVC, want: aimv1alpha1.AcceleratorAllocationDRA,
+		},
+		{
+			name: "Auto keeps the device plugin while a device-plugin pod holds GPUs", spec: amd,
+			status: profileStatusWith(0, 2), existing: devicePluginISVC, pods: pods("node-a", corev1.PodRunning, false),
+			want: aimv1alpha1.AcceleratorAllocationDevicePlugin, wantHeld: true,
+		},
+		{
+			name: "Auto keeps DRA while a DRA pod holds GPUs", spec: amd,
+			status: profileStatusWith(2, 0), existing: draISVC, pods: pods("node-a", corev1.PodPending, true),
+			want: aimv1alpha1.AcceleratorAllocationDRA, wantHeld: true,
+		},
+		{
+			name: "Auto keeps the running mode while its pods are unknown", spec: amd,
+			status: profileStatusWith(0, 2), existing: devicePluginISVC, podsUnknown: true,
+			want: aimv1alpha1.AcceleratorAllocationDevicePlugin, wantHeld: true,
+		},
+		{
+			name: "Auto moves past an unscheduled device-plugin pod", spec: amd,
+			status: profileStatusWith(0, 2), existing: devicePluginISVC, pods: pods("", corev1.PodPending, false),
+			want: aimv1alpha1.AcceleratorAllocationDRA,
+		},
+		{
+			name: "Auto moves past a failed device-plugin pod", spec: amd,
+			status: profileStatusWith(0, 2), existing: devicePluginISVC, pods: pods("node-a", corev1.PodFailed, false),
+			want: aimv1alpha1.AcceleratorAllocationDRA,
+		},
+		{
+			name: "Auto moves past pods of the other mode", spec: amd,
+			status: profileStatusWith(0, 2), existing: devicePluginISVC, pods: pods("node-a", corev1.PodRunning, true),
+			want: aimv1alpha1.AcceleratorAllocationDRA,
 		},
 		{
 			name: "Auto decides afresh for a service that moves to another profile", spec: amd,
@@ -176,6 +221,10 @@ func TestDecideAllocation(t *testing.T) {
 				runtimeConfig = &aimv1alpha1.AIMRuntimeConfigCommon{}
 				runtimeConfig.AcceleratorAllocation = withAllocationMode(tt.runtimeMode)
 			}
+			pods := tt.pods
+			if pods == nil && !tt.podsUnknown {
+				pods = &corev1.PodList{}
+			}
 			got := decideAllocation(allocationInput{
 				service:       service,
 				servesLLM:     tt.servesLLM,
@@ -183,10 +232,14 @@ func TestDecideAllocation(t *testing.T) {
 				spec:          tt.spec,
 				nodes:         tt.status.MatchingNodesByAllocation,
 				existing:      tt.existing,
+				pods:          pods,
 				runtimeConfig: runtimeConfig,
 			})
 			if got.mode != tt.want {
 				t.Errorf("mode = %q, want %q", got.mode, tt.want)
+			}
+			if got.heldByPods != tt.wantHeld {
+				t.Errorf("heldByPods = %v, want %v", got.heldByPods, tt.wantHeld)
 			}
 			if (got.err != nil) != (tt.wantErrSubstr != "") || (got.err != nil && !strings.Contains(got.err.Error(), tt.wantErrSubstr)) {
 				t.Errorf("err = %v, want one containing %q", got.err, tt.wantErrSubstr)
@@ -642,5 +695,75 @@ func TestComposeDecidesAutoAllocationFromServiceResources(t *testing.T) {
 				t.Errorf("allocation mode = %q, want %q", obs.allocation.mode, tt.want)
 			}
 		})
+	}
+}
+
+func TestAutoKeepsTheModeWhileItsPodsHoldGPUs(t *testing.T) {
+	ctx := context.Background()
+	service := &aimv1alpha2.AIMService{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "service-uid"},
+		Spec: aimv1alpha1.AIMServiceSpec{
+			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testClusterProfileName},
+		},
+	}
+	profile := &aimv1alpha2.AIMClusterProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: testClusterProfileName, UID: "profile-uid"},
+		Spec:       aimv1alpha2.AIMClusterProfileSpec{AIMProfileSpecCommon: *sampleProfileSpec()},
+		Status:     *profileStatusWith(1, 0),
+	}
+	profile.Status.Deployable = true
+	c, pipeline := newProfileRuntimePipelineFixture(t, service, profile)
+	serviceKey := client.ObjectKey{Name: testServiceName, Namespace: "ns"}
+	for range 2 {
+		runProfileServicePipelineCycle(t, ctx, pipeline, getProfileServiceForTest(t, ctx, c, serviceKey))
+	}
+	isvcName, err := v1alpha1service.GenerateInferenceServiceName(testServiceName, "ns")
+	if err != nil {
+		t.Fatal(err)
+	}
+	isvcKey := client.ObjectKey{Name: isvcName, Namespace: "ns"}
+	devicePluginRuntime := serving.RuntimeName(testClusterProfileName)
+	assertInferenceServiceRuntime(t, getObjectForTest(t, ctx, c, isvcKey, &servingv1beta1.InferenceService{}), devicePluginRuntime)
+
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "predictor",
+			Namespace: "ns",
+			Labels:    map[string]string{constants.LabelKServeInferenceService: isvcName},
+		},
+		Spec:   corev1.PodSpec{NodeName: "node-a"},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
+	}
+	if err := c.Create(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	profile = getObjectForTest(t, ctx, c, client.ObjectKey{Name: testClusterProfileName}, &aimv1alpha2.AIMClusterProfile{})
+	profile.Status = *profileStatusWith(0, 1)
+	profile.Status.Deployable = true
+	if err := c.Update(ctx, profile); err != nil {
+		t.Fatal(err)
+	}
+
+	compose := func() ServiceObservation {
+		reconcileCtx := controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: getProfileServiceForTest(t, ctx, c, serviceKey)}
+		return pipeline.Reconciler.ComposeState(ctx, reconcileCtx, pipeline.Reconciler.FetchRemoteState(ctx, c, reconcileCtx))
+	}
+	obs := compose()
+	if obs.allocation.mode != aimv1alpha1.AcceleratorAllocationDevicePlugin || !obs.allocation.heldByPods {
+		t.Fatalf("allocation = %+v, want DevicePlugin held by the running device-plugin pod", obs.allocation)
+	}
+	health := obs.getProfileHealth()
+	if health.Reason != aimv1alpha1.AIMServiceReasonNoNodesForAllocation ||
+		!strings.Contains(health.Message, "moves to DRA allocation once its DevicePlugin pods have stopped") {
+		t.Errorf("profile health = %s: %q, want NoNodesForAllocation explaining the wait", health.Reason, health.Message)
+	}
+	runProfileServicePipelineCycle(t, ctx, pipeline, getProfileServiceForTest(t, ctx, c, serviceKey))
+	assertInferenceServiceRuntime(t, getObjectForTest(t, ctx, c, isvcKey, &servingv1beta1.InferenceService{}), devicePluginRuntime)
+
+	if err := c.Delete(ctx, pod); err != nil {
+		t.Fatal(err)
+	}
+	if obs := compose(); obs.allocation.mode != aimv1alpha1.AcceleratorAllocationDRA {
+		t.Errorf("allocation after the pod stopped = %q, want DRA", obs.allocation.mode)
 	}
 }
