@@ -900,7 +900,8 @@ const (
 	AIMServiceReasonRuntimeScaling  = "RuntimeScaling"
 	// AIMServiceReasonPodCreationFailed indicates that the predictor
 	// Deployment cannot create a Pod because the API server or an admission
-	// policy refuses it (for example a LimitRange or ResourceQuota violation).
+	// policy refuses it (for example a LimitRange or ResourceQuota violation),
+	// or that the ResourceClaim of a DRA pod cannot be created.
 	AIMServiceReasonPodCreationFailed = "PodCreationFailed"
 
 	// AIMServiceReasonRolloutInProgress indicates the predictor is rolling out a
