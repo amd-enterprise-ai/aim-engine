@@ -2063,7 +2063,7 @@ _Appears in:_
 | `routing` _[AIMServiceRoutingStatus](#aimserviceroutingstatus)_ | Routing surfaces information about the configured HTTP routing, when enabled. |  | Optional: \{\} |
 | `resolvedTemplate` _[AIMResolvedReference](#aimresolvedreference)_ | ResolvedTemplate captures metadata about the template that satisfied the reference. |  |  |
 | `resolvedProfile` _[AIMResolvedReference](#aimresolvedreference)_ | ResolvedProfile captures metadata about the profile that satisfied the reference. Set when the service uses a profile-based reconciliation path (v1alpha2). |  | Optional: \{\} |
-| `acceleratorAllocation` _[AcceleratorAllocationMode](#acceleratorallocationmode)_ | AcceleratorAllocation is how the service's inference pods request GPUs: DRA or DevicePlugin. Unset for services whose profile needs no GPUs. |  | Enum: [Auto DRA DevicePlugin] <br />Optional: \{\} |
+| `acceleratorAllocation` _[AcceleratorAllocationMode](#acceleratorallocationmode)_ | AcceleratorAllocation is the allocation mode decided for the service: DRA or DevicePlugin. Its inference pods use the mode once its InferenceService has rolled out with it; while no node has the mode, or during the rollout, pods of the previous mode can still run. Unset for services whose profile needs no GPUs. |  | Enum: [Auto DRA DevicePlugin] <br />Optional: \{\} |
 | `cache` _[AIMServiceCacheStatus](#aimservicecachestatus)_ | Cache captures cache-related status for this service. |  | Optional: \{\} |
 | `runtime` _[AIMServiceRuntimeStatus](#aimserviceruntimestatus)_ | Runtime captures runtime status including replica counts. |  | Optional: \{\} |
 | `adapters` _[AIMServiceAdapterStatus](#aimserviceadapterstatus) array_ | Adapters reports the per-adapter disk-side status for services that declare spec.adapters. One entry per declared adapter. Observation is best-effort/eventual; the disk state the controller wrote is authoritative. |  | Optional: \{\} |
@@ -2187,8 +2187,8 @@ _Appears in:_
 
 | Field | Description |
 | --- | --- |
-| `Auto` | AcceleratorAllocationAuto uses the device plugin when a device-plugin node has the profile's GPUs, and DRA when only nodes with the AMD GPU DRA driver have them. A service that already runs keeps its mode while that mode has nodes. |
-| `DRA` | AcceleratorAllocationDRA requests GPUs through ResourceClaims for the AMD GPU DRA driver. Experimental. Only AMD GPU profiles served as an InferenceService support it; from a runtime config, other services use the device plugin. |
+| `Auto` | AcceleratorAllocationAuto uses the device plugin when a device-plugin node has the profile's GPUs, and DRA when only nodes with the AMD GPU DRA driver have them. A service that already runs keeps its mode while that mode has nodes, and while its pods hold GPUs through it. Services that request amd.com/gpu in spec.resources use the device plugin. |
+| `DRA` | AcceleratorAllocationDRA requests GPUs through ResourceClaims for the AMD GPU DRA driver. Experimental. Only services with an AMD GPU profile, served as an InferenceService and not requesting amd.com/gpu in spec.resources, support it; from a runtime config, other services use the device plugin. |
 | `DevicePlugin` | AcceleratorAllocationDevicePlugin requests GPUs as device-plugin resources such as amd.com/gpu. |
 
 

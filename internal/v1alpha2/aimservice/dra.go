@@ -113,7 +113,8 @@ type allocationInput struct {
 // could get the GPUs the old pods still use.
 //
 // Services served as an LLMInferenceService use the device plugin: the
-// LLMInferenceServiceConfig projection requests amd.com/gpu.
+// LLMInferenceServiceConfig projection requests amd.com/gpu. So do services
+// that request amd.com/gpu in spec.resources.
 func decideAllocation(in allocationInput) allocationDecision {
 	spec := in.spec
 	if spec == nil || spec.AcceleratorType != aimv1alpha1.AcceleratorTypeGPU {
@@ -122,19 +123,24 @@ func decideAllocation(in allocationInput) allocationDecision {
 	dp := allocationDecision{mode: aimv1alpha1.AcceleratorAllocationDevicePlugin}
 	dra := allocationDecision{mode: aimv1alpha1.AcceleratorAllocationDRA}
 	amd := spec.AcceleratorVendor == "" || spec.AcceleratorVendor == aimv1alpha1.AcceleratorVendorAMD
+	requestsGPU := in.service != nil && requestsDevicePluginGPU(in.service.Spec.Resources)
 
 	mode, fromService := requestedAllocationMode(in.service, in.runtimeConfig)
 	switch mode {
 	case aimv1alpha1.AcceleratorAllocationDevicePlugin:
 		return dp
 	case aimv1alpha1.AcceleratorAllocationDRA:
-		if amd && !in.servesLLM {
+		if amd && !in.servesLLM && !requestsGPU {
 			return dra
 		}
 		if !fromService {
 			return dp
 		}
 		switch {
+		case requestsGPU:
+			dra.err = fmt.Errorf("spec.resources requests %s, but acceleratorAllocation.mode DRA allocates GPUs "+
+				"through a ResourceClaim; remove the request or set the mode to DevicePlugin",
+				constants.AMDGPUResourceName)
 		case in.servesLLM:
 			dra.err = errors.New("acceleratorAllocation.mode DRA is not supported for services with " +
 				"spec.servingAPI LLMInferenceService; remove the mode, set it to DevicePlugin, or use " +
@@ -146,7 +152,7 @@ func decideAllocation(in allocationInput) allocationDecision {
 		return dra
 	}
 
-	if in.servesLLM || !amd {
+	if in.servesLLM || !amd || requestsGPU {
 		return dp
 	}
 	nodesFor := func(d allocationDecision) int32 {
@@ -392,14 +398,6 @@ func composeAllocation(obs *ServiceObservation) {
 		return
 	}
 	if !obs.allocation.dra() {
-		return
-	}
-	if requestsDevicePluginGPU(obs.service.Spec.Resources) {
-		obs.configErr = fmt.Errorf(
-			"spec.resources requests %s, but the service allocates GPUs through DRA; "+
-				"remove it or set acceleratorAllocation.mode to DevicePlugin",
-			constants.AMDGPUResourceName,
-		)
 		return
 	}
 

@@ -2625,8 +2625,8 @@ spec:
             properties:
               acceleratorAllocation:
                 description: |-
-                  AcceleratorAllocation is how the service's inference pods request GPUs:
-                  DRA or DevicePlugin. Unset for services whose profile needs no GPUs.
+                  AcceleratorAllocation is the allocation mode decided for the service:
+                  DRA or DevicePlugin.
                 enum:
                 - Auto
                 - DRA
@@ -5680,8 +5680,8 @@ spec:
             properties:
               acceleratorAllocation:
                 description: |-
-                  AcceleratorAllocation is how the service's inference pods request GPUs:
-                  DRA or DevicePlugin. Unset for services whose profile needs no GPUs.
+                  AcceleratorAllocation is the allocation mode decided for the service:
+                  DRA or DevicePlugin.
                 enum:
                 - Auto
                 - DRA
