@@ -27,6 +27,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -68,6 +69,10 @@ type AIMModelReconciler struct {
 	Scheme    *runtime.Scheme
 	Recorder  record.EventRecorder
 	Clientset kubernetes.Interface
+
+	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1,
+	// detected once at startup. The DRA watches and lists run only when it does.
+	DRAAPIServed bool
 
 	reconciler controllerutils.DomainReconciler[
 		*aimv1alpha2.AIMModel,
@@ -185,7 +190,7 @@ func (r *AIMModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 
 	r.Recorder = mgr.GetEventRecorderFor("aim-" + modelControllerName + "-controller")
-	r.reconciler = &aimmodel.ModelReconciler{Clientset: r.Clientset}
+	r.reconciler = &aimmodel.ModelReconciler{Clientset: r.Clientset, DRAAPIServed: r.DRAAPIServed}
 	r.pipeline = controllerutils.Pipeline[
 		*aimv1alpha2.AIMModel,
 		*aimv1alpha1.AIMModelStatus,
@@ -243,7 +248,7 @@ func (r *AIMModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return directModelRequest(obj)
 	})
 
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&aimv1alpha2.AIMModel{}).
 		Owns(&corev1.ConfigMap{}).
 		Owns(&batchv1.Job{}).
@@ -266,9 +271,9 @@ func (r *AIMModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			childHandler,
 			builder.WithPredicates(predicate.NewPredicateFuncs(hasDirectModelOwnerAnnotations)),
 		).
-		WithOptions(controller.Options{MaxConcurrentReconciles: modelMaxConcurrentReconciles}).
-		Named(modelControllerName).
-		Complete(r)
+		WithOptions(controller.Options{MaxConcurrentReconciles: modelMaxConcurrentReconciles})
+	b = utils.WatchAMDGPUDRAInventory(b, r.DRAAPIServed, handler.EnqueueRequestsFromMapFunc(r.findModelsForNodeChange))
+	return b.Named(modelControllerName).Complete(r)
 }
 
 func (r *AIMModelReconciler) cleanupManagedProfiles(ctx context.Context, namespace, modelUID string) error {
@@ -362,7 +367,9 @@ func (r *AIMModelReconciler) findModelsForClusterRuntimeConfig(ctx context.Conte
 }
 
 func (r *AIMModelReconciler) findModelsForNodeChange(ctx context.Context, obj client.Object) []reconcile.Request {
-	if _, ok := obj.(*corev1.Node); !ok {
+	switch obj.(type) {
+	case *corev1.Node, *resourcev1.ResourceSlice, *resourcev1.DeviceClass:
+	default:
 		return nil
 	}
 
