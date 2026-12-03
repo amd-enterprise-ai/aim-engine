@@ -1,0 +1,8 @@
+# Fleet file for hack/fakegpu: a DRA node with the GPU of the aim-dummy
+# MI325X profiles.
+groups:
+  - name: kwok-wake-dra-mi325x
+    count: 1
+    mode: dra
+    gpus:
+      - {model: mi325x, count: 1}

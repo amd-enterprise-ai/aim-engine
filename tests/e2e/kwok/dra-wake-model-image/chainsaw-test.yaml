@@ -1,0 +1,212 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+#
+# AIMServices that name a spec.model.image and set acceleratorAllocation.mode
+# DRA wait with NoNodesForAllocation while only a device-plugin node has the
+# GPUs of their profiles. Such a service has no resolved profile, and its
+# model doesn't change when only the profile's node counts change, so the
+# profile event must reach the service through the image of the profile's
+# source model. When a DRA node appears, both services start with nothing
+# else touching them: one with a user AIMModel of the image, and one with the
+# AIMModel that AIM Engine creates for the image.
+#
+# Discovery of the aim-dummy images publishes MI325X profiles, so the test
+# needs the registry, as the kind lane does. dra-device-request-change also
+# has an MI325X node and counts the nodes of its profile, so this test runs
+# alone.
+#
+# Needs the KWOK lane with the operator and KServe installed, and Go to run
+# hack/fakegpu. The profile caches are paused and patched Ready, with a PVC
+# that doesn't exist: the test checks the InferenceServices only, and their
+# pods stay unscheduled.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: kwok-dra-wake-model-image
+  labels:
+    requires: kwok
+spec:
+  description: spec.model.image services that wait for DRA nodes start when a DRA node appears.
+  concurrent: false
+  timeouts:
+    assert: 120s
+  steps:
+    - name: a device-plugin node with an MI325X GPU
+      try:
+        - script:
+            timeout: 180s
+            content: |
+              set -eu
+              ROOT=$(git rev-parse --show-toplevel)
+              go -C "$ROOT" run ./hack/fakegpu -f "$PWD/device-plugin-nodes.yaml" | kubectl create -f -
+              kubectl wait --for=condition=Ready node/fake-gpu-kwok-wake-dp-mi325x-0 --timeout=120s
+      cleanup:
+        - script:
+            content: |
+              kubectl delete nodes,resourceslices -l aim.eai.amd.com/fake-gpu-group=kwok-wake-dp-mi325x --ignore-not-found
+
+    - name: the services wait for DRA nodes
+      try:
+        - apply:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMModel
+              metadata:
+                name: wake-user-model
+              spec:
+                image: docker.io/amdenterpriseai/aim-dummy:0.2.0
+        - apply:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: wake-user
+              spec:
+                model:
+                  image: docker.io/amdenterpriseai/aim-dummy:0.2.0
+                profile:
+                  selector:
+                    acceleratorModel: MI325X
+                acceleratorAllocation:
+                  mode: DRA
+        - apply:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: wake-auto
+              spec:
+                model:
+                  image: docker.io/amdenterpriseai/aim-dummy:0.2.2
+                profile:
+                  selector:
+                    acceleratorModel: MI325X
+                acceleratorAllocation:
+                  mode: DRA
+        - assert:
+            # Includes the discovery of the images.
+            timeout: 300s
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: wake-user
+              status:
+                status: Pending
+                acceleratorAllocation: DRA
+                (conditions[?type == 'Ready']):
+                  - status: "False"
+                    reason: NoNodesForAllocation
+                    "(starts_with(message, 'Component Profile is not ready: No node can serve profile wake-user-model-mi325x-'))": true
+                    "(ends_with(message, ' with DRA allocation (device-plugin nodes: 1, DRA nodes: 0); set acceleratorAllocation.mode to DevicePlugin to use the device-plugin nodes'))": true
+        - assert:
+            timeout: 300s
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: wake-auto
+              status:
+                status: Pending
+                acceleratorAllocation: DRA
+                (conditions[?type == 'Ready']):
+                  - status: "False"
+                    reason: NoNodesForAllocation
+                    "(starts_with(message, 'Component Profile is not ready: No node can serve profile wake-auto-auto-'))": true
+                    "(ends_with(message, ' with DRA allocation (device-plugin nodes: 1, DRA nodes: 0); set acceleratorAllocation.mode to DevicePlugin to use the device-plugin nodes'))": true
+
+    - name: the services resolve their profiles when a DRA node appears
+      try:
+        - script:
+            timeout: 180s
+            content: |
+              set -eu
+              ROOT=$(git rev-parse --show-toplevel)
+              go -C "$ROOT" run ./hack/fakegpu -f "$PWD/dra-nodes.yaml" | kubectl create -f -
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: wake-user
+              status:
+                acceleratorAllocation: DRA
+                (conditions[?type == 'ProfileReady']):
+                  - status: "True"
+                    reason: ProfileResolved
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: wake-auto
+              status:
+                acceleratorAllocation: DRA
+                (conditions[?type == 'ProfileReady']):
+                  - status: "True"
+                    reason: ProfileResolved
+      cleanup:
+        - script:
+            content: |
+              kubectl delete nodes,resourceslices -l aim.eai.amd.com/fake-gpu-group=kwok-wake-dra-mi325x --ignore-not-found
+
+    - name: the services get DRA InferenceServices
+      try:
+        - script:
+            timeout: 120s
+            content: |
+              set -eu
+              for SERVICE in wake-user wake-auto; do
+                for i in $(seq 1 60); do
+                  PC=$(kubectl get aimprofilecache -n "$NAMESPACE" -l "aim.eai.amd.com/service=$SERVICE" \
+                    -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+                  # Both profiles download the same model, so the caches share one artifact.
+                  ART=$(kubectl get aimartifact -n "$NAMESPACE" -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+                  [ -n "$PC" ] && [ -n "$ART" ] && break
+                  if [ "$i" -eq 60 ]; then
+                    echo "ERROR: no profile cache or artifact for $SERVICE"
+                    exit 1
+                  fi
+                  sleep 2
+                done
+                ART_UID=$(kubectl get aimartifact -n "$NAMESPACE" "$ART" -o jsonpath='{.metadata.uid}')
+                kubectl annotate aimprofilecache -n "$NAMESPACE" "$PC" aim.eai.amd.com/reconciliation-paused=true --overwrite
+                kubectl patch aimprofilecache -n "$NAMESPACE" "$PC" --type=merge --subresource=status -p "{
+                  \"status\": {
+                    \"status\": \"Ready\",
+                    \"conditions\": [
+                      {\"type\": \"ProfileFound\", \"status\": \"True\", \"reason\": \"ProfileResolved\", \"message\": \"Profile resolved\", \"lastTransitionTime\": \"2025-01-01T00:00:00Z\"},
+                      {\"type\": \"ArtifactsReady\", \"status\": \"True\", \"reason\": \"AllCachesReady\", \"message\": \"All artifacts are ready\", \"lastTransitionTime\": \"2025-01-01T00:00:00Z\"}
+                    ],
+                    \"artifacts\": {
+                      \"$ART\": {
+                        \"name\": \"$ART\",
+                        \"uid\": \"$ART_UID\",
+                        \"model\": \"HuggingFaceTB/SmolLM2-135M\",
+                        \"status\": \"Ready\",
+                        \"persistentVolumeClaim\": \"kwok-wake-weights\",
+                        \"mountPoint\": \"/workspace/cache/HuggingFaceTB/SmolLM2-135M\"
+                      }
+                    }
+                  }
+                }"
+              done
+        - assert:
+            resource:
+              apiVersion: serving.kserve.io/v1beta1
+              kind: InferenceService
+              metadata:
+                labels:
+                  aim.eai.amd.com/service: wake-user
+              spec:
+                predictor:
+                  ((resourceClaims || `[]`)[?name == 'gpus'] | length(@)): 1
+        - assert:
+            resource:
+              apiVersion: serving.kserve.io/v1beta1
+              kind: InferenceService
+              metadata:
+                labels:
+                  aim.eai.amd.com/service: wake-auto
+              spec:
+                predictor:
+                  ((resourceClaims || `[]`)[?name == 'gpus'] | length(@)): 1

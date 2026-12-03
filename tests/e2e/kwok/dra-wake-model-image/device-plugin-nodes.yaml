@@ -1,0 +1,7 @@
+# Fleet file for hack/fakegpu: a device-plugin node with the GPU of the
+# aim-dummy MI325X profiles. The test adds dra-nodes.yaml later.
+groups:
+  - name: kwok-wake-dp-mi325x
+    count: 1
+    gpus:
+      - {model: mi325x, count: 1}
