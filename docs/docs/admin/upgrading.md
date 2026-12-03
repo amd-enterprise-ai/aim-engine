@@ -1235,9 +1235,18 @@ removes them, or delete them by hand: the PVCs carry the
 `aim.eai.amd.com/model-source` label.
 
 v0.2.7 doesn't allocate GPUs through DRA. After the rollback, it moves every
-AIMService that used DRA back to the device plugin and rolls its pods; on nodes
-whose GPUs only the DRA driver publishes, the new pods stay Pending. The
-`-dra` ServingRuntimes and their ConfigMaps, and the services'
+AIMService that used DRA back to the device plugin and rolls its pods. On nodes
+whose GPUs only the DRA driver publishes, the new pods stay Pending, and the
+old DRA pods serve until they restart. v0.2.7 doesn't see DRA nodes either:
+for a model that AIM Engine created for a `spec.model.image` service, it finds
+no node for the model's profiles and deletes them. The service is then
+`Failed` with `ProfileNotFound`, and garbage collection deletes the profiles'
+ServingRuntimes, including the `-dra` ones, and their ConfigMaps. Upgrading
+again creates the profiles again, and the service serves from its running DRA
+pod. To keep such services serving after a rollback, move them to nodes with
+the device plugin first.
+
+The `-dra` ServingRuntimes and ConfigMaps of other profiles, and the services'
 ResourceClaimTemplates, stay behind. Delete them by hand: the templates carry
 the `aim.eai.amd.com/service` label of their service, and the names of the
 ServingRuntimes and ConfigMaps end in `-dra-` and a hash.
