@@ -276,7 +276,7 @@ func resolveNamespaceInput(
 	if runtimeName != serving.RuntimeName(profile.GetName()) && matchesModelSlugRuntime(profile, runtimeName) {
 		input.Name = runtimeName
 	}
-	if runtimeName == serving.DRARuntimeName(profile.GetName()) {
+	if runtimeName == serving.DRARuntimeName(profile.GetName(), spec) {
 		input.Name = runtimeName
 		input.Resources = withoutDevicePluginGPU(status.Resources)
 		input.NodeAffinity = nil
@@ -308,7 +308,8 @@ func markLazyProjection(obj metav1.Object) {
 // vendor-independent handle the eager slug projection publishes
 // (aimprofile.planClusterModelSlugRuntime).
 func runtimeNameMatchesProfile(profile BackingProfile, runtimeName string) bool {
-	if serving.RuntimeName(profile.GetName()) == runtimeName || serving.DRARuntimeName(profile.GetName()) == runtimeName {
+	if serving.RuntimeName(profile.GetName()) == runtimeName ||
+		serving.DRARuntimeName(profile.GetName(), profile.GetProfileSpecCommon()) == runtimeName {
 		return true
 	}
 	return matchesModelSlugRuntime(profile, runtimeName)

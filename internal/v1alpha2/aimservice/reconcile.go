@@ -906,7 +906,7 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 				result.claimTemplates = fetchResourceClaimTemplates(ctx, c, service)
 			}
 			if !result.servesLLM {
-				result.draRuntime = fetchProfileRuntime(ctx, c, service.Namespace, serving.DRARuntimeName(cacheProfileName))
+				result.draRuntime = fetchProfileRuntime(ctx, c, service.Namespace, serving.DRARuntimeName(cacheProfileName, *resourceMatchSpec))
 			}
 		}
 		if result.servesLLM {
