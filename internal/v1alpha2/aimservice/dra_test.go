@@ -676,6 +676,50 @@ func TestAutoAllocationUsesOverlayProfileNodes(t *testing.T) {
 	}
 }
 
+func TestFetchListsClaimTemplatesOnlyWhenDRAAPIServed(t *testing.T) {
+	service := &aimv1alpha2.AIMService{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "service-uid"},
+		Spec: aimv1alpha1.AIMServiceSpec{
+			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testClusterProfileName},
+		},
+	}
+	profile := &aimv1alpha2.AIMClusterProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: testClusterProfileName, UID: "profile-uid"},
+		Spec:       aimv1alpha2.AIMClusterProfileSpec{AIMProfileSpecCommon: *sampleProfileSpec()},
+		Status:     *profileStatusWith(1, 1),
+	}
+	profile.Status.Deployable = true
+	template := &resourcev1.ResourceClaimTemplate{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "old-template",
+			Namespace: "ns",
+			Labels:    map[string]string{constants.LabelService: testServiceName},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: aimv1alpha2.GroupVersion.String(),
+				Kind:       "AIMService",
+				Name:       testServiceName,
+				UID:        service.UID,
+				Controller: ptr.To(true),
+			}},
+		},
+	}
+	c, pipeline := newProfileRuntimePipelineFixture(t, service, profile, template)
+	reconciler := pipeline.Reconciler.(*ProfileServiceReconciler)
+	reconcileCtx := controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service}
+
+	for _, tc := range []struct {
+		draAPIServed bool
+		want         int
+	}{{draAPIServed: true, want: 1}, {draAPIServed: false, want: 0}} {
+		reconciler.DRAAPIServed = tc.draAPIServed
+		fetched := reconciler.FetchRemoteState(context.Background(), c, reconcileCtx)
+		if got := len(fetched.claimTemplates.Value); got != tc.want || fetched.claimTemplates.Error != nil {
+			t.Errorf("DRAAPIServed %v: %d templates (error %v), want %d",
+				tc.draAPIServed, got, fetched.claimTemplates.Error, tc.want)
+		}
+	}
+}
+
 func TestComposeDecidesAutoAllocationFromServiceResources(t *testing.T) {
 	gpuLabels := map[string]string{
 		aimprofile.AcceleratorLabelPrefix + "MI300X":                                    "8",
