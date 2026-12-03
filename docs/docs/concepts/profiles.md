@@ -243,7 +243,7 @@ GPU profiles also get a `feature.node.kubernetes.io/aim-accelerator.mixed-models
 
 The AMD GPU DRA driver publishes a node's GPUs in `gpu.amd.com` ResourceSlices instead of advertising `amd.com/gpu`. AIM Engine reads the GPUs of these nodes from the ResourceSlices, not the node labels. This needs Kubernetes 1.34 or later, which serves `resource.k8s.io/v1`; on older clusters AIM Engine doesn't detect DRA nodes and matches every node by its labels and `amd.com/gpu`.
 
-A node that publishes ResourceSlices while `amd.com/gpu` is still allocatable counts as both kinds of node. While a DeviceClass sets `extendedResourceName: amd.com/gpu`, the scheduler serves `amd.com/gpu` requests from DRA devices, so a DRA node then also counts as a device-plugin node, but only where its DRA devices match the profile: the node advertises no `amd.com/gpu` to check the GPU count against. AIM Engine checks only that some DeviceClass has the mapping, not which devices its selector covers.
+A node that publishes ResourceSlices while `amd.com/gpu` is still allocatable counts as both kinds of node. While a DeviceClass sets `extendedResourceName: amd.com/gpu`, the scheduler serves `amd.com/gpu` requests from DRA devices, so a DRA node then also counts as a device-plugin node, but only where its DRA devices match the profile. The GPU count is checked against the DRA devices, not against `amd.com/gpu`, which the kubelet keeps on the node at 0 after the device plugin stops. AIM Engine checks only that some DeviceClass has the mapping, not which devices its selector covers.
 
 An AMD GPU profile matches a DRA node when the node has `acceleratorCount` devices of a single GPU model that fit the profile:
 
@@ -255,7 +255,7 @@ Devices with a DRA device taint don't count. The scheduler allocates a tainted d
 
 Both kinds of node are matched against what they have, not what is free: a node whose GPUs are all in use still matches. `status.matchingNodes` counts each matching node once, and `status.matchingNodesByAllocation` reports the device-plugin and DRA matches separately. Which kind an AIMService uses depends on its [accelerator allocation mode](runtime-config.md#accelerator-allocation). The runtimes AIM Engine projects for a profile (`status.projectedRuntimeName` and the model-slug runtime) request GPUs as `amd.com/gpu`, so they are projected only when a device-plugin node matches. A ServingRuntime can't carry a ResourceClaim on its own.
 
-If AIM Engine can't read the ResourceSlices or DeviceClasses, for example because its ClusterRole lacks the permission, it matches the nodes as on a cluster without DRA and leaves `status.matchingNodesByAllocation` unset. The profile then has the condition `DRADevicesReady=False` with the reason `DRADeviceListFailed` and the error. The condition doesn't affect the profile's readiness, and it is removed once the devices can be read again.
+If listing the ResourceSlices or DeviceClasses fails, AIM Engine matches the nodes as on a cluster without DRA and leaves `status.matchingNodesByAllocation` unset. The profile then has the condition `DRADevicesReady=False` with the reason `DRADeviceListFailed` and the error. The condition doesn't affect the profile's readiness, and it is removed once the devices can be read again. Without the permission to read them, the operator doesn't start: its watches on them never sync, and it exits.
 
 ### Hardware support
 

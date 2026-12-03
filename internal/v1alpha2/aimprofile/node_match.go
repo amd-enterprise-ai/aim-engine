@@ -476,16 +476,21 @@ func matchNodes(
 		// DRA devices.
 		servedByDRADevices := draNode && draReq != nil && !advertisesAMDGPUs(node)
 		if !servedByDRADevices || inventory.AMDGPUExtendedResource {
+			// A mapped request gets DRA devices, so its GPU count is checked
+			// against them, not against amd.com/gpu: after the device plugin
+			// stops, the kubelet keeps amd.com/gpu on the node at 0.
+			devicePluginResources := resolvedResources
+			if servedByDRADevices {
+				devicePluginResources = draReq.hostResources
+			}
 			devicePluginReasons := nodeMismatchReasons(
 				node,
 				vendorReq,
 				accelModel,
 				partitionReq,
 				mixedModelsReq,
-				resolvedResources,
+				devicePluginResources,
 			)
-			// The node has no allocatable amd.com/gpu to check the count
-			// against, so the mapped request fits only where the DRA devices do.
 			devicePluginMatch = len(devicePluginReasons) == 0 && (!servedByDRADevices || draMatch)
 			reasons = append(reasons, devicePluginReasons...)
 		}

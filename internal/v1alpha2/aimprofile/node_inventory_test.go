@@ -29,6 +29,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
@@ -142,11 +143,19 @@ func TestMatchProfileNodesDRANodeWithExtendedResourceMapping(t *testing.T) {
 		name                 string
 		extendedResourceName *string
 		gpus                 int32
+		// zeroDevicePluginGPUs keeps amd.com/gpu on the node at 0, as the
+		// kubelet does after the device plugin stops.
+		zeroDevicePluginGPUs bool
 		wantDevicePlugin     int32
 		wantDRA              int32
 	}{
 		{name: "no mapping", gpus: 1, wantDevicePlugin: 0, wantDRA: 1},
+		{name: "no mapping, amd.com/gpu at 0", gpus: 1, zeroDevicePluginGPUs: true, wantDevicePlugin: 0, wantDRA: 1},
 		{name: "class maps amd.com/gpu", extendedResourceName: ptr.To(constants.AMDGPUResourceName), gpus: 1, wantDevicePlugin: 1, wantDRA: 1},
+		{
+			name: "class maps amd.com/gpu, amd.com/gpu at 0", extendedResourceName: ptr.To(constants.AMDGPUResourceName),
+			gpus: 1, zeroDevicePluginGPUs: true, wantDevicePlugin: 1, wantDRA: 1,
+		},
 		// The node advertises no amd.com/gpu, so only its DRA devices bound
 		// the GPU count of the mapped request.
 		{name: "class maps amd.com/gpu, more GPUs than the node has", extendedResourceName: ptr.To(constants.AMDGPUResourceName), gpus: 9, wantDevicePlugin: 0, wantDRA: 0},
@@ -173,7 +182,11 @@ func TestMatchProfileNodesDRANodeWithExtendedResourceMapping(t *testing.T) {
 			if err := resourcev1.AddToScheme(scheme); err != nil {
 				t.Fatal(err)
 			}
-			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(&node, &slice, class).Build()
+			node := node.DeepCopy()
+			if tt.zeroDevicePluginGPUs {
+				node.Status.Allocatable[corev1.ResourceName(constants.AMDGPUResourceName)] = resource.MustParse("0")
+			}
+			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, &slice, class).Build()
 
 			inventory, err := ListNodeInventory(context.Background(), c)
 			if err != nil {
