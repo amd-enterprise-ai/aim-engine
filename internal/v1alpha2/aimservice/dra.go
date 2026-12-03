@@ -55,6 +55,9 @@ type allocationDecision struct {
 	mode aimv1alpha1.AcceleratorAllocationMode
 	// err is set when the requested mode cannot serve the profile at all.
 	err error
+	// heldByPods is set when Auto keeps a mode without nodes because pods of
+	// the service still hold GPUs through it.
+	heldByPods bool
 }
 
 func (d allocationDecision) dra() bool {
@@ -88,7 +91,10 @@ type allocationInput struct {
 	// when they are not known yet.
 	nodes *aimv1alpha2.AIMProfileMatchingNodes
 	// existing is the service's InferenceService, if it has one.
-	existing      *servingv1beta1.InferenceService
+	existing *servingv1beta1.InferenceService
+	// pods are the predictor pods of existing; nil when they could not be
+	// listed.
+	pods          *corev1.PodList
 	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon
 }
 
@@ -101,7 +107,10 @@ type allocationInput struct {
 // count against amd.com/gpu quotas and tolerate GPU taints through
 // ExtendedResourceToleration. A running InferenceService of the same profile
 // keeps its mode while that mode has nodes, or while neither mode has any,
-// so adding DRA nodes never restarts a running service.
+// so adding DRA nodes never restarts a running service. It also keeps its
+// mode while one of its pods still holds GPUs through it: the device plugin
+// and the DRA driver don't see each other's allocations, so the new pods
+// could get the GPUs the old pods still use.
 //
 // Services served as an LLMInferenceService use the device plugin: the
 // LLMInferenceServiceConfig projection requests amd.com/gpu.
@@ -154,6 +163,10 @@ func decideAllocation(in allocationInput) allocationDecision {
 		if in.nodes == nil || nodesFor(keep) > 0 || nodesFor(other) == 0 {
 			return keep
 		}
+		if in.pods == nil || podsHoldGPUs(in.pods, keep.dra()) {
+			keep.heldByPods = true
+			return keep
+		}
 	}
 	if in.nodes != nil && in.nodes.DevicePlugin == 0 && in.nodes.DRA > 0 {
 		return dra
@@ -163,6 +176,30 @@ func decideAllocation(in allocationInput) allocationDecision {
 
 func inferenceServiceUsesDRA(isvc *servingv1beta1.InferenceService) bool {
 	for _, claim := range isvc.Spec.Predictor.ResourceClaims {
+		if claim.Name == draClaimName {
+			return true
+		}
+	}
+	return false
+}
+
+// podsHoldGPUs reports whether a pod that is bound to a node and has not
+// stopped gets its GPUs through DRA (dra) or through the device plugin.
+func podsHoldGPUs(pods *corev1.PodList, dra bool) bool {
+	for i := range pods.Items {
+		pod := &pods.Items[i]
+		if pod.Spec.NodeName == "" || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		if podUsesDRA(pod) == dra {
+			return true
+		}
+	}
+	return false
+}
+
+func podUsesDRA(pod *corev1.Pod) bool {
+	for _, claim := range pod.Spec.ResourceClaims {
 		if claim.Name == draClaimName {
 			return true
 		}
@@ -209,6 +246,13 @@ func noNodesForAllocationMessage(
 	message := fmt.Sprintf("No node can serve profile %s with %s allocation (device-plugin nodes: %d, DRA nodes: %d)",
 		profileName, decision.mode, devicePlugin, dra)
 	switch {
+	case decision.heldByPods:
+		other := aimv1alpha1.AcceleratorAllocationDRA
+		if decision.dra() {
+			other = aimv1alpha1.AcceleratorAllocationDevicePlugin
+		}
+		message += fmt.Sprintf("; the service moves to %s allocation once its %s pods have stopped, "+
+			"because the other allocator could hand out the GPUs they hold", other, decision.mode)
 	case decision.dra() && devicePlugin > 0:
 		message += "; set acceleratorAllocation.mode to DevicePlugin to use the device-plugin nodes"
 	case !decision.dra() && dra > 0:
@@ -314,6 +358,10 @@ func decideServiceAllocation(obs *ServiceObservation) {
 	if obs.inferenceService.OK() {
 		existing = obs.inferenceService.Value
 	}
+	var pods *corev1.PodList
+	if obs.inferenceServicePods != nil && obs.inferenceServicePods.OK() {
+		pods = obs.inferenceServicePods.Value
+	}
 	obs.allocation = decideAllocation(allocationInput{
 		service:       obs.service,
 		servesLLM:     obs.servesLLM,
@@ -321,6 +369,7 @@ func decideServiceAllocation(obs *ServiceObservation) {
 		spec:          obs.resolvedProfileSpec,
 		nodes:         nodes,
 		existing:      existing,
+		pods:          pods,
 		runtimeConfig: obs.mergedRuntimeConfig.Value,
 	})
 
