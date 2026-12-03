@@ -143,6 +143,10 @@ Tracks the namespaced profile `ServingRuntime` and its same-name ConfigMap befor
 
 Tracks whether the predictor pods are running and ready.
 
+| Status | Reason | Description |
+|---|---|---|
+| `False` | `PodCreationFailed` | No predictor pod is ready, and the ResourceClaim of a Pending DRA pod can't be created from its ResourceClaimTemplate, for example because a quota refuses it. The message names the pod and gives the `FailedResourceClaimCreation` event text. The service status is `Failed` until the claim is created |
+
 ### LLMInferenceServiceReady
 
 Replaces `InferenceServiceReady` when `status.servingAPI` is `LLMInferenceService`. `LLMInferenceServicePodsReady` replaces `InferenceServicePodsReady` the same way.

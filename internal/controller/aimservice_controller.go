@@ -463,6 +463,18 @@ func (r *AIMServiceReconciler) findServicesForInferenceServiceEvent(ctx context.
 		return nil
 	}
 
+	// The pod itself doesn't change when its ResourceClaim is refused.
+	if evt.InvolvedObject.Kind == "Pod" && evt.Reason == aimservice.PodEventReasonFailedResourceClaimCreation {
+		pod := &corev1.Pod{}
+		if err := r.Get(ctx, client.ObjectKey{
+			Namespace: evt.InvolvedObject.Namespace,
+			Name:      evt.InvolvedObject.Name,
+		}, pod); err != nil {
+			return nil
+		}
+		return r.findServicesForPredictorObject(ctx, pod)
+	}
+
 	if evt.InvolvedObject.Kind != "InferenceService" || evt.Type != corev1.EventTypeWarning {
 		return nil
 	}
