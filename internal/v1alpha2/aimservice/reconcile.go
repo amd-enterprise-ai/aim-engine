@@ -902,7 +902,9 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 			Name:      runtimeName,
 		}, &corev1.ConfigMap{})
 		if resourceMatchSpec.AcceleratorType == aimv1alpha1.AcceleratorTypeGPU {
-			result.claimTemplates = fetchResourceClaimTemplates(ctx, c, service)
+			if r.DRAAPIServed {
+				result.claimTemplates = fetchResourceClaimTemplates(ctx, c, service)
+			}
 			if !result.servesLLM {
 				result.draRuntime = fetchProfileRuntime(ctx, c, service.Namespace, serving.DRARuntimeName(cacheProfileName))
 			}
