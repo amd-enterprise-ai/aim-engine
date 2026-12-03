@@ -433,7 +433,7 @@ than cumulative counter totals, because the activation trigger uses a fixed
 :::{admonition} Experimental
 :class: note
 
-GPU allocation through DRA is experimental. The ResourceClaimTemplate and ServingRuntime that DRA services get may change in later releases, and such a change restarts the pods of DRA services once when the operator is upgraded. Services that use the device plugin are not affected.
+GPU allocation through DRA is experimental. The ServingRuntime that DRA services get may change in later releases, and such a change restarts the pods of DRA services once when the operator is upgraded. A change to the device selector of their ResourceClaimTemplate applies only to services created after the upgrade, and to services whose device request changes. Other services keep their template, also for new and replacement pods. Services that use the device plugin are not affected.
 :::
 
 `spec.acceleratorAllocation.mode` selects how the inference pods of AIMServices request GPUs:
