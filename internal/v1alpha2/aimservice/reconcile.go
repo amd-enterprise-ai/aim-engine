@@ -1377,24 +1377,24 @@ func planProfileRuntimeMaterialization(
 		return true
 	}
 
-	// Apply only the missing projection resources. This avoids taking field
-	// ownership from an already-materialised lazy projection while still
-	// repairing a partially deleted ServingRuntime or ConfigMap. Owner
-	// references were pre-set to the backing profile, so the unowned plan
-	// bucket preserves the intended shared lifecycle instead of making one
-	// AIMService own the ServingRuntime.
+	// Apply only the missing projection resources, repairing a partially
+	// deleted ServingRuntime or ConfigMap. They are applied under the runtime
+	// projection's field manager: the projection controller re-applies them
+	// as the profile changes, and a field another manager owns would outlive
+	// that apply. Owner references were pre-set to the backing profile, so the
+	// objects keep the shared lifecycle instead of one AIMService owning them.
 	if obs.profileRuntime.Value == nil && obs.desiredProfileRuntime != nil {
-		planResult.ApplyWithoutOwnerRef(obs.desiredProfileRuntime)
+		planResult.ApplyAs(obs.desiredProfileRuntime, constants.FieldManagerRuntimeProjection)
 		planResult.SkipLabelPropagation(obs.desiredProfileRuntime)
 		planResult.ExcludeLabels(obs.desiredProfileRuntime, serviceControllerNameLabel)
 	}
 	if obs.profileRuntimeConfigMap.Value == nil && obs.desiredProfileRuntimeConfigMap != nil {
-		planResult.ApplyWithoutOwnerRef(obs.desiredProfileRuntimeConfigMap)
+		planResult.ApplyAs(obs.desiredProfileRuntimeConfigMap, constants.FieldManagerRuntimeProjection)
 		planResult.SkipLabelPropagation(obs.desiredProfileRuntimeConfigMap)
 		planResult.ExcludeLabels(obs.desiredProfileRuntimeConfigMap, serviceControllerNameLabel)
 	}
 	if obs.servesLLM && obs.profileLLMConfig.Value == nil && obs.desiredProfileLLMConfig != nil {
-		planResult.ApplyWithoutOwnerRef(obs.desiredProfileLLMConfig)
+		planResult.ApplyAs(obs.desiredProfileLLMConfig, constants.FieldManagerRuntimeProjection)
 		planResult.SkipLabelPropagation(obs.desiredProfileLLMConfig)
 		planResult.ExcludeLabels(obs.desiredProfileLLMConfig, serviceControllerNameLabel)
 	}

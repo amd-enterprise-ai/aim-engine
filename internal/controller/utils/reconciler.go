@@ -118,6 +118,10 @@ type PlanResult struct {
 	// are garbage collected with the owner.
 	toApplyWithForce []client.Object
 
+	// toApplyAs are objects applied without owner references under another
+	// controller's field manager. See ApplyAs.
+	toApplyAs []FieldManagerApply
+
 	// toApplyFields are partial objects applied without owner references under a
 	// field manager of their own. See ApplyFields.
 	toApplyFields []FieldApply
@@ -142,6 +146,12 @@ type PlanResult struct {
 	// after the specified duration. Use this when the reconciler cannot proceed
 	// (e.g., blocked by a rate limit) but should retry later.
 	RequeueAfter time.Duration
+}
+
+// FieldManagerApply is an object queued by PlanResult.ApplyAs.
+type FieldManagerApply struct {
+	Object       client.Object
+	FieldManager string
 }
 
 // FieldApply is a partial object queued by PlanResult.ApplyFields.
@@ -185,6 +195,17 @@ func (pr *PlanResult) ApplyWithoutOwnerRef(obj client.Object) {
 // and stops on the first apply error.
 func (pr *PlanResult) ApplyWithForce(obj client.Object) {
 	pr.toApplyWithForce = append(pr.toApplyWithForce, obj)
+}
+
+// ApplyAs force-applies obj via Server-Side Apply under fieldManager instead of
+// this controller's field manager, without an owner reference. Use it for an
+// object another controller is authoritative over and applies under
+// fieldManager: with a single field manager, that controller's next apply
+// removes the fields it no longer sets, which a second manager's ownership
+// would keep. Each manager's objects are applied ConfigMaps first, stopping on
+// the first error, after the unowned bucket.
+func (pr *PlanResult) ApplyAs(obj client.Object, fieldManager string) {
+	pr.toApplyAs = append(pr.toApplyAs, FieldManagerApply{Object: obj, FieldManager: fieldManager})
 }
 
 // ApplyFields sets individual fields on an object another controller (or another
@@ -278,6 +299,11 @@ func (pr *PlanResult) GetToApply() []client.Object {
 	return pr.toApply
 }
 
+// GetToApplyAs returns the objects to be applied under another field manager (for testing).
+func (pr *PlanResult) GetToApplyAs() []FieldManagerApply {
+	return pr.toApplyAs
+}
+
 // GetToApplyWithoutOwnerRef returns the objects to be applied without owner references (for testing)
 func (pr *PlanResult) GetToApplyWithoutOwnerRef() []client.Object {
 	return pr.toApplyWithoutOwnerRef
@@ -322,6 +348,7 @@ func (pr *PlanResult) Merge(other PlanResult) {
 	pr.toCreate = append(pr.toCreate, other.toCreate...)
 	pr.toApply = append(pr.toApply, other.toApply...)
 	pr.toApplyWithoutOwnerRef = append(pr.toApplyWithoutOwnerRef, other.toApplyWithoutOwnerRef...)
+	pr.toApplyAs = append(pr.toApplyAs, other.toApplyAs...)
 	pr.toApplyWithForce = append(pr.toApplyWithForce, other.toApplyWithForce...)
 	pr.toApplyFields = append(pr.toApplyFields, other.toApplyFields...)
 	pr.toApplyWithForceBestEffort = append(pr.toApplyWithForceBestEffort, other.toApplyWithForceBestEffort...)
@@ -583,6 +610,14 @@ func (p *Pipeline[T, S, F, Obs]) Run(ctx context.Context, obj T) (ctrl.Result, e
 			applyErr = applyOwned(ctx, p.Client, p.GetFullName(), p.Scheme, planResult.toApplyWithoutOwnerRef, nil)
 			if applyErr != nil {
 				applyErr = fmt.Errorf("failed to apply unowned resources: %w", applyErr)
+			}
+		}
+
+		// Apply objects under the field managers of the controllers authoritative over them
+		if applyErr == nil && len(planResult.toApplyAs) > 0 {
+			applyErr = applyAs(ctx, p.Client, p.Scheme, planResult.toApplyAs)
+			if applyErr != nil {
+				applyErr = fmt.Errorf("failed to apply resources under another field manager: %w", applyErr)
 			}
 		}
 
