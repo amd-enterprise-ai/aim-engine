@@ -102,7 +102,7 @@ GPUs whose device ID the detector doesn't recognise get no model labels, and don
 
 AIM Engine does not schedule device-plugin GPU workloads onto nodes with the `mixed-models.GPU` marker. The device-plugin resources (`amd.com/gpu`, `nvidia.com/gpu`) are a single pool per node, so a pod there could be given any of the node's GPUs, whatever model its profile targets. Every GPU profile's node affinity therefore includes a `mixed-models.GPU` `DoesNotExist` term, and these nodes appear in the profile's hardware mismatch reasons. CPU profiles are not affected.
 
-AMD GPU nodes with mixed models can serve AIMServices through DRA (Dynamic Resource Allocation): install the AMD GPU DRA driver on them, and the services' ResourceClaims select devices by model. With the default `Auto` [accelerator allocation mode](runtime-config.md#accelerator-allocation), a service uses DRA when no device-plugin node has its GPUs. NVIDIA GPUs have no DRA path in AIM Engine, so NVIDIA nodes with mixed models serve no GPU workloads.
+AMD GPU nodes with mixed models can serve AIMServices through DRA (Dynamic Resource Allocation): replace the device plugin with the AMD GPU DRA driver on them, and the services' ResourceClaims select devices by model. Move the GPU pods off a node first, because the two allocators don't see each other's allocations. With the default `Auto` [accelerator allocation mode](runtime-config.md#accelerator-allocation), a service uses DRA when no device-plugin node has its GPUs. NVIDIA GPUs have no DRA path in AIM Engine, so NVIDIA nodes with mixed models serve no GPU workloads.
 
 ## GPU Partition Scheme Labels
 
