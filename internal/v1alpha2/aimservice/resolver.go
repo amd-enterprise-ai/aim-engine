@@ -578,9 +578,11 @@ func resolveBySelector(
 		anyAutoSelectionPass = len(nsCandidates) > 0 || len(clusterCandidates) > 0
 	}
 
-	// With an explicit allocation mode, skip Ready profiles that have no
-	// nodes for it. When no candidate has any, keep them all so the service
-	// still binds and reports which mode would have nodes.
+	// Skip Ready profiles that have no nodes for the mode the service would
+	// get with them. Auto decides that mode per profile, so a service that
+	// can't use DRA skips profiles only DRA nodes can run. When no candidate
+	// has nodes, keep them all so the service still binds and reports which
+	// mode would have nodes.
 	nsAllocatable := profilesWithAllocationNodes(nsCandidates, res.allocation, func(p *aimv1alpha2.AIMProfile) (*aimv1alpha2.AIMProfileSpecCommon, *aimv1alpha2.AIMProfileStatus) {
 		return &p.Spec.AIMProfileSpecCommon, &p.Status
 	})
@@ -662,18 +664,15 @@ func resolveBySelector(
 		controllerutils.FetchResult[*aimv1alpha2.AIMClusterProfile]{}, res
 }
 
-// profilesWithAllocationNodes drops the Ready GPU profiles that an explicit
-// allocation mode cannot serve, or that have no nodes for it. Without an
-// explicit mode it returns the profiles unchanged.
+// profilesWithAllocationNodes drops the Ready GPU profiles that the
+// service's allocation mode cannot serve, or that have no nodes for the mode
+// decided for them.
 func profilesWithAllocationNodes[P any](
 	profiles []P,
 	allocation allocationInput,
 	parts func(*P) (*aimv1alpha2.AIMProfileSpecCommon, *aimv1alpha2.AIMProfileStatus),
 ) []P {
 	if allocation.service == nil {
-		return profiles
-	}
-	if mode, _ := requestedAllocationMode(allocation.service, allocation.runtimeConfig); mode == aimv1alpha1.AcceleratorAllocationAuto {
 		return profiles
 	}
 	out := make([]P, 0, len(profiles))
