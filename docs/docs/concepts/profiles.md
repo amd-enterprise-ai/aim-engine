@@ -253,7 +253,7 @@ An AMD GPU profile matches a DRA node when the node has `acceleratorCount` devic
 
 Both kinds of node are matched against what they have, not what is free: a node whose GPUs are all in use still matches. `status.matchingNodesByAllocation` reports the device-plugin and DRA matches separately. AIM Engine does not allocate GPUs through DRA yet, so DRA nodes don't count in `status.matchingNodes`. A profile whose GPUs exist only on DRA nodes reports `HardwareAvailable=False` with the reason `HardwareNotAvailable` and a message that gives the number of matching DRA nodes.
 
-If AIM Engine can't read the ResourceSlices or DeviceClasses, for example because its ClusterRole lacks the permission, it matches the nodes as on a cluster without DRA and leaves `status.matchingNodesByAllocation` unset. The profile then has the condition `DRADevicesReady=False` with the reason `DRADeviceListFailed` and the error. The condition doesn't affect the profile's readiness, and it is removed once the devices can be read again.
+If listing the ResourceSlices or DeviceClasses fails, AIM Engine matches the nodes as on a cluster without DRA and leaves `status.matchingNodesByAllocation` unset. The profile then has the condition `DRADevicesReady=False` with the reason `DRADeviceListFailed` and the error. The condition doesn't affect the profile's readiness, and it is removed once the devices can be read again. Without the permission to read them, the operator doesn't start: its watches on them never sync, and it exits.
 
 ### Hardware support
 
