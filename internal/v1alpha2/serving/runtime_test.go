@@ -631,7 +631,7 @@ func TestDRARuntimeNameFollowsTheDeviceRequest(t *testing.T) {
 	}{
 		{name: "count", change: func(s *aimv1alpha2.AIMProfileSpecCommon) { s.AcceleratorCount = 2 }},
 		{name: "model", change: func(s *aimv1alpha2.AIMProfileSpecCommon) { s.AcceleratorModel = "MI300X" }},
-		{name: "partitioning", change: func(s *aimv1alpha2.AIMProfileSpecCommon) { s.AcceleratorPartitioningMode = "CPX-NPS4" }},
+		{name: "partitioning", change: func(s *aimv1alpha2.AIMProfileSpecCommon) { s.AcceleratorPartitioningMode = "DPX-NPS2" }},
 		{name: "GPU resources", change: func(s *aimv1alpha2.AIMProfileSpecCommon) {
 			s.Resources = &corev1.ResourceRequirements{
 				Requests: corev1.ResourceList{corev1.ResourceName(constants.AMDGPUResourceName): resource.MustParse("2")},
