@@ -170,19 +170,22 @@ spec:
             timeout: 180s
             content: |
               set -eu
-              ISVC=$(kubectl get inferenceservice -n "$NAMESPACE" -l aim.eai.amd.com/service=kwok-hold-service \
-                -o jsonpath='{.items[0].metadata.name}')
               for i in $(seq 1 90); do
-                RUNNING=$(kubectl get pods -n "$NAMESPACE" -l "serving.kserve.io/inferenceservice=$ISVC" \
-                  --field-selector status.phase=Running,spec.nodeName=fake-gpu-kwok-hold-mi210-0 \
-                  -o jsonpath='{range .items[*]}{.metadata.name}{" claims:"}{.spec.resourceClaims}{"\n"}{end}')
+                ISVC=$(kubectl get inferenceservice -n "$NAMESPACE" -l aim.eai.amd.com/service=kwok-hold-service \
+                  -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+                RUNNING=""
+                if [ -n "$ISVC" ]; then
+                  RUNNING=$(kubectl get pods -n "$NAMESPACE" -l "serving.kserve.io/inferenceservice=$ISVC" \
+                    --field-selector status.phase=Running,spec.nodeName=fake-gpu-kwok-hold-mi210-0 \
+                    -o jsonpath='{range .items[*]}{.metadata.name}{" claims:"}{.spec.resourceClaims}{"\n"}{end}')
+                fi
                 case "$RUNNING" in
                   *"claims:"*gpus*) echo "ERROR: the device-plugin pod has a GPU claim: $RUNNING"; exit 1 ;;
                   *"claims:"*) echo "$RUNNING"; break ;;
                 esac
                 if [ "$i" -eq 90 ]; then
-                  echo "ERROR: no running predictor pod of $ISVC on fake-gpu-kwok-hold-mi210-0"
-                  kubectl get pods -n "$NAMESPACE" -o wide
+                  echo "ERROR: no running predictor pod of kwok-hold-service on fake-gpu-kwok-hold-mi210-0"
+                  kubectl get inferenceservices,pods -n "$NAMESPACE" -o wide
                   exit 1
                 fi
                 sleep 2
