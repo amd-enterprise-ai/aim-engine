@@ -340,7 +340,7 @@ kubectl get nodes -l feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU
 
 ### GPU allocation through DRA
 
-GPU allocation through DRA is experimental. Existing services keep requesting `amd.com/gpu` while a device-plugin node has their GPUs. With the default `acceleratorAllocation.mode: Auto`, a service allocates its GPUs through DRA only when nodes with the AMD GPU DRA driver are the only ones with its GPUs. DRA allocations don't count against `requests.amd.com/gpu` quotas; see [GPU quotas](security.md#gpu-quotas) before adding DRA nodes.
+GPU allocation through DRA is experimental. Existing services keep requesting `amd.com/gpu` while a device-plugin node has their GPUs. With the default `acceleratorAllocation.mode: Auto`, a service allocates its GPUs through DRA only when nodes with the AMD GPU DRA driver are the only ones with its GPUs. DRA allocations count against `requests.amd.com/gpu` quotas only while the DeviceClass maps `amd.com/gpu`; see [GPU quotas](security.md#gpu-quotas) before adding DRA nodes.
 
 The device plugin and the DRA driver don't see each other's allocations. Before the DRA driver takes over a node's GPUs from the device plugin, move the GPU pods off the node and stop the device plugin there; otherwise a DRA pod can get a GPU a running pod still uses (see [Accelerator allocation](../concepts/runtime-config.md#accelerator-allocation)).
 
