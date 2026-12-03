@@ -41,6 +41,7 @@ import (
 	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 )
@@ -91,6 +92,68 @@ func ApplyDesiredStateWithForceFailFast(
 	owner client.Object,
 ) error {
 	return applyDesiredState(ctx, k8sClient, fieldOwner, scheme, desired, owner, true, true)
+}
+
+// applyAs force-applies the objects of each field manager as an ordered,
+// fail-fast batch without owner references. See PlanResult.ApplyAs.
+func applyAs(ctx context.Context, k8sClient client.Client, scheme *runtime.Scheme, desired []FieldManagerApply) error {
+	var managers []string
+	byManager := map[string][]client.Object{}
+	for _, item := range desired {
+		if _, ok := byManager[item.FieldManager]; !ok {
+			managers = append(managers, item.FieldManager)
+		}
+		byManager[item.FieldManager] = append(byManager[item.FieldManager], item.Object)
+	}
+	for _, manager := range managers {
+		if err := applyDesiredState(ctx, k8sClient, manager, scheme, byManager[manager], nil, true, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReleaseFieldManager gives up the fields fieldManager owns through
+// Server-Side Apply on each object, by applying the object's identity alone
+// under fieldManager. The API server then removes the fields no other manager
+// owns. objects must carry their current managed fields, as after an apply;
+// objects without an Apply entry of fieldManager are skipped. The UID makes
+// the release fail instead of creating an object that was deleted meanwhile.
+func ReleaseFieldManager(
+	ctx context.Context,
+	k8sClient client.Client,
+	scheme *runtime.Scheme,
+	fieldManager string,
+	objects []client.Object,
+) error {
+	for _, obj := range objects {
+		if !appliedBy(obj, fieldManager) {
+			continue
+		}
+		gvk, err := apiutil.GVKForObject(obj, scheme)
+		if err != nil {
+			return fmt.Errorf("failed to get GVK: %w", err)
+		}
+		release := &unstructured.Unstructured{}
+		release.SetGroupVersionKind(gvk)
+		release.SetNamespace(obj.GetNamespace())
+		release.SetName(obj.GetName())
+		release.SetUID(obj.GetUID())
+		if err := k8sClient.Patch(ctx, release, client.Apply, client.FieldOwner(fieldManager)); err != nil {
+			return fmt.Errorf("failed to release the fields of %s on %s %s/%s: %w",
+				fieldManager, gvk.Kind, obj.GetNamespace(), obj.GetName(), err)
+		}
+	}
+	return nil
+}
+
+func appliedBy(obj client.Object, fieldManager string) bool {
+	for _, entry := range obj.GetManagedFields() {
+		if entry.Manager == fieldManager && entry.Operation == metav1.ManagedFieldsOperationApply {
+			return true
+		}
+	}
+	return false
 }
 
 // ApplyFieldsState force-applies each partial object under
@@ -470,6 +533,12 @@ func PropagateLabelsForResult(parent client.Object, planResult *PlanResult, conf
 		}
 		PropagateLabels(parent, obj, config)
 	}
+	for _, item := range planResult.toApplyAs {
+		if _, skip := planResult.labelPropagationSkips[item.Object]; skip {
+			continue
+		}
+		PropagateLabels(parent, item.Object, config)
+	}
 	for _, obj := range planResult.toApplyWithForce {
 		if _, skip := planResult.labelPropagationSkips[obj]; skip {
 			continue
@@ -496,6 +565,9 @@ func ApplyControllerLabelsToResult(planResult *PlanResult, labels map[string]str
 	}
 	for _, obj := range planResult.toApplyWithoutOwnerRef {
 		applyControllerLabels(obj, labels)
+	}
+	for _, item := range planResult.toApplyAs {
+		applyControllerLabels(item.Object, labels)
 	}
 	for _, obj := range planResult.toApplyWithForce {
 		applyControllerLabels(obj, labels)

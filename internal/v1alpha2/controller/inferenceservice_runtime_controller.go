@@ -61,8 +61,13 @@ const (
 	runtimeProjectionControllerName = "runtime-projection"
 	// runtimeProjectionFieldOwner is the SSA field manager for the lazily
 	// materialized namespace ServingRuntime + ConfigMap. Distinct from the
-	// profile/service field owners so authority over these objects is traceable.
-	runtimeProjectionFieldOwner = "aim-runtime-projection-controller"
+	// profile field owner so authority over these objects is traceable.
+	runtimeProjectionFieldOwner = constants.FieldManagerRuntimeProjection
+	// serviceFieldOwner is the AIMService controller's field manager. Lazy
+	// objects it applied under its own manager keep the fields that manager
+	// owns, such as the ConfigMap key of an earlier profile version, so the
+	// projection releases them after its own apply.
+	serviceFieldOwner = "aim-service-controller"
 
 	// inferenceServiceRuntimeIndexKey indexes KServe InferenceServices by the
 	// ServingRuntime or ClusterServingRuntime name they reference
@@ -144,6 +149,9 @@ func (r *RuntimeProjectionReconciler) Reconcile(ctx context.Context, req ctrl.Re
 	if err := controllerutils.ApplyDesiredStateWithForceFailFast(
 		ctx, r.Client, runtimeProjectionFieldOwner, r.Scheme, objects, desired.Owner,
 	); err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := controllerutils.ReleaseFieldManager(ctx, r.Client, r.Scheme, serviceFieldOwner, objects); err != nil {
 		return ctrl.Result{}, err
 	}
 

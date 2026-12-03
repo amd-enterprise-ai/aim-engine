@@ -361,7 +361,7 @@ func TestPlanResources_llmInferenceServiceWaitsForNamespacedProjection(t *testin
 	var config *kservev1alpha2.LLMInferenceServiceConfig
 	var runtime *kservev1alpha1.ServingRuntime
 	var configMap *corev1.ConfigMap
-	for _, obj := range firstPlan.GetToApplyWithoutOwnerRef() {
+	for _, obj := range projectionApplies(t, firstPlan.GetToApplyAs()) {
 		switch typed := obj.(type) {
 		case *kservev1alpha2.LLMInferenceServiceConfig:
 			config = typed
@@ -417,7 +417,7 @@ func TestPlanResources_llmInferenceServiceWaitsForCollector(t *testing.T) {
 	first := reconciler.PlanResources(context.Background(), reconcileCtx,
 		reconciler.ComposeState(context.Background(), reconcileCtx, llmTestFetch(service, profile)))
 	fetch := llmTestFetch(service, profile)
-	for _, obj := range first.GetToApplyWithoutOwnerRef() {
+	for _, obj := range projectionApplies(t, first.GetToApplyAs()) {
 		switch typed := obj.(type) {
 		case *kservev1alpha2.LLMInferenceServiceConfig:
 			fetch.profileLLMConfig = controllerutils.FetchResult[*kservev1alpha2.LLMInferenceServiceConfig]{Value: typed}
@@ -918,7 +918,7 @@ func TestComposeState_llmInferenceServiceWithoutSupportIsInvalid(t *testing.T) {
 		t.Fatal("expected an LLMInferenceService service without support to be rejected")
 	}
 	plan := reconciler.PlanResources(context.Background(), reconcileCtx, obs)
-	if len(plan.GetToApply()) != 0 || len(plan.GetToApplyWithoutOwnerRef()) != 0 {
+	if len(plan.GetToApply()) != 0 || len(plan.GetToApplyWithoutOwnerRef()) != 0 || len(plan.GetToApplyAs()) != 0 {
 		t.Fatal("an unsupported serving API must not plan any resources")
 	}
 
