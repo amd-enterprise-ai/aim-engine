@@ -233,14 +233,18 @@ func podUsesDRA(pod *corev1.Pod) bool {
 }
 
 // inferenceServiceServesProfile reports whether an InferenceService
-// references one of the profile's ServingRuntimes.
+// references one of the profile's ServingRuntimes. The name of a DRA runtime
+// changes with the device request, so a DRA InferenceService is matched by
+// the profile it records.
 func inferenceServiceServesProfile(isvc *servingv1beta1.InferenceService, profileName string) bool {
 	model := isvc.Spec.Predictor.Model
 	if model == nil || model.Runtime == nil {
 		return false
 	}
-	runtime := *model.Runtime
-	return runtime == serving.RuntimeName(profileName) || runtime == serving.DRARuntimeName(profileName)
+	if inferenceServiceUsesDRA(isvc) {
+		return isvc.Annotations[constants.AnnotationRuntimeProfile] == profileName
+	}
+	return *model.Runtime == serving.RuntimeName(profileName)
 }
 
 // allocationAvailable reports whether a Ready profile has nodes for the

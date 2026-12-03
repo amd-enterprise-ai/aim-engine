@@ -410,6 +410,22 @@ func TestDesiredForRuntime_UsesRuntimeKeyAndExistingOwnerFirst(t *testing.T) {
 	}
 }
 
+// A DRA runtime of an earlier device request is no longer projected, so pods
+// of that request keep it until their InferenceService moves to the new one.
+func TestDesiredForRuntime_SkipsDRARuntimeOfEarlierRequest(t *testing.T) {
+	profile := makeClusterProfile("dra-profile")
+	earlier := profile.Spec.AIMProfileSpecCommon
+	earlier.AcceleratorCount++
+
+	got, err := DesiredForRuntime("ns", serving.DRARuntimeName(profile.Name, earlier), ProjectionState{AnnotatedProfile: profile})
+	if err != nil {
+		t.Fatalf("DesiredForRuntime() error = %v", err)
+	}
+	if got.Runtime != nil || got.ConfigMap != nil {
+		t.Errorf("DesiredForRuntime() = %+v, want nothing for an earlier device request", got)
+	}
+}
+
 func TestDesiredForRuntime_DRAVariantDropsDevicePluginGPU(t *testing.T) {
 	profile := makeClusterProfile("dra-profile")
 	profile.Status.Resources = &corev1.ResourceRequirements{
@@ -428,7 +444,7 @@ func TestDesiredForRuntime_DRAVariantDropsDevicePluginGPU(t *testing.T) {
 			}}}},
 		},
 	}
-	runtimeName := serving.DRARuntimeName(profile.Name)
+	runtimeName := serving.DRARuntimeName(profile.Name, profile.Spec.AIMProfileSpecCommon)
 
 	got, err := DesiredForRuntime("ns", runtimeName, ProjectionState{AnnotatedProfile: profile})
 	if err != nil {

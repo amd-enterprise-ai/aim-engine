@@ -72,17 +72,24 @@ func TestDecideAllocation(t *testing.T) {
 	unconstrained.Resources = &corev1.ResourceRequirements{
 		Limits: corev1.ResourceList{corev1.ResourceName(constants.AMDGPUResourceName): resource.MustParse("1")},
 	}
-	running := func(runtime string, dra bool) *servingv1beta1.InferenceService {
+	running := func(profile string, dra bool, spec *aimv1alpha2.AIMProfileSpecCommon) *servingv1beta1.InferenceService {
 		isvc := &servingv1beta1.InferenceService{}
-		isvc.Spec.Predictor.Model = &servingv1beta1.ModelSpec{Runtime: ptr.To(runtime)}
+		isvc.Annotations = map[string]string{constants.AnnotationRuntimeProfile: profile}
+		runtime := serving.RuntimeName(profile)
 		if dra {
+			runtime = serving.DRARuntimeName(profile, *spec)
 			isvc.Spec.Predictor.ResourceClaims = []corev1.PodResourceClaim{{Name: draClaimName}}
 		}
+		isvc.Spec.Predictor.Model = &servingv1beta1.ModelSpec{Runtime: ptr.To(runtime)}
 		return isvc
 	}
-	devicePluginISVC := running(serving.RuntimeName("profile"), false)
-	draISVC := running(serving.DRARuntimeName("profile"), true)
-	otherProfileISVC := running(serving.RuntimeName("other-profile"), false)
+	twoGPUs := sampleProfileSpec()
+	twoGPUs.AcceleratorCount = 2
+	devicePluginISVC := running("profile", false, amd)
+	draISVC := running("profile", true, amd)
+	earlierRequestISVC := running("profile", true, twoGPUs)
+	otherProfileISVC := running("other-profile", false, amd)
+	otherProfileDRAISVC := running("other-profile", true, amd)
 	pods := func(nodeName string, phase corev1.PodPhase, dra bool) *corev1.PodList {
 		pod := corev1.Pod{}
 		pod.Spec.NodeName = nodeName
@@ -138,6 +145,14 @@ func TestDecideAllocation(t *testing.T) {
 		{
 			name: "Auto keeps a running DRA service on DRA", spec: amd,
 			status: profileStatusWith(2, 1), existing: draISVC, want: aimv1alpha1.AcceleratorAllocationDRA,
+		},
+		{
+			name: "Auto keeps a DRA service on DRA after its device request changed", spec: amd,
+			status: profileStatusWith(2, 1), existing: earlierRequestISVC, want: aimv1alpha1.AcceleratorAllocationDRA,
+		},
+		{
+			name: "another profile's DRA InferenceService doesn't keep the mode", spec: amd,
+			status: profileStatusWith(2, 1), existing: otherProfileDRAISVC, want: aimv1alpha1.AcceleratorAllocationDevicePlugin,
 		},
 		{
 			name: "Auto keeps the running mode while neither mode has nodes", spec: amd,
@@ -360,7 +375,7 @@ func draObservation(t *testing.T, service *aimv1alpha2.AIMService) ServiceObserv
 	}
 	obs.service = service
 	obs.allocation = allocationDecision{mode: aimv1alpha1.AcceleratorAllocationDRA}
-	obs.profileRuntimeName = serving.DRARuntimeName(testProfileA)
+	obs.profileRuntimeName = serving.DRARuntimeName(testProfileA, *spec)
 	return obs
 }
 
@@ -388,7 +403,7 @@ func TestBuildInferenceServiceFromProfile_DRA(t *testing.T) {
 	if isvc == nil {
 		t.Fatal("buildInferenceServiceFromProfile() = nil")
 	}
-	if got := *isvc.Spec.Predictor.Model.Runtime; got != serving.DRARuntimeName(testProfileA) {
+	if got := *isvc.Spec.Predictor.Model.Runtime; got != serving.DRARuntimeName(testProfileA, *sampleProfileSpec()) {
 		t.Errorf("runtime = %s, want the DRA variant", got)
 	}
 	claims := isvc.Spec.Predictor.ResourceClaims
@@ -695,7 +710,7 @@ func TestAutoAllocationUsesOverlayProfileNodes(t *testing.T) {
 		t.Errorf("profile %s, allocation %q; want %s with DRA, from the overlay's DRA-only nodes",
 			obs.profileName, obs.allocation.mode, overlay.Name)
 	}
-	if obs.profileRuntimeName != serving.DRARuntimeName(overlay.Name) {
+	if obs.profileRuntimeName != serving.DRARuntimeName(overlay.Name, overlay.Spec.AIMProfileSpecCommon) {
 		t.Errorf("runtime = %s, want the overlay's DRA variant", obs.profileRuntimeName)
 	}
 }

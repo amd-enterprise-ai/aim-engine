@@ -612,6 +612,52 @@ func TestRuntimeName_FormatBoundsAndDeterminism(t *testing.T) {
 // to the same per-profile runtime name — including two long names that share the
 // same 63-char-truncated prefix but differ in the tail, where the hash suffix is
 // what keeps them apart.
+func TestDRARuntimeNameFollowsTheDeviceRequest(t *testing.T) {
+	spec := aimv1alpha2.AIMProfileSpecCommon{
+		AcceleratorType:  aimv1alpha1.AcceleratorTypeGPU,
+		AcceleratorModel: "MI355X",
+		AcceleratorCount: 1,
+		Image:            "docker.io/amdenterpriseai/aim-base:0.13.1",
+	}
+	name := DRARuntimeName("profile", spec)
+	if !strings.HasPrefix(name, RuntimeNamePrefix) || len(name) > utils.MaxKubernetesNameLength {
+		t.Fatalf("DRARuntimeName() = %q, want a reserved name of at most %d characters", name, utils.MaxKubernetesNameLength)
+	}
+
+	for _, tc := range []struct {
+		name   string
+		change func(*aimv1alpha2.AIMProfileSpecCommon)
+		same   bool
+	}{
+		{name: "count", change: func(s *aimv1alpha2.AIMProfileSpecCommon) { s.AcceleratorCount = 2 }},
+		{name: "model", change: func(s *aimv1alpha2.AIMProfileSpecCommon) { s.AcceleratorModel = "MI300X" }},
+		{name: "partitioning", change: func(s *aimv1alpha2.AIMProfileSpecCommon) { s.AcceleratorPartitioningMode = "CPX-NPS4" }},
+		{name: "GPU resources", change: func(s *aimv1alpha2.AIMProfileSpecCommon) {
+			s.Resources = &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceName(constants.AMDGPUResourceName): resource.MustParse("2")},
+			}
+		}},
+		{name: "model case", change: func(s *aimv1alpha2.AIMProfileSpecCommon) { s.AcceleratorModel = "mi355x" }, same: true},
+		{name: "image", change: func(s *aimv1alpha2.AIMProfileSpecCommon) { s.Image = "docker.io/amdenterpriseai/aim-base:0.14.0" }, same: true},
+		{name: "CPU resources", change: func(s *aimv1alpha2.AIMProfileSpecCommon) {
+			s.Resources = &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("16")},
+			}
+		}, same: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			changed := spec
+			tc.change(&changed)
+			if got := DRARuntimeName("profile", changed); (got == name) != tc.same {
+				t.Errorf("DRARuntimeName() = %q after the change, before %q; want the same name: %v", got, name, tc.same)
+			}
+		})
+	}
+	if DRARuntimeName("other-profile", spec) == name {
+		t.Error("two profiles share a DRA runtime name")
+	}
+}
+
 func TestRuntimeName_NoCollisions(t *testing.T) {
 	longA := strings.Repeat("collision-", 8) + "aaa"
 	longB := strings.Repeat("collision-", 8) + "bbb"
