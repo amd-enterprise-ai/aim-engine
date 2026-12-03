@@ -123,7 +123,8 @@ const (
 //
 // Watch sources:
 //   - Node -> services whose merged service resources need node matching
-//   - AIMProfile  -> namespace profile events (name + source-model label + spec.aimId)
+//   - AIMProfile  -> namespace profile events (name + source-model label and
+//     its image + spec.aimId)
 //   - AIMClusterProfile -> cluster profile events fan out across all namespaces
 //   - AIMProfileCache -> downstream cache state
 //   - AIMModel / AIMClusterModel -> upstream model state for model-driven
@@ -598,11 +599,51 @@ func findServicesForProfile(c client.Client) handler.MapFunc {
 			collectServicesByField(ctx, c, requests, ServiceModelNameIndex, sourceModel, profile.Namespace)
 			collectServicesByField(ctx, c, requests, ServiceSelectorModelRefIndex, sourceModel, profile.Namespace)
 		}
+		addSourceModelImageRequests(ctx, c, requests, profile.Labels, profile.Namespace, profile.Namespace)
 		if profile.Spec.AimId != "" {
 			collectServicesByField(ctx, c, requests, ServiceSelectorAimIdIndex, profile.Spec.AimId, profile.Namespace)
 		}
 		return requestsFromSet(requests)
 	}
+}
+
+// addSourceModelImageRequests adds the services whose spec.model.image is
+// the image of the profile's source model. A service without a resolved
+// profile, for example one waiting for nodes for its allocation mode, is
+// found only this way when the profile's node counts change, because its
+// model does not change.
+//
+// profileNamespace is the namespace of a namespaced profile's source model;
+// namespace == "" widens the service lookup to all namespaces.
+func addSourceModelImageRequests(
+	ctx context.Context,
+	c client.Client,
+	requests map[types.NamespacedName]struct{},
+	profileLabels map[string]string,
+	profileNamespace, namespace string,
+) {
+	name := profileLabels[constants.LabelKeySourceModel]
+	if name == "" {
+		return
+	}
+	var (
+		model client.Object
+		image *string
+	)
+	if profileLabels[constants.LabelKeySourceModelScope] == constants.LabelValueSourceModelScopeCluster || profileNamespace == "" {
+		m := &aimv1alpha2.AIMClusterModel{}
+		model, image = m, &m.Spec.Image
+	} else {
+		m := &aimv1alpha2.AIMModel{}
+		model, image = m, &m.Spec.Image
+	}
+	if err := c.Get(ctx, types.NamespacedName{Name: name, Namespace: profileNamespace}, model); err != nil {
+		if !isNotFoundLike(err) {
+			log.FromContext(ctx).Error(err, "failed to fetch the source model for profile watch", "model", name)
+		}
+		return
+	}
+	collectServicesByField(ctx, c, requests, ServiceModelImageIndex, *image, namespace)
 }
 
 func findServicesForClusterProfile(c client.Client) handler.MapFunc {
@@ -621,6 +662,7 @@ func findServicesForClusterProfile(c client.Client) handler.MapFunc {
 			collectServicesByField(ctx, c, requests, ServiceModelNameIndex, sourceModel, "")
 			collectServicesByField(ctx, c, requests, ServiceSelectorModelRefIndex, sourceModel, "")
 		}
+		addSourceModelImageRequests(ctx, c, requests, profile.Labels, "", "")
 		if profile.Spec.AimId != "" {
 			collectServicesByField(ctx, c, requests, ServiceSelectorAimIdIndex, profile.Spec.AimId, "")
 		}
