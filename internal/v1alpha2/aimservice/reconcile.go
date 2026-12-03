@@ -680,6 +680,12 @@ func (obs ServiceObservation) getProfileHealth() controllerutils.ComponentHealth
 		}
 		if obs.serviceResourceMatchEvaluated && obs.serviceResourceMatchingNodes() == 0 {
 			health.State = constants.AIMStatusNotAvailable
+			if byAllocation := obs.serviceResourceMatchByAllocation(); obs.allocation.mode != "" &&
+				byAllocation.DevicePlugin+byAllocation.DRA > 0 {
+				health.Reason = aimv1alpha1.AIMServiceReasonNoNodesForAllocation
+				health.Message = noNodesForAllocationMessage(obs.profileName, obs.allocation, byAllocation, true)
+				return health
+			}
 			health.Reason = aimv1alpha1.AIMServiceReasonProfileNotReady
 			health.Message = fmt.Sprintf("No cluster nodes match profile %s with the service resource override", obs.profileName)
 			if obs.allocation.mode != "" {
@@ -691,7 +697,7 @@ func (obs ServiceObservation) getProfileHealth() controllerutils.ComponentHealth
 			!obs.allocationHasNodes() {
 			health.State = constants.AIMStatusNotAvailable
 			health.Reason = aimv1alpha1.AIMServiceReasonNoNodesForAllocation
-			health.Message = noNodesForAllocationMessage(obs.profileName, obs.allocation, obs.resolvedProfileStatus.MatchingNodesByAllocation)
+			health.Message = noNodesForAllocationMessage(obs.profileName, obs.allocation, obs.resolvedProfileStatus.MatchingNodesByAllocation, false)
 			return health
 		}
 		if obs.resourceMatchNodeErr != nil {
@@ -1271,6 +1277,15 @@ func (obs *ServiceObservation) serviceResourceMatchingNodes() int32 {
 		return obs.serviceResourceMatch.DRAMatchingNodes
 	}
 	return obs.serviceResourceMatch.MatchingNodes
+}
+
+// serviceResourceMatchByAllocation counts the nodes that fit the service
+// resource override, per allocation mode.
+func (obs *ServiceObservation) serviceResourceMatchByAllocation() *aimv1alpha2.AIMProfileMatchingNodes {
+	return &aimv1alpha2.AIMProfileMatchingNodes{
+		DevicePlugin: obs.serviceResourceMatch.MatchingNodes,
+		DRA:          obs.serviceResourceMatch.DRAMatchingNodes,
+	}
 }
 
 // allocationHasNodes reports whether a node can serve the profile with the

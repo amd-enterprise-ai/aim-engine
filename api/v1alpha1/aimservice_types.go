@@ -1006,6 +1006,7 @@ const (
 	AIMServiceReasonModelHasNoProfiles = "ModelHasNoProfiles"
 	// AIMServiceReasonNoNodesForAllocation indicates that the profile has
 	// matching nodes, but none for the service's accelerator allocation mode.
+	// With spec.resources, the nodes that fit the service's resources count.
 	AIMServiceReasonNoNodesForAllocation = "NoNodesForAllocation"
 	// AIMServiceReasonProfileRebound is emitted (Normal severity) when the
 	// resolver picks a different profile than the one currently recorded

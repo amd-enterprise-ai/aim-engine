@@ -430,9 +430,52 @@ func TestAllocationAvailable(t *testing.T) {
 	if allocationAvailable(devicePlugin, profileStatusWith(0, 2)) || !allocationAvailable(dra, profileStatusWith(0, 2)) {
 		t.Error("allocationAvailable does not follow the breakdown")
 	}
-	message := noNodesForAllocationMessage("p", devicePlugin, profileStatusWith(0, 2).MatchingNodesByAllocation)
+	message := noNodesForAllocationMessage("p", devicePlugin, profileStatusWith(0, 2).MatchingNodesByAllocation, false)
 	if !strings.Contains(message, "set acceleratorAllocation.mode to DRA") {
 		t.Errorf("message = %q, want a pointer to DRA", message)
+	}
+}
+
+// A service with spec.resources is matched against the nodes that fit its
+// resources, so it explains a missing allocation mode the same way.
+func TestProfileHealthWithResourceOverrideExplainsAllocation(t *testing.T) {
+	tests := []struct {
+		name        string
+		match       aimprofile.NodeMatchResult
+		wantReason  string
+		wantMessage string
+	}{
+		{
+			name:       "held by pods, DRA nodes fit",
+			match:      aimprofile.NodeMatchResult{MatchingNodes: 0, DRAMatchingNodes: 1},
+			wantReason: aimv1alpha1.AIMServiceReasonNoNodesForAllocation,
+			wantMessage: "with the service resource override and DevicePlugin allocation (device-plugin nodes: 0, DRA nodes: 1); " +
+				"the service moves to DRA allocation once its DevicePlugin pods have stopped",
+		},
+		{
+			name:        "no node fits either mode",
+			match:       aimprofile.NodeMatchResult{},
+			wantReason:  aimv1alpha1.AIMServiceReasonProfileNotReady,
+			wantMessage: "with the service resource override and DevicePlugin allocation",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := &aimv1alpha2.AIMService{ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"}}
+			service.Spec.Resources = &corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("16")}}
+			obs := draObservation(t, service)
+			obs.resolvedProfileStatus.Deployable = true
+			obs.allocation = allocationDecision{mode: aimv1alpha1.AcceleratorAllocationDevicePlugin, heldByPods: true}
+			obs.serviceResourceMatchEvaluated = true
+			obs.serviceResourceMatch = tt.match
+
+			health := obs.getProfileHealth()
+			if health.State != constants.AIMStatusNotAvailable || health.Reason != tt.wantReason ||
+				!strings.Contains(health.Message, tt.wantMessage) {
+				t.Errorf("profile health = %s %s: %q, want %s %s containing %q",
+					health.State, health.Reason, health.Message, constants.AIMStatusNotAvailable, tt.wantReason, tt.wantMessage)
+			}
+		})
 	}
 }
 

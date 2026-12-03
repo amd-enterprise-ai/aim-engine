@@ -240,17 +240,24 @@ func allocationAvailable(decision allocationDecision, status *aimv1alpha2.AIMPro
 
 // noNodesForAllocationMessage explains why a ready profile cannot serve the
 // service with its allocation mode, pointing to the mode that would.
+// byAllocation counts the nodes that fit the service resource override when
+// resourceOverride is set, else the profile's nodes.
 func noNodesForAllocationMessage(
 	profileName string,
 	decision allocationDecision,
 	byAllocation *aimv1alpha2.AIMProfileMatchingNodes,
+	resourceOverride bool,
 ) string {
 	var devicePlugin, dra int32
 	if byAllocation != nil {
 		devicePlugin, dra = byAllocation.DevicePlugin, byAllocation.DRA
 	}
-	message := fmt.Sprintf("No node can serve profile %s with %s allocation (device-plugin nodes: %d, DRA nodes: %d)",
-		profileName, decision.mode, devicePlugin, dra)
+	with := ""
+	if resourceOverride {
+		with = "the service resource override and "
+	}
+	message := fmt.Sprintf("No node can serve profile %s with %s%s allocation (device-plugin nodes: %d, DRA nodes: %d)",
+		profileName, with, decision.mode, devicePlugin, dra)
 	switch {
 	case decision.heldByPods:
 		other := aimv1alpha1.AcceleratorAllocationDRA
@@ -353,10 +360,7 @@ func decideServiceAllocation(obs *ServiceObservation) {
 	var nodes *aimv1alpha2.AIMProfileMatchingNodes
 	switch {
 	case obs.serviceResourceMatchEvaluated:
-		nodes = &aimv1alpha2.AIMProfileMatchingNodes{
-			DevicePlugin: obs.serviceResourceMatch.MatchingNodes,
-			DRA:          obs.serviceResourceMatch.DRAMatchingNodes,
-		}
+		nodes = obs.serviceResourceMatchByAllocation()
 	case obs.resolvedProfileStatus != nil:
 		nodes = obs.resolvedProfileStatus.MatchingNodesByAllocation
 	}
