@@ -116,7 +116,7 @@ func TestMatchingWithoutAMDGPUDRADevicesIsUnchanged(t *testing.T) {
 	for _, cluster := range clusters {
 		t.Run(cluster.name, func(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(cluster.scheme).WithObjects(cluster.objects...).Build()
-			inventory, err := ListNodeInventory(context.Background(), c)
+			inventory, err := ListNodeInventory(context.Background(), c, true)
 			if err != nil || inventory.DRAErr != nil {
 				t.Fatalf("ListNodeInventory() error = %v, DRAErr = %v", err, inventory.DRAErr)
 			}
@@ -163,7 +163,7 @@ func TestListNodeInventoryKeepsNodesWhenDRADevicesCannotBeRead(t *testing.T) {
 				}).
 				Build()
 
-			inventory, err := ListNodeInventory(context.Background(), c)
+			inventory, err := ListNodeInventory(context.Background(), c, true)
 			if err != nil {
 				t.Fatalf("ListNodeInventory() error = %v, want only DRAErr", err)
 			}

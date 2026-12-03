@@ -33,7 +33,9 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
@@ -111,6 +113,38 @@ func TestBuildNodeInventoryNodeWithoutDevicesIsADRANode(t *testing.T) {
 	}
 }
 
+func TestListNodeInventoryWhenDRAAPINotServed(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := resourcev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node"}}
+	slice := amdSlice("node-gpus", "node", "node", 1, amdDevice("gpu-0", "0x74a1", "amdgpu", ""))
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(node, &slice).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, c client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*corev1.NodeList); !ok {
+					t.Errorf("listed %T, want only nodes when resource.k8s.io/v1 is not served", list)
+				}
+				return c.List(ctx, list, opts...)
+			},
+		}).
+		Build()
+
+	inventory, err := ListNodeInventory(context.Background(), c, false)
+	if err != nil {
+		t.Fatalf("ListNodeInventory() error = %v", err)
+	}
+	if len(inventory.Nodes) != 1 || inventory.DRADevices != nil || inventory.DRAErr != nil {
+		t.Errorf("inventory = %+v, want one node and no DRA devices", inventory)
+	}
+}
+
 func TestListNodeInventoryWithoutResourceAPI(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -119,7 +153,7 @@ func TestListNodeInventoryWithoutResourceAPI(t *testing.T) {
 	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: "node"}}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(node).Build()
 
-	inventory, err := ListNodeInventory(context.Background(), c)
+	inventory, err := ListNodeInventory(context.Background(), c, true)
 	if err != nil {
 		t.Fatalf("ListNodeInventory() error = %v, want none when resource.k8s.io is unavailable", err)
 	}
@@ -188,7 +222,7 @@ func TestMatchProfileNodesDRANodeWithExtendedResourceMapping(t *testing.T) {
 			}
 			c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(node, &slice, class).Build()
 
-			inventory, err := ListNodeInventory(context.Background(), c)
+			inventory, err := ListNodeInventory(context.Background(), c, true)
 			if err != nil {
 				t.Fatal(err)
 			}

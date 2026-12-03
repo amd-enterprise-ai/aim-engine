@@ -64,6 +64,10 @@ type AIMClusterProfileReconciler struct {
 	// KServe namespace.
 	LLMInferenceService serving.LLMInferenceServiceSupport
 
+	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1,
+	// detected once at startup. The DRA watches and lists run only when it does.
+	DRAAPIServed bool
+
 	reconciler controllerutils.DomainReconciler[
 		*aimv1alpha2.AIMClusterProfile,
 		*aimv1alpha2.AIMProfileStatus,
@@ -109,6 +113,7 @@ func (r *AIMClusterProfileReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 
 	r.reconciler = &aimprofile.ClusterProfileReconciler{
+		DRAAPIServed:        r.DRAAPIServed,
 		Client:              mgr.GetClient(),
 		Scheme:              r.Scheme,
 		ProjectionMode:      r.ProjectionMode,
@@ -219,6 +224,6 @@ func (r *AIMClusterProfileReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.LLMInferenceService.Enabled {
 		b = b.Owns(&kservev1alpha2.LLMInferenceServiceConfig{})
 	}
-	b = utils.WatchAMDGPUDRAInventory(b, mgr.GetRESTMapper(), nodeHandler)
+	b = utils.WatchAMDGPUDRAInventory(b, r.DRAAPIServed, nodeHandler)
 	return b.Named(clusterProfileControllerName).Complete(r)
 }

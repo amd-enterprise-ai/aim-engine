@@ -130,14 +130,20 @@ const (
 //     services (status.managedProfiles drives downstream profile readiness).
 //   - AIMRuntimeConfig / AIMClusterRuntimeConfig -> services that read the
 //     merged runtime config (routing, label propagation).
-func RegisterWatches(ctx context.Context, mgr manager.Manager, b *builder.Builder, c client.Client) (*builder.Builder, error) {
+func RegisterWatches(
+	ctx context.Context,
+	mgr manager.Manager,
+	b *builder.Builder,
+	c client.Client,
+	draAPIServed bool,
+) (*builder.Builder, error) {
 	if err := registerServiceIndexes(ctx, mgr); err != nil {
 		return nil, err
 	}
 
 	// Services with resource overrides match nodes themselves, so the DRA
 	// inventory changes which nodes match, like node changes.
-	b = utils.WatchAMDGPUDRAInventory(b, mgr.GetRESTMapper(), handler.EnqueueRequestsFromMapFunc(findServicesForResourceNodeChange(c)))
+	b = utils.WatchAMDGPUDRAInventory(b, draAPIServed, handler.EnqueueRequestsFromMapFunc(findServicesForResourceNodeChange(c)))
 	return b.
 		Watches(
 			&corev1.Node{},

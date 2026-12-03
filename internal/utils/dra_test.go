@@ -23,9 +23,14 @@
 package utils
 
 import (
+	"errors"
 	"testing"
 
 	resourcev1 "k8s.io/api/resource/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/discovery"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 
@@ -59,5 +64,38 @@ func TestAMDGPUExtendedResourceClassPredicate(t *testing.T) {
 	}
 	if !p.Delete(event.DeleteEvent{Object: class(constants.AMDGPUResourceName)}) {
 		t.Error("deleting a class that maps amd.com/gpu is filtered out")
+	}
+}
+
+type groupVersionDiscovery struct {
+	discovery.ServerResourcesInterface
+	err error
+}
+
+func (d groupVersionDiscovery) ServerResourcesForGroupVersion(groupVersion string) (*metav1.APIResourceList, error) {
+	if d.err != nil {
+		return nil, d.err
+	}
+	return &metav1.APIResourceList{GroupVersion: groupVersion}, nil
+}
+
+func TestDRAAPIServed(t *testing.T) {
+	unavailable := errors.New("connection refused")
+	for _, tc := range []struct {
+		name       string
+		err        error
+		wantServed bool
+		wantErr    error
+	}{
+		{name: "served", wantServed: true},
+		{name: "not served", err: apierrors.NewNotFound(schema.GroupResource{}, "")},
+		{name: "discovery fails", err: unavailable, wantErr: unavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			served, err := DRAAPIServed(groupVersionDiscovery{err: tc.err})
+			if served != tc.wantServed || !errors.Is(err, tc.wantErr) || (err == nil) != (tc.wantErr == nil) {
+				t.Errorf("DRAAPIServed() = %v, %v; want %v, %v", served, err, tc.wantServed, tc.wantErr)
+			}
+		})
 	}
 }
