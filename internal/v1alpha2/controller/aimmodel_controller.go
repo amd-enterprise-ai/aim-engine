@@ -70,6 +70,10 @@ type AIMModelReconciler struct {
 	Recorder  record.EventRecorder
 	Clientset kubernetes.Interface
 
+	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1,
+	// detected once at startup. The DRA watches and lists run only when it does.
+	DRAAPIServed bool
+
 	reconciler controllerutils.DomainReconciler[
 		*aimv1alpha2.AIMModel,
 		*aimv1alpha1.AIMModelStatus,
@@ -186,7 +190,7 @@ func (r *AIMModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 
 	r.Recorder = mgr.GetEventRecorderFor("aim-" + modelControllerName + "-controller")
-	r.reconciler = &aimmodel.ModelReconciler{Clientset: r.Clientset}
+	r.reconciler = &aimmodel.ModelReconciler{Clientset: r.Clientset, DRAAPIServed: r.DRAAPIServed}
 	r.pipeline = controllerutils.Pipeline[
 		*aimv1alpha2.AIMModel,
 		*aimv1alpha1.AIMModelStatus,
@@ -268,7 +272,7 @@ func (r *AIMModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			builder.WithPredicates(predicate.NewPredicateFuncs(hasDirectModelOwnerAnnotations)),
 		).
 		WithOptions(controller.Options{MaxConcurrentReconciles: modelMaxConcurrentReconciles})
-	b = utils.WatchAMDGPUDRAInventory(b, mgr.GetRESTMapper(), handler.EnqueueRequestsFromMapFunc(r.findModelsForNodeChange))
+	b = utils.WatchAMDGPUDRAInventory(b, r.DRAAPIServed, handler.EnqueueRequestsFromMapFunc(r.findModelsForNodeChange))
 	return b.Named(modelControllerName).Complete(r)
 }
 

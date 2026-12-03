@@ -1514,7 +1514,7 @@ func newProfileRuntimePipelineFixture(
 		WithObjects(append([]client.Object{service, clusterProfile}, extra...)...).
 		Build()
 	recorder := record.NewFakeRecorder(20)
-	reconciler := &ProfileServiceReconciler{Scheme: scheme, Recorder: recorder}
+	reconciler := &ProfileServiceReconciler{Scheme: scheme, Recorder: recorder, DRAAPIServed: true}
 	pipeline := &profileRuntimeTestPipeline{
 		Client:         c,
 		StatusClient:   c.Status(),

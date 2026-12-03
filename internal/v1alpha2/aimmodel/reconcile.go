@@ -80,6 +80,10 @@ func AnnotationModelNamespace() string { return annotationModelNamespace }
 
 type ModelReconciler struct {
 	Clientset kubernetes.Interface
+
+	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1. Node
+	// matching lists the DRA devices only when it does.
+	DRAAPIServed bool
 }
 
 type managedProfile struct {
@@ -187,7 +191,7 @@ func (r *ModelReconciler) FetchRemoteState(
 
 	}
 	if model.Spec.Image != "" || model.Spec.ModelID != "" {
-		nodes, nodeErr := aimprofile.ListNodeInventory(ctx, c)
+		nodes, nodeErr := aimprofile.ListNodeInventory(ctx, c, r.DRAAPIServed)
 		result.nodes = controllerutils.FetchResult[aimprofile.NodeInventory]{Value: nodes, Error: nodeErr}
 	}
 	profiles, err := listManagedNamespaceProfiles(ctx, c, model.Namespace, string(model.UID))

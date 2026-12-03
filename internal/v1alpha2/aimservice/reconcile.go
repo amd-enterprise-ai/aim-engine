@@ -87,6 +87,10 @@ type ProfileServiceReconciler struct {
 	// OpenTelemetryCollectorServed reports whether the cluster serves the
 	// OpenTelemetryCollector API, detected once at startup.
 	OpenTelemetryCollectorServed bool
+
+	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1. Node
+	// matching lists the DRA devices only when it does.
+	DRAAPIServed bool
 }
 
 // GetApplyOptions returns apply options derived from the merged
@@ -874,7 +878,7 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 		// ComposeState can evaluate the final service footprint, and an
 		// oversized base default doesn't block a smaller, valid service.
 		if service.Spec.Resources != nil && aimprofile.HasProfileAcceleratorRequirement(*resourceMatchSpec) {
-			inventory, err := aimprofile.ListNodeInventory(ctx, c)
+			inventory, err := aimprofile.ListNodeInventory(ctx, c, r.DRAAPIServed)
 			if err != nil {
 				result.resourceMatchNodeErr = err
 			} else {

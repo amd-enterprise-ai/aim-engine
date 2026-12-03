@@ -65,6 +65,7 @@ import (
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
+	"github.com/amd-enterprise-ai/aim-engine/internal/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha1/aimservice"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/serving"
 	// +kubebuilder:scaffold:imports
@@ -262,6 +263,20 @@ func main() {
 		Deduplicate: true,
 	})
 
+	discoveryClient, err := discovery.NewDiscoveryClientForConfig(restConfig)
+	if err != nil {
+		setupLog.Error(err, "unable to create discovery client")
+		os.Exit(1)
+	}
+	// The cache and the DRA watches need the same answer: the cache fails to
+	// start with an entry for a kind the cluster does not serve.
+	draAPIServed, err := utils.DRAAPIServed(discoveryClient)
+	if err != nil {
+		setupLog.Error(err, "unable to detect DRA support")
+		os.Exit(1)
+	}
+	setupLog.Info("Resolved DRA API support", "groupVersion", resourcev1.SchemeGroupVersion.String(), "served", draAPIServed)
+
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:  scheme,
 		Metrics: metricsServerOptions,
@@ -277,7 +292,7 @@ func main() {
 		// on demand, but their edits do not create a live watch event.
 		// Deployments are scoped the same way: the operator only reads predictor
 		// Deployments, which KServe labels with their InferenceService's labels.
-		Cache:                  cacheOptions(),
+		Cache:                  cacheOptions(draAPIServed),
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
@@ -299,11 +314,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	discoveryClient, err := discovery.NewDiscoveryClientForConfig(mgr.GetConfig())
-	if err != nil {
-		setupLog.Error(err, "unable to create discovery client")
-		os.Exit(1)
-	}
 	llmInferenceService, err := resolveLLMInferenceServiceSupport(
 		discoveryClient, enableLLMInferenceService, kserveNamespace,
 	)
@@ -316,7 +326,7 @@ func main() {
 		"enabled", llmInferenceService.Enabled,
 		"kserveNamespace", llmInferenceService.KServeNamespace)
 
-	if err := setupControllers(mgr, runtimeProjectionMode, llmInferenceService); err != nil {
+	if err := setupControllers(mgr, runtimeProjectionMode, llmInferenceService, draAPIServed); err != nil {
 		setupLog.Error(err, "unable to set up controllers")
 		os.Exit(1)
 	}
@@ -342,6 +352,7 @@ func setupControllers(
 	mgr ctrl.Manager,
 	runtimeProjectionMode aimv1alpha2.RuntimeProjectionMode,
 	llmInferenceService serving.LLMInferenceServiceSupport,
+	draAPIServed bool,
 ) error {
 	// Create Kubernetes clientset for controllers that need direct API access (e.g., registry operations)
 	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
@@ -393,6 +404,7 @@ func setupControllers(
 		"served", otelCollectorServed)
 
 	if err := (&sharedcontroller.AIMServiceReconciler{
+		DRAAPIServed:                 draAPIServed,
 		Client:                       mgr.GetClient(),
 		Scheme:                       mgr.GetScheme(),
 		Clientset:                    clientset,
@@ -402,6 +414,7 @@ func setupControllers(
 		return fmt.Errorf("AIMService: %w", err)
 	}
 	if err := (&v1alpha2controller.AIMProfileReconciler{
+		DRAAPIServed:        draAPIServed,
 		Client:              mgr.GetClient(),
 		Scheme:              mgr.GetScheme(),
 		Clientset:           clientset,
@@ -411,6 +424,7 @@ func setupControllers(
 		return fmt.Errorf("AIMProfile: %w", err)
 	}
 	if err := (&v1alpha2controller.AIMClusterProfileReconciler{
+		DRAAPIServed:        draAPIServed,
 		Client:              mgr.GetClient(),
 		Scheme:              mgr.GetScheme(),
 		Clientset:           clientset,
@@ -427,16 +441,18 @@ func setupControllers(
 		return fmt.Errorf("AIMProfileCache: %w", err)
 	}
 	if err := (&v1alpha2controller.AIMModelReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Clientset: clientset,
+		DRAAPIServed: draAPIServed,
+		Client:       mgr.GetClient(),
+		Scheme:       mgr.GetScheme(),
+		Clientset:    clientset,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("AIMModel: %w", err)
 	}
 	if err := (&v1alpha2controller.AIMClusterModelReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Clientset: clientset,
+		DRAAPIServed: draAPIServed,
+		Client:       mgr.GetClient(),
+		Scheme:       mgr.GetScheme(),
+		Clientset:    clientset,
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("AIMClusterModel: %w", err)
 	}
@@ -491,18 +507,22 @@ func resolveLLMInferenceServiceSupport(
 	return support, nil
 }
 
-func cacheOptions() cache.Options {
+// cacheOptions scopes the manager's informers. The ResourceSlice entry is
+// added only when the cluster serves resource.k8s.io/v1: the cache resolves
+// every entry's kind when it starts.
+func cacheOptions(draAPIServed bool) cache.Options {
 	managedByAIM := labels.SelectorFromSet(labels.Set{
 		constants.LabelK8sManagedBy: constants.LabelValueManagedBy,
 	})
-	return cache.Options{
-		ByObject: map[client.Object]cache.ByObject{
-			&corev1.ConfigMap{}:  {Label: managedByAIM},
-			&appsv1.Deployment{}: {Label: managedByAIM},
-			// Node matching reads only the AMD GPU DRA driver's slices.
-			&resourcev1.ResourceSlice{}: {
-				Field: fields.OneTermEqualSelector(resourcev1.ResourceSliceSelectorDriver, constants.AMDGPUDRADriverName),
-			},
-		},
+	byObject := map[client.Object]cache.ByObject{
+		&corev1.ConfigMap{}:  {Label: managedByAIM},
+		&appsv1.Deployment{}: {Label: managedByAIM},
 	}
+	if draAPIServed {
+		// Node matching reads only the AMD GPU DRA driver's slices.
+		byObject[&resourcev1.ResourceSlice{}] = cache.ByObject{
+			Field: fields.OneTermEqualSelector(resourcev1.ResourceSliceSelectorDriver, constants.AMDGPUDRADriverName),
+		}
+	}
+	return cache.Options{ByObject: byObject}
 }
