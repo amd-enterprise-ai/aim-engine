@@ -37,6 +37,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -813,7 +814,7 @@ func assertInitialProfileRuntimePlan(
 
 	var runtime *kservev1alpha1.ServingRuntime
 	var configMap *corev1.ConfigMap
-	for _, obj := range plan.GetToApplyWithoutOwnerRef() {
+	for _, obj := range projectionApplies(t, plan.GetToApplyAs()) {
 		switch typed := obj.(type) {
 		case *kservev1alpha1.ServingRuntime:
 			runtime = typed
@@ -896,9 +897,24 @@ func assertStaleProfileRuntimePlan(
 	if !planAppliesType[*gatewayapiv1.HTTPRoute](stalePlan.GetToApply()) {
 		t.Fatal("stale runtime projection must defer only the InferenceService, not independent HTTPRoute planning")
 	}
-	if got := len(stalePlan.GetToApplyWithoutOwnerRef()); got != 0 {
+	if got := len(stalePlan.GetToApplyWithoutOwnerRef()) + len(stalePlan.GetToApplyAs()); got != 0 {
 		t.Fatalf("AIMService must leave stale existing projection repair to its projection controller, got %d applies", got)
 	}
+}
+
+// projectionApplies returns the objects planned under the runtime projection's
+// field manager, and fails for objects planned under another one.
+func projectionApplies(t *testing.T, applies []controllerutils.FieldManagerApply) []client.Object {
+	t.Helper()
+	objects := make([]client.Object, 0, len(applies))
+	for _, apply := range applies {
+		if apply.FieldManager != constants.FieldManagerRuntimeProjection {
+			t.Errorf("%T %s applied under field manager %q, want %q", apply.Object, apply.Object.GetName(),
+				apply.FieldManager, constants.FieldManagerRuntimeProjection)
+		}
+		objects = append(objects, apply.Object)
+	}
+	return objects
 }
 
 func assertStaleProfileRuntimeOwnerUID(
@@ -1488,6 +1504,7 @@ func newProfileRuntimePipelineFixture(
 	t *testing.T,
 	service *aimv1alpha2.AIMService,
 	clusterProfile *aimv1alpha2.AIMClusterProfile,
+	extra ...client.Object,
 ) (client.Client, *profileRuntimeTestPipeline) {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -1498,6 +1515,7 @@ func newProfileRuntimePipelineFixture(
 		aimv1alpha2.AddToScheme,
 		kservev1alpha1.AddToScheme,
 		servingv1beta1.AddToScheme,
+		resourcev1.AddToScheme,
 		gatewayapiv1.Install,
 	} {
 		if err := addToScheme(scheme); err != nil {
@@ -1508,10 +1526,10 @@ func newProfileRuntimePipelineFixture(
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&aimv1alpha2.AIMService{}).
-		WithObjects(service, clusterProfile).
+		WithObjects(append([]client.Object{service, clusterProfile}, extra...)...).
 		Build()
 	recorder := record.NewFakeRecorder(20)
-	reconciler := &ProfileServiceReconciler{Scheme: scheme, Recorder: recorder}
+	reconciler := &ProfileServiceReconciler{Scheme: scheme, Recorder: recorder, DRAAPIServed: true}
 	pipeline := &profileRuntimeTestPipeline{
 		Client:         c,
 		StatusClient:   c.Status(),

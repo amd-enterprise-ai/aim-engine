@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -109,6 +110,60 @@ func RuntimeName(profileName string) string {
 		utils.WithMaxLength(utils.MaxKubernetesNameLength),
 	)
 	return name
+}
+
+// DRARuntimeName returns the name of the namespaced ServingRuntime that
+// AIMServices allocating GPUs through DRA reference for a profile. It is the
+// profile's runtime without the device-plugin GPU request and node affinity:
+// the service's ResourceClaim requests the GPUs and decides placement. The
+// InferenceService can't drop the request from the profile's runtime itself:
+// KServe merges the model container into the runtime container with a
+// strategic merge patch (MergeContainerWithPatch), which can override
+// amd.com/gpu but not remove it. Unlike RuntimeName and ModelSlugRuntimeName
+// it is never projected eagerly, because on its own it does not describe a
+// pod that gets a GPU.
+//
+// The name also hashes the profile fields the service's device request is
+// derived from. When they change, the profile gets a new DRA runtime, and the
+// InferenceService switches runtime and ResourceClaimTemplate in one rollout;
+// the old runtime is no longer projected, so pods of the old request keep it.
+// The runtime of an earlier request stays until its profile is deleted.
+func DRARuntimeName(profileName string, spec aimv1alpha2.AIMProfileSpecCommon) string {
+	name, _ := utils.GenerateDerivedName(
+		[]string{runtimeNameStem, profileName, "dra"},
+		utils.WithHashSource(profileName, "dra", draDeviceRequestKey(spec)),
+		utils.WithMaxLength(utils.MaxKubernetesNameLength),
+	)
+	return name
+}
+
+// draDeviceRequestKey covers the profile fields the DRA device request is
+// derived from: the accelerator type, vendor, model, count and partitioning
+// mode, and the accelerator resources the profile sets.
+func draDeviceRequestKey(spec aimv1alpha2.AIMProfileSpecCommon) string {
+	parts := []string{
+		string(spec.AcceleratorType),
+		string(spec.AcceleratorVendor),
+		strings.ToUpper(spec.AcceleratorModel),
+		fmt.Sprint(spec.AcceleratorCount),
+		spec.AcceleratorPartitioningMode,
+	}
+	if spec.Resources != nil {
+		for _, list := range []struct {
+			kind      string
+			resources corev1.ResourceList
+		}{{"requests", spec.Resources.Requests}, {"limits", spec.Resources.Limits}} {
+			for _, name := range slices.Sorted(maps.Keys(list.resources)) {
+				switch name {
+				case corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage:
+					continue
+				}
+				quantity := list.resources[name]
+				parts = append(parts, list.kind+":"+string(name)+"="+quantity.String())
+			}
+		}
+	}
+	return strings.Join(parts, "/")
 }
 
 // ModelSlug derives the portable, vendor-independent slug used to name the

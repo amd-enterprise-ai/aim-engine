@@ -25,7 +25,7 @@
       {
         "NodeName": "mixed",
         "Reasons": [
-          "node carries more than one GPU model (label \"feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU\"): device-plugin scheduling cannot choose which model a pod receives, so GPU workloads are not scheduled onto this node"
+          "node carries more than one GPU model (label \"feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU\"): device-plugin scheduling cannot choose which model a pod receives, so GPU workloads are not scheduled onto this node; install the AMD GPU DRA driver on this node to serve it through DRA allocation"
         ]
       }
     ],

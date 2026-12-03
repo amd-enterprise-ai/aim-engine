@@ -34,6 +34,7 @@ import (
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/client-go/kubernetes"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
@@ -467,6 +468,16 @@ func inferenceServicePodsHealth(
 		}, true
 	}
 
+	if refusal, refused := resourceClaimRefusal(ctx, clientset, pods); refused {
+		return controllerutils.ComponentHealth{
+			Component:      "InferenceServicePods",
+			State:          constants.AIMStatusFailed,
+			Reason:         aimv1alpha1.AIMServiceReasonPodCreationFailed,
+			Message:        "A predictor pod cannot get its ResourceClaim: " + refusal,
+			DependencyType: controllerutils.DependencyTypeDownstream,
+		}, true
+	}
+
 	// Predictor pods are a downstream resource the AIMService owns (controller →
 	// InferenceService → Deployment → pod), not a user-referenced upstream. The
 	// shared pod inspector classifies an unpullable image as a
@@ -478,6 +489,99 @@ func inferenceServicePodsHealth(
 	return controllerutils.DemoteUpstreamDependencyErrors(pods.ToComponentHealthWithContext(
 		ctx, clientset, "InferenceServicePods", controllerutils.GetPodsHealth,
 	)), true
+}
+
+// PodEventReasonFailedResourceClaimCreation is the reason of the pod event the
+// resource claim controller emits when it cannot create a pod's ResourceClaim
+// from its template, for example because a quota refuses it.
+const PodEventReasonFailedResourceClaimCreation = "FailedResourceClaimCreation"
+
+// resourceClaimRefusal returns the latest FailedResourceClaimCreation event of
+// a Pending predictor pod whose ResourceClaims don't all exist yet, while no
+// predictor pod is ready. Such a pod never starts, and unlike a pod that the
+// ReplicaSet cannot create, nothing but the pod's events reports why.
+func resourceClaimRefusal(
+	ctx context.Context,
+	clientset kubernetes.Interface,
+	pods *controllerutils.FetchResult[*corev1.PodList],
+) (string, bool) {
+	if clientset == nil || !pods.OK() || pods.Value == nil {
+		return "", false
+	}
+	for i := range pods.Value.Items {
+		if podReady(&pods.Value.Items[i]) {
+			return "", false
+		}
+	}
+	for i := range pods.Value.Items {
+		pod := &pods.Value.Items[i]
+		if pod.DeletionTimestamp != nil || pod.Status.Phase != corev1.PodPending || !podMissingResourceClaims(pod) {
+			continue
+		}
+		events, err := clientset.CoreV1().Events(pod.Namespace).List(ctx, metav1.ListOptions{
+			FieldSelector: fields.Set{
+				"involvedObject.uid": string(pod.UID),
+				"reason":             PodEventReasonFailedResourceClaimCreation,
+			}.String(),
+		})
+		if err != nil {
+			continue
+		}
+		var latest *corev1.Event
+		for j := range events.Items {
+			event := &events.Items[j]
+			if event.InvolvedObject.UID != pod.UID || event.Reason != PodEventReasonFailedResourceClaimCreation {
+				continue
+			}
+			if latest == nil || eventTime(event).After(eventTime(latest)) {
+				latest = event
+			}
+		}
+		if latest != nil {
+			return fmt.Sprintf("pod %s: %s", pod.Name, latest.Message), true
+		}
+	}
+	return "", false
+}
+
+// podMissingResourceClaims reports whether a pod claims from a template whose
+// ResourceClaim has not been created yet.
+func podMissingResourceClaims(pod *corev1.Pod) bool {
+	for _, claim := range pod.Spec.ResourceClaims {
+		if claim.ResourceClaimTemplateName == nil {
+			continue
+		}
+		created := slices.ContainsFunc(pod.Status.ResourceClaimStatuses, func(status corev1.PodResourceClaimStatus) bool {
+			return status.Name == claim.Name && status.ResourceClaimName != nil
+		})
+		if !created {
+			return true
+		}
+	}
+	return false
+}
+
+func podReady(pod *corev1.Pod) bool {
+	for _, cond := range pod.Status.Conditions {
+		if cond.Type == corev1.PodReady {
+			return cond.Status == corev1.ConditionTrue
+		}
+	}
+	return false
+}
+
+// eventTime is when an event last occurred.
+func eventTime(event *corev1.Event) time.Time {
+	switch {
+	case event.Series != nil:
+		return event.Series.LastObservedTime.Time
+	case !event.LastTimestamp.IsZero():
+		return event.LastTimestamp.Time
+	case !event.EventTime.IsZero():
+		return event.EventTime.Time
+	default:
+		return event.CreationTimestamp.Time
+	}
 }
 
 // withoutDeletedFailedPods drops the predictor pods that failed while being

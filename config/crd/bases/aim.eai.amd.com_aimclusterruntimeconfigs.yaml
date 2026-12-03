@@ -48,6 +48,21 @@ spec:
             description: AIMClusterRuntimeConfigSpec defines cluster-wide defaults
               for AIM resources.
             properties:
+              acceleratorAllocation:
+                description: |-
+                  AcceleratorAllocation selects how inference pods request GPUs: as
+                  device-plugin resources such as amd.com/gpu, or through Dynamic Resource
+                  Allocation (DRA). Services served as an LLMInferenceService use the
+                  device plugin.
+                properties:
+                  mode:
+                    description: Mode is Auto (the default), DRA or DevicePlugin.
+                    enum:
+                    - Auto
+                    - DRA
+                    - DevicePlugin
+                    type: string
+                type: object
               adapterRuntime:
                 description: |-
                   AdapterRuntime configures LoRA adapter capacity for inference containers.
@@ -1983,6 +1998,21 @@ spec:
             description: AIMClusterRuntimeConfigSpec defines cluster-wide defaults
               for AIM resources.
             properties:
+              acceleratorAllocation:
+                description: |-
+                  AcceleratorAllocation selects how inference pods request GPUs: as
+                  device-plugin resources such as amd.com/gpu, or through Dynamic Resource
+                  Allocation (DRA). Services served as an LLMInferenceService use the
+                  device plugin.
+                properties:
+                  mode:
+                    description: Mode is Auto (the default), DRA or DevicePlugin.
+                    enum:
+                    - Auto
+                    - DRA
+                    - DevicePlugin
+                    type: string
+                type: object
               adapterRuntime:
                 description: |-
                   AdapterRuntime configures LoRA adapter capacity for inference containers.

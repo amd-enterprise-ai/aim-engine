@@ -688,6 +688,14 @@ type AIMServiceStatus struct {
 	// +optional
 	ResolvedProfile *AIMResolvedReference `json:"resolvedProfile,omitempty"`
 
+	// AcceleratorAllocation is the allocation mode decided for the service:
+	// DRA or DevicePlugin. Its inference pods use the mode once its
+	// InferenceService has rolled out with it; while no node has the mode, or
+	// during the rollout, pods of the previous mode can still run. Unset for
+	// services whose profile needs no GPUs.
+	// +optional
+	AcceleratorAllocation AcceleratorAllocationMode `json:"acceleratorAllocation,omitempty"`
+
 	// Cache captures cache-related status for this service.
 	// +optional
 	Cache *AIMServiceCacheStatus `json:"cache,omitempty"`
@@ -887,7 +895,8 @@ const (
 	AIMServiceReasonRuntimeScaling  = "RuntimeScaling"
 	// AIMServiceReasonPodCreationFailed indicates that the predictor
 	// Deployment cannot create a Pod because the API server or an admission
-	// policy refuses it (for example a LimitRange or ResourceQuota violation).
+	// policy refuses it (for example a LimitRange or ResourceQuota violation),
+	// or that the ResourceClaim of a DRA pod cannot be created.
 	AIMServiceReasonPodCreationFailed = "PodCreationFailed"
 
 	// AIMServiceReasonRolloutInProgress indicates the predictor is rolling out a
@@ -935,6 +944,11 @@ const (
 	// without metricNames, so the collector sidecar forwards none of the
 	// metrics that the query reads (PodMetricsForwarded=False).
 	AIMServiceReasonQueryMetricsNotListed = "QueryMetricsNotListed"
+	// AIMServiceReasonAcceleratorAllocationUnsupported indicates an
+	// acceleratorAllocation.mode the service sets but cannot use, such as DRA
+	// on a service served as an LLMInferenceService, with a non-AMD GPU
+	// profile, or with amd.com/gpu in spec.resources.
+	AIMServiceReasonAcceleratorAllocationUnsupported = "AcceleratorAllocationUnsupported"
 
 	// Scale-from-zero activation signal (ActivationMetricAvailable).
 	// AIMServiceReasonActivationMetricAvailable indicates the HPA reports the
@@ -990,6 +1004,10 @@ const (
 	// AIMServiceReasonModelHasNoProfiles indicates the AIMModel or
 	// AIMClusterModel the service resolves through produces no AIMProfiles.
 	AIMServiceReasonModelHasNoProfiles = "ModelHasNoProfiles"
+	// AIMServiceReasonNoNodesForAllocation indicates that the profile has
+	// matching nodes, but none for the service's accelerator allocation mode.
+	// With spec.resources, the nodes that fit the service's resources count.
+	AIMServiceReasonNoNodesForAllocation = "NoNodesForAllocation"
 	// AIMServiceReasonProfileRebound is emitted (Normal severity) when the
 	// resolver picks a different profile than the one currently recorded
 	// in status.resolvedProfile. Carries the previous and new profile

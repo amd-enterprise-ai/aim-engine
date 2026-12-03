@@ -40,6 +40,7 @@ The operator runs with a ClusterRole (`aim-engine-manager-role`) that grants:
 - Create/manage Gateway API HTTPRoutes
 - Read storage classes
 - Read DRA ResourceSlices and DeviceClasses (`resource.k8s.io`), to see GPUs published by the AMD GPU DRA driver and whether a DeviceClass serves `amd.com/gpu` requests from them. The operator caches only the ResourceSlices of the `gpu.amd.com` driver.
+- Create/manage DRA ResourceClaimTemplates (`resource.k8s.io`), one per AIMService that allocates GPUs through DRA
 
 ### Helper Roles
 
@@ -84,6 +85,26 @@ To run inference pods in such a namespace, see [Restricted Pod Security](../guid
 
 Users with `aimruntimeconfig-editor` or `aimruntimeconfig-admin` have the same control as AIMService authors. A namespace AIMRuntimeConfig sets the security contexts of the services in its namespace that use it and do not set their own. `aimclusterruntimeconfig-editor` and `aimclusterruntimeconfig-admin` do the same for all namespaces.
 :::
+
+## GPU Quotas
+
+An AIMService that allocates GPUs through DRA (see [Accelerator allocation](../concepts/runtime-config.md#accelerator-allocation)) doesn't request `amd.com/gpu`. Kubernetes charges its ResourceClaims to quota on the DeviceClass, `gpu.amd.com.deviceclass.resource.k8s.io/devices`. Only while the DeviceClass maps `amd.com/gpu` (`extendedResourceName: amd.com/gpu`) does it also charge them to `requests.amd.com/gpu`. To limit the GPUs of a namespace, set both:
+
+```yaml
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: gpus
+  namespace: team-a
+spec:
+  hard:
+    requests.amd.com/gpu: "8"
+    gpu.amd.com.deviceclass.resource.k8s.io/devices: "8"
+```
+
+Without the mapping, the two limits are separate: a namespace with both can use up to 16 GPUs, 8 through the device plugin and 8 through DRA, and quota on the DeviceClass is the only control for DRA devices. With the mapping, DRA claims count against both limits, so the namespace gets at most 8 GPUs. When a quota refuses the ResourceClaim of a DRA pod, the service is `Failed` with the reason `PodCreationFailed`, and its `InferenceServicePodsReady` condition gives the quota message.
+
+Setting `acceleratorAllocation.mode: DevicePlugin` in the cluster runtime config is not: a namespace `AIMRuntimeConfig` and the AIMService itself take precedence over it, so whoever can edit either can set `DRA`.
 
 ## Inference Route Hostnames
 

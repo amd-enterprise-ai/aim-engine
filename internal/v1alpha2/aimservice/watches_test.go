@@ -316,6 +316,7 @@ func newWatchTestClient(t *testing.T, scheme *runtime.Scheme, objs ...client.Obj
 			return names
 		}).
 		WithIndex(&aimv1alpha2.AIMService{}, ServiceResolvedProfileIndex, indexServiceResolvedProfile).
+		WithIndex(&aimv1alpha2.AIMService{}, ServiceModelImageIndex, indexServiceModelImage).
 		WithIndex(&aimv1alpha1.AIMArtifact{}, aimv1alpha1.ArtifactParentIndexKey, func(obj client.Object) []string {
 			artifact, ok := obj.(*aimv1alpha1.AIMArtifact)
 			if !ok || artifact.Spec.ParentArtifact == "" {
@@ -1099,4 +1100,53 @@ func TestProfileCacheRelevantChangePredicate(t *testing.T) {
 			}
 		})
 	}
+}
+
+// A service with spec.model.image that waits for nodes for its allocation
+// mode has no resolved profile, and its model does not change when the
+// profile's node counts do, so the profile event must reach it through the
+// image of the profile's source model.
+func TestFindServicesForProfile_FansOutBySourceModelImage(t *testing.T) {
+	scheme := newWatchTestScheme(t)
+	byImage := func(name, namespace, image string) *aimv1alpha2.AIMService {
+		return &aimv1alpha2.AIMService{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			Spec:       aimv1alpha1.AIMServiceSpec{Model: &aimv1alpha1.AIMServiceModel{Image: ptr.To(image)}},
+		}
+	}
+	model := &aimv1alpha2.AIMModel{
+		ObjectMeta: metav1.ObjectMeta{Name: "auto-model", Namespace: "ns"},
+		Spec:       aimv1alpha1.AIMModelSpec{Image: "registry/model:1"},
+	}
+	clusterModel := &aimv1alpha2.AIMClusterModel{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster-model"},
+		Spec:       aimv1alpha1.AIMModelSpec{Image: "registry/model:2"},
+	}
+	c := newWatchTestClient(t, scheme, model, clusterModel,
+		byImage("svc-image", "ns", "registry/model:1"),
+		byImage("svc-other-image", "ns", "registry/model:9"),
+		byImage("svc-image-other-ns", "other", "registry/model:1"),
+		byImage("svc-cluster-a", "alpha", "registry/model:2"),
+		byImage("svc-cluster-b", "beta", "registry/model:2"),
+	)
+
+	profile := &aimv1alpha2.AIMProfile{ObjectMeta: metav1.ObjectMeta{
+		Name:      "p",
+		Namespace: "ns",
+		Labels: map[string]string{
+			constants.LabelKeySourceModel:      "auto-model",
+			constants.LabelKeySourceModelScope: constants.LabelValueSourceModelScopeNamespace,
+		},
+	}}
+	assertRequests(t, findServicesForProfile(c)(context.Background(), profile), "ns/svc-image")
+
+	clusterProfile := &aimv1alpha2.AIMClusterProfile{ObjectMeta: metav1.ObjectMeta{
+		Name: "cluster-p",
+		Labels: map[string]string{
+			constants.LabelKeySourceModel:      "cluster-model",
+			constants.LabelKeySourceModelScope: constants.LabelValueSourceModelScopeCluster,
+		},
+	}}
+	assertRequests(t, findServicesForClusterProfile(c)(context.Background(), clusterProfile),
+		"alpha/svc-cluster-a", "beta/svc-cluster-b")
 }

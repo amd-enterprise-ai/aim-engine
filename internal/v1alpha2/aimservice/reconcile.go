@@ -37,6 +37,7 @@ import (
 	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -184,8 +185,15 @@ type ServiceFetchResult struct {
 	// from the bare ClusterServingRuntime before the lazy ServingRuntime
 	// projection controller has
 	// materialised the profile volume.
+	// ComposeState replaces them with draRuntime, the DRA variant fetched for
+	// GPU profiles served as an InferenceService, when the service uses DRA.
 	profileRuntime          controllerutils.FetchResult[*kservev1alpha1.ServingRuntime]
 	profileRuntimeConfigMap controllerutils.FetchResult[*corev1.ConfigMap]
+	draRuntime              fetchedProfileRuntime
+
+	// claimTemplates are the ResourceClaimTemplates the service owns, fetched
+	// for GPU profiles so templates of earlier device requests can be removed.
+	claimTemplates controllerutils.FetchResult[[]resourcev1.ResourceClaimTemplate]
 
 	mergedRuntimeConfig controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]
 	additionalCABundle  controllerutils.FetchResult[*corev1.ConfigMap]
@@ -224,6 +232,12 @@ type ServiceObservation struct {
 	hasModelSources   bool
 	profileCacheReady bool
 
+	// allocation is how the inference pods request GPUs.
+	allocation allocationDecision
+	// profileRuntimeName is the namespaced ServingRuntime the InferenceService
+	// references when it is not the profile's own: its DRA variant.
+	profileRuntimeName string
+
 	// effectiveResources is the profile's resolved resource block with
 	// AIMService.spec.resources merged on top. serviceResourceMatch evaluates
 	// that exact footprint against nodes, allowing a smaller service override
@@ -254,6 +268,10 @@ type ServiceObservation struct {
 
 	// servingAPIErr rejects a service whose serving API cannot be honoured.
 	servingAPIErr error
+
+	// desiredClaimTemplate is the ResourceClaimTemplate a DRA service's pods
+	// claim their GPUs from; nil for other services.
+	desiredClaimTemplate *resourcev1.ResourceClaimTemplate
 
 	// configErr records failures encountered while deriving profile-dependent
 	// artefacts (e.g. ISVC name generation, profile YAML assembly). It is
@@ -458,13 +476,17 @@ func (obs ServiceObservation) getConfigHealth() controllerutils.ComponentHealth 
 			},
 		}
 	}
+	reason := "ProfileConfigInvalid"
+	if obs.allocation.err != nil && errors.Is(obs.configErr, obs.allocation.err) {
+		reason = aimv1alpha1.AIMServiceReasonAcceleratorAllocationUnsupported
+	}
 	return controllerutils.ComponentHealth{
 		Component:      "ProfileConfig",
 		State:          constants.AIMStatusFailed,
 		DependencyType: controllerutils.DependencyTypeUpstream,
 		Errors: []error{
 			controllerutils.NewInvalidSpecError(
-				"ProfileConfigInvalid",
+				reason,
 				obs.configErr.Error(),
 				obs.configErr,
 			),
@@ -660,10 +682,26 @@ func (obs ServiceObservation) getProfileHealth() controllerutils.ComponentHealth
 			}
 			return health
 		}
-		if obs.serviceResourceMatchEvaluated && obs.serviceResourceMatch.MatchingNodes == 0 {
+		if obs.serviceResourceMatchEvaluated && obs.serviceResourceMatchingNodes() == 0 {
 			health.State = constants.AIMStatusNotAvailable
+			if byAllocation := obs.serviceResourceMatchByAllocation(); obs.allocation.mode != "" &&
+				byAllocation.DevicePlugin+byAllocation.DRA > 0 {
+				health.Reason = aimv1alpha1.AIMServiceReasonNoNodesForAllocation
+				health.Message = noNodesForAllocationMessage(obs.profileName, obs.allocation, byAllocation, true)
+				return health
+			}
 			health.Reason = aimv1alpha1.AIMServiceReasonProfileNotReady
 			health.Message = fmt.Sprintf("No cluster nodes match profile %s with the service resource override", obs.profileName)
+			if obs.allocation.mode != "" {
+				health.Message += fmt.Sprintf(" and %s allocation", obs.allocation.mode)
+			}
+			return health
+		}
+		if obs.resolvedProfileStatus != nil && obs.resolvedProfileStatus.Status == constants.AIMStatusReady &&
+			!obs.allocationHasNodes() {
+			health.State = constants.AIMStatusNotAvailable
+			health.Reason = aimv1alpha1.AIMServiceReasonNoNodesForAllocation
+			health.Message = noNodesForAllocationMessage(obs.profileName, obs.allocation, obs.resolvedProfileStatus.MatchingNodesByAllocation, false)
 			return health
 		}
 		if obs.resourceMatchNodeErr != nil {
@@ -782,12 +820,20 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 	}
 	result.staleAutoscaling = fetchStaleAutoscaling(ctx, reader, service, result.hpa, result.servesLLM)
 
+	// Fetch the merged AIMRuntimeConfig. It supplies routing (HTTPRoute),
+	// label-propagation and accelerator-allocation settings.
+	// FetchMergedRuntimeConfig falls back to the default cluster-scoped
+	// AIMClusterRuntimeConfig when the ref is empty.
+	runtimeConfigRef := service.Spec.RuntimeConfigRef
+	result.mergedRuntimeConfig = aimruntimeconfig.FetchMergedRuntimeConfig(ctx, c, runtimeConfigRef.Name, service.Namespace)
+
 	// Resolve the profile using whichever of the four supported shapes the
 	// AIMService spec authored (name, model, model+selector, selector). The
 	// resolver desugars spec.model.name into selector.modelRef.name, forces
 	// role=Deployable, and emits a ProfileSelectorAmbiguous event when more
 	// than one candidate tied under ranking.
-	result.profile, result.clusterProfile, result.resolution = resolveProfileCandidates(ctx, c, r.Recorder, service)
+	result.profile, result.clusterProfile, result.resolution = resolveProfileCandidates(ctx, c, r.Recorder, service,
+		allocationInput{service: service, servesLLM: result.servesLLM, runtimeConfig: result.mergedRuntimeConfig.Value})
 
 	// If the resolver picked a candidate, fetch any service-owned overlay
 	// derived from it (so ComposeState can switch downstream resolution
@@ -827,10 +873,25 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 			Error: runtimeCacheErr,
 		}
 
+		// Profile status reflects the profile's own defaults, but service
+		// resources are a documented per-key overlay. Fetch nodes here so
+		// ComposeState can evaluate the final service footprint, and an
+		// oversized base default doesn't block a smaller, valid service.
+		if service.Spec.Resources != nil && aimprofile.HasProfileAcceleratorRequirement(*resourceMatchSpec) {
+			inventory, err := aimprofile.ListNodeInventory(ctx, c, r.DRAAPIServed)
+			if err != nil {
+				result.resourceMatchNodeErr = err
+			} else {
+				result.resourceMatchNodes = inventory
+			}
+		}
+
 		// Fetch both namespaced projection resources before planning the ISVC.
 		// Cluster profiles only project a bare ClusterServingRuntime eagerly; the
 		// namespaced ServingRuntime and ConfigMap must be present first so KServe
-		// cannot render an initial pod without the profile mount.
+		// cannot render an initial pod without the profile mount. The allocation
+		// mode, decided in ComposeState, picks between the profile's runtime and
+		// its DRA variant, so a GPU profile fetches both.
 		runtimeName := serving.RuntimeName(cacheProfileName)
 		result.profileRuntime = controllerutils.Fetch(ctx, c, client.ObjectKey{
 			Namespace: service.Namespace,
@@ -840,6 +901,14 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 			Namespace: service.Namespace,
 			Name:      runtimeName,
 		}, &corev1.ConfigMap{})
+		if resourceMatchSpec.AcceleratorType == aimv1alpha1.AcceleratorTypeGPU {
+			if r.DRAAPIServed {
+				result.claimTemplates = fetchResourceClaimTemplates(ctx, c, service)
+			}
+			if !result.servesLLM {
+				result.draRuntime = fetchProfileRuntime(ctx, c, service.Namespace, serving.DRARuntimeName(cacheProfileName, *resourceMatchSpec))
+			}
+		}
 		if result.servesLLM {
 			result.profileLLMConfig = controllerutils.Fetch(ctx, c, client.ObjectKey{
 				Namespace: service.Namespace,
@@ -848,25 +917,6 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 		}
 	}
 
-	// Profile status reflects the profile's own defaults, but service resources
-	// are a documented per-key overlay. Fetch nodes here so ComposeState can
-	// evaluate the final service footprint and avoid letting an oversized base
-	// default block a smaller, valid service.
-	if service.Spec.Resources != nil && resourceMatchSpec != nil &&
-		aimprofile.HasProfileAcceleratorRequirement(*resourceMatchSpec) {
-		inventory, err := aimprofile.ListNodeInventory(ctx, c, r.DRAAPIServed)
-		if err != nil {
-			result.resourceMatchNodeErr = err
-		} else {
-			result.resourceMatchNodes = inventory
-		}
-	}
-
-	// Fetch the merged AIMRuntimeConfig. It supplies routing (HTTPRoute) and
-	// label-propagation settings. FetchMergedRuntimeConfig falls back to the
-	// default cluster-scoped AIMClusterRuntimeConfig when the ref is empty.
-	runtimeConfigRef := service.Spec.RuntimeConfigRef
-	result.mergedRuntimeConfig = aimruntimeconfig.FetchMergedRuntimeConfig(ctx, c, runtimeConfigRef.Name, service.Namespace)
 	bundleReader := client.Reader(c)
 	if r.APIReader != nil {
 		bundleReader = r.APIReader
@@ -1007,6 +1057,8 @@ func (r *ProfileServiceReconciler) ComposeState(
 		obs.profileCacheReady = fetch.profileCache.Value.Status.Status == constants.AIMStatusReady
 	}
 
+	decideServiceAllocation(&obs)
+	composeAllocation(&obs)
 	r.composeDerivedNames(ctx, &obs)
 	r.composeProfileRuntimeProjection(&obs)
 
@@ -1061,7 +1113,7 @@ func (r *ProfileServiceReconciler) composeProfileRuntimeProjection(obs *ServiceO
 
 	state := runtimeprojection.ProjectionState{AnnotatedProfile: backingProfile}
 	state.Cache = obs.runtimeProfileCache.Value
-	runtimeName := serving.RuntimeName(obs.profileName)
+	runtimeName := obs.inferenceServiceRuntimeName()
 	desired, err := runtimeprojection.DesiredForRuntime(obs.service.Namespace, runtimeName, state)
 	if err != nil {
 		obs.configErr = fmt.Errorf("build profile KServe ServingRuntime projection: %w", err)
@@ -1090,6 +1142,15 @@ func (r *ProfileServiceReconciler) composeProfileRuntimeProjection(obs *ServiceO
 		config.SetOwnerReferences([]metav1.OwnerReference{ownerRef})
 		obs.desiredProfileLLMConfig = config
 	}
+}
+
+// inferenceServiceRuntimeName is the namespaced ServingRuntime the
+// InferenceService references.
+func (obs *ServiceObservation) inferenceServiceRuntimeName() string {
+	if obs.profileRuntimeName != "" {
+		return obs.profileRuntimeName
+	}
+	return serving.RuntimeName(obs.profileName)
 }
 
 // profileRuntimeCurrent requires both the effective projection content and the
@@ -1210,9 +1271,36 @@ func (obs *ServiceObservation) profileReadyForService() bool {
 		return (obs.resolvedProfileStatus.Status == constants.AIMStatusReady ||
 			obs.resolvedProfileStatus.Status == constants.AIMStatusNotAvailable) &&
 			obs.serviceResourceMatchEvaluated &&
-			obs.serviceResourceMatch.MatchingNodes > 0
+			obs.serviceResourceMatchingNodes() > 0
 	}
-	return obs.resolvedProfileStatus.Status == constants.AIMStatusReady
+	return obs.resolvedProfileStatus.Status == constants.AIMStatusReady && obs.allocationHasNodes()
+}
+
+// serviceResourceMatchingNodes counts the nodes that fit the service resource
+// override with the service's allocation mode.
+func (obs *ServiceObservation) serviceResourceMatchingNodes() int32 {
+	if obs.allocation.dra() {
+		return obs.serviceResourceMatch.DRAMatchingNodes
+	}
+	return obs.serviceResourceMatch.MatchingNodes
+}
+
+// serviceResourceMatchByAllocation counts the nodes that fit the service
+// resource override, per allocation mode.
+func (obs *ServiceObservation) serviceResourceMatchByAllocation() *aimv1alpha2.AIMProfileMatchingNodes {
+	return &aimv1alpha2.AIMProfileMatchingNodes{
+		DevicePlugin: obs.serviceResourceMatch.MatchingNodes,
+		DRA:          obs.serviceResourceMatch.DRAMatchingNodes,
+	}
+}
+
+// allocationHasNodes reports whether a node can serve the profile with the
+// service's allocation mode. Profiles without GPUs need no allocation.
+func (obs *ServiceObservation) allocationHasNodes() bool {
+	if obs.allocation.mode == "" {
+		return true
+	}
+	return allocationAvailable(obs.allocation, obs.resolvedProfileStatus)
 }
 
 func (obs *ServiceObservation) resolveFetchedProfile() {
@@ -1289,24 +1377,24 @@ func planProfileRuntimeMaterialization(
 		return true
 	}
 
-	// Apply only the missing projection resources. This avoids taking field
-	// ownership from an already-materialised lazy projection while still
-	// repairing a partially deleted ServingRuntime or ConfigMap. Owner
-	// references were pre-set to the backing profile, so the unowned plan
-	// bucket preserves the intended shared lifecycle instead of making one
-	// AIMService own the ServingRuntime.
+	// Apply only the missing projection resources, repairing a partially
+	// deleted ServingRuntime or ConfigMap. They are applied under the runtime
+	// projection's field manager: the projection controller re-applies them
+	// as the profile changes, and a field another manager owns would outlive
+	// that apply. Owner references were pre-set to the backing profile, so the
+	// objects keep the shared lifecycle instead of one AIMService owning them.
 	if obs.profileRuntime.Value == nil && obs.desiredProfileRuntime != nil {
-		planResult.ApplyWithoutOwnerRef(obs.desiredProfileRuntime)
+		planResult.ApplyAs(obs.desiredProfileRuntime, constants.FieldManagerRuntimeProjection)
 		planResult.SkipLabelPropagation(obs.desiredProfileRuntime)
 		planResult.ExcludeLabels(obs.desiredProfileRuntime, serviceControllerNameLabel)
 	}
 	if obs.profileRuntimeConfigMap.Value == nil && obs.desiredProfileRuntimeConfigMap != nil {
-		planResult.ApplyWithoutOwnerRef(obs.desiredProfileRuntimeConfigMap)
+		planResult.ApplyAs(obs.desiredProfileRuntimeConfigMap, constants.FieldManagerRuntimeProjection)
 		planResult.SkipLabelPropagation(obs.desiredProfileRuntimeConfigMap)
 		planResult.ExcludeLabels(obs.desiredProfileRuntimeConfigMap, serviceControllerNameLabel)
 	}
 	if obs.servesLLM && obs.profileLLMConfig.Value == nil && obs.desiredProfileLLMConfig != nil {
-		planResult.ApplyWithoutOwnerRef(obs.desiredProfileLLMConfig)
+		planResult.ApplyAs(obs.desiredProfileLLMConfig, constants.FieldManagerRuntimeProjection)
 		planResult.SkipLabelPropagation(obs.desiredProfileLLMConfig)
 		planResult.ExcludeLabels(obs.desiredProfileLLMConfig, serviceControllerNameLabel)
 	}
@@ -1568,7 +1656,11 @@ func planServingWorkload(
 			obs.adapterState.MaxRank,
 		)
 	}
+	if obs.desiredClaimTemplate != nil && !obs.claimTemplateExists(obs.desiredClaimTemplate.Name) {
+		planResult.Apply(obs.desiredClaimTemplate)
+	}
 	planResult.Apply(isvc)
+	planStaleClaimTemplateCleanup(planResult, obs)
 }
 
 func shouldPreserveMigratedInferenceService(
@@ -1798,6 +1890,10 @@ func (r *ProfileServiceReconciler) DecorateStatus(
 	clearTemplateEraStatus(status, cm)
 	setTemplateFieldsIgnoredCondition(cm, obs.service.Spec)
 	status.ServingAPI = obs.servingAPI
+
+	if obs.allocation.err == nil {
+		status.AcceleratorAllocation = obs.allocation.mode
+	}
 
 	// Report-only: whether KEDA can read the scale-from-zero activation
 	// trigger. Never gates readiness.

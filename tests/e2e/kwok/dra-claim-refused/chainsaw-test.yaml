@@ -1,0 +1,229 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+#
+# A DRA AIMService whose ResourceClaim a quota refuses is Failed with
+# PodCreationFailed and the claim error, as a device-plugin service whose pod
+# the quota refuses. The resource claim controller reports the refusal only as
+# a FailedResourceClaimCreation event on the pod, which stays Pending. Once
+# the quota allows the claim, the service leaves Failed.
+#
+# Needs the KWOK lane with the operator and KServe installed, and Go to run
+# hack/fakegpu. KWOK only reports pods as running, so the model never serves.
+# As in dra-inference-service, the profile cache is paused and patched Ready.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: kwok-dra-claim-refused
+  labels:
+    requires: kwok
+spec:
+  description: A DRA AIMService reports a ResourceClaim that a quota refuses, and recovers when the quota allows it.
+  timeouts:
+    assert: 180s
+  steps:
+    # Created first so that it is deleted last, after the predictor pod that mounts it.
+    - name: model volume for the frozen profile cache
+      try:
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: PersistentVolume
+              metadata:
+                name: (join('-', ['kwok-claim-weights', $namespace]))
+              spec:
+                capacity:
+                  storage: 1Gi
+                accessModes: [ReadWriteMany]
+                storageClassName: ""
+                persistentVolumeReclaimPolicy: Retain
+                hostPath:
+                  path: /tmp/kwok-claim-weights
+                claimRef:
+                  namespace: ($namespace)
+                  name: kwok-claim-weights
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: PersistentVolumeClaim
+              metadata:
+                name: kwok-claim-weights
+              spec:
+                accessModes: [ReadWriteMany]
+                storageClassName: ""
+                volumeName: (join('-', ['kwok-claim-weights', $namespace]))
+                resources:
+                  requests:
+                    storage: 1Gi
+
+    - name: a DRA node with W7900 GPUs
+      try:
+        - script:
+            timeout: 180s
+            content: |
+              set -eu
+              ROOT=$(git rev-parse --show-toplevel)
+              go -C "$ROOT" run ./hack/fakegpu -f "$PWD/nodes.yaml" | kubectl create -f -
+              kubectl wait --for=condition=Ready node/fake-gpu-kwok-claim-w7900-0 --timeout=120s
+      cleanup:
+        # Pods bound to a deleted node would wait for the pod garbage collector.
+        - script:
+            timeout: 180s
+            content: |
+              kubectl delete aimservice -n "$NAMESPACE" --all --ignore-not-found --wait=true
+              kubectl wait --for=delete pod -n "$NAMESPACE" --all --timeout=120s || true
+              kubectl delete nodes,resourceslices -l aim.eai.amd.com/fake-gpu-group=kwok-claim-w7900 --ignore-not-found
+
+    - name: a quota that allows no gpu.amd.com device
+      try:
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: ResourceQuota
+              metadata:
+                name: gpu-devices
+              spec:
+                hard:
+                  gpu.amd.com.deviceclass.resource.k8s.io/devices: "0"
+
+    - name: W7900 profile, available only on DRA nodes
+      try:
+        - apply:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: kwok-claim-w7900
+              spec:
+                aimId: test/kwok-claim-model
+                modelId: test/kwok-claim-model
+                image: registry.example.com/test-image:1.0.0
+                modelSources:
+                  - modelId: test/kwok-claim-model
+                    sourceUri: hf://test/kwok-claim-model
+                acceleratorVendor: amd
+                acceleratorModel: W7900
+                acceleratorType: gpu
+                acceleratorCount: 1
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: kwok-claim-w7900
+              status:
+                status: Ready
+                matchingNodesByAllocation:
+                  devicePlugin: 0
+                  dra: 1
+
+    - name: the quota refuses the claim and the service fails
+      try:
+        - apply:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: kwok-claim-service
+              spec:
+                profile:
+                  name: kwok-claim-w7900
+                replicas: 1
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: kwok-claim-service
+              status:
+                acceleratorAllocation: DRA
+        - script:
+            timeout: 120s
+            content: |
+              set -eu
+              for i in $(seq 1 60); do
+                PC=$(kubectl get aimprofilecache -n "$NAMESPACE" -l aim.eai.amd.com/service=kwok-claim-service \
+                  -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+                ART=$(kubectl get aimartifact -n "$NAMESPACE" -l aim.eai.amd.com/profile.name=kwok-claim-w7900 \
+                  -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+                [ -n "$PC" ] && [ -n "$ART" ] && break
+                if [ "$i" -eq 60 ]; then
+                  echo "ERROR: no profile cache or artifact for kwok-claim-service"
+                  exit 1
+                fi
+                sleep 2
+              done
+              ART_UID=$(kubectl get aimartifact -n "$NAMESPACE" "$ART" -o jsonpath='{.metadata.uid}')
+              kubectl annotate aimprofilecache -n "$NAMESPACE" "$PC" aim.eai.amd.com/reconciliation-paused=true --overwrite
+              kubectl patch aimprofilecache -n "$NAMESPACE" "$PC" --type=merge --subresource=status -p "{
+                \"status\": {
+                  \"status\": \"Ready\",
+                  \"conditions\": [
+                    {\"type\": \"ProfileFound\", \"status\": \"True\", \"reason\": \"ProfileResolved\", \"message\": \"Profile resolved\", \"lastTransitionTime\": \"2025-01-01T00:00:00Z\"},
+                    {\"type\": \"ArtifactsReady\", \"status\": \"True\", \"reason\": \"AllCachesReady\", \"message\": \"All artifacts are ready\", \"lastTransitionTime\": \"2025-01-01T00:00:00Z\"}
+                  ],
+                  \"artifacts\": {
+                    \"$ART\": {
+                      \"name\": \"$ART\",
+                      \"uid\": \"$ART_UID\",
+                      \"model\": \"test/kwok-claim-model\",
+                      \"status\": \"Ready\",
+                      \"persistentVolumeClaim\": \"kwok-claim-weights\",
+                      \"mountPoint\": \"/workspace/cache/test/kwok-claim-model\"
+                    }
+                  }
+                }
+              }"
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: kwok-claim-service
+              status:
+                status: Failed
+                (conditions[?type == 'InferenceServicePodsReady']):
+                  - status: "False"
+                    reason: PodCreationFailed
+                    "(starts_with(message, 'A predictor pod cannot get its ResourceClaim: pod '))": true
+                    (contains(message, 'exceeded quota')): true
+        - error:
+            resource:
+              apiVersion: resource.k8s.io/v1
+              kind: ResourceClaim
+
+    - name: once the quota allows the claim, the service leaves Failed
+      try:
+        - patch:
+            resource:
+              apiVersion: v1
+              kind: ResourceQuota
+              metadata:
+                name: gpu-devices
+              spec:
+                hard:
+                  gpu.amd.com.deviceclass.resource.k8s.io/devices: "1"
+        - script:
+            timeout: 300s
+            content: |
+              set -eu
+              ISVC=$(kubectl get inferenceservice -n "$NAMESPACE" -l aim.eai.amd.com/service=kwok-claim-service \
+                -o jsonpath='{.items[0].metadata.name}')
+              for i in $(seq 1 140); do
+                NODE=$(kubectl get pods -n "$NAMESPACE" -l "serving.kserve.io/inferenceservice=$ISVC" \
+                  --field-selector status.phase=Running -o jsonpath='{.items[0].spec.nodeName}' 2>/dev/null || true)
+                [ "$NODE" = fake-gpu-kwok-claim-w7900-0 ] && break
+                if [ "$i" -eq 140 ]; then
+                  echo "ERROR: the predictor pod of $ISVC did not start on fake-gpu-kwok-claim-w7900-0"
+                  kubectl get pods,resourceclaims,events -n "$NAMESPACE" -o wide
+                  exit 1
+                fi
+                sleep 2
+              done
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: kwok-claim-service
+              status:
+                (status != 'Failed'): true
+                (conditions[?type == 'InferenceServicePodsReady'] | [0].reason != 'PodCreationFailed'): true
