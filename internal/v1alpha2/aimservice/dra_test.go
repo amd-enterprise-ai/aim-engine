@@ -86,6 +86,9 @@ func TestDecideAllocation(t *testing.T) {
 		}
 		return &corev1.PodList{Items: []corev1.Pod{pod}}
 	}
+	gpuResources := &corev1.ResourceRequirements{
+		Limits: corev1.ResourceList{corev1.ResourceName(constants.AMDGPUResourceName): resource.MustParse("2")},
+	}
 
 	tests := []struct {
 		name        string
@@ -98,6 +101,7 @@ func TestDecideAllocation(t *testing.T) {
 		pods          *corev1.PodList
 		podsUnknown   bool
 		servesLLM     bool
+		resources     *corev1.ResourceRequirements
 		want          aimv1alpha1.AcceleratorAllocationMode
 		wantHeld      bool
 		wantErrSubstr string
@@ -205,6 +209,20 @@ func TestDecideAllocation(t *testing.T) {
 			status: profileStatusWith(0, 1), want: aimv1alpha1.AcceleratorAllocationDevicePlugin,
 		},
 		{
+			name: "Auto uses the device plugin for a service that requests amd.com/gpu", spec: amd,
+			resources: gpuResources, status: profileStatusWith(0, 1), want: aimv1alpha1.AcceleratorAllocationDevicePlugin,
+		},
+		{
+			name: "runtime config DRA leaves a service that requests amd.com/gpu on the device plugin",
+			runtimeMode: aimv1alpha1.AcceleratorAllocationDRA, spec: amd, resources: gpuResources,
+			status: profileStatusWith(1, 1), want: aimv1alpha1.AcceleratorAllocationDevicePlugin,
+		},
+		{
+			name: "explicit DRA with amd.com/gpu in spec.resources", serviceMode: aimv1alpha1.AcceleratorAllocationDRA,
+			spec: amd, resources: gpuResources, status: profileStatusWith(0, 1),
+			want: aimv1alpha1.AcceleratorAllocationDRA, wantErrSubstr: "spec.resources requests amd.com/gpu",
+		},
+		{
 			name: "explicit DRA with LLMInferenceService serving", serviceMode: aimv1alpha1.AcceleratorAllocationDRA,
 			spec: amd, servesLLM: true, status: profileStatusWith(0, 1),
 			want: aimv1alpha1.AcceleratorAllocationDRA, wantErrSubstr: "not supported for services with spec.servingAPI LLMInferenceService",
@@ -213,6 +231,7 @@ func TestDecideAllocation(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			service := &aimv1alpha2.AIMService{}
+			service.Spec.Resources = tt.resources
 			if tt.serviceMode != "" {
 				service.Spec.AcceleratorAllocation = withAllocationMode(tt.serviceMode)
 			}
@@ -380,16 +399,6 @@ func TestBuildInferenceServiceFromProfile_DRA(t *testing.T) {
 }
 
 func TestComposeAllocationRejectsInvalidDRAServices(t *testing.T) {
-	gpuOverride := &aimv1alpha2.AIMService{ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"}}
-	gpuOverride.Spec.Resources = &corev1.ResourceRequirements{
-		Limits: corev1.ResourceList{corev1.ResourceName(constants.AMDGPUResourceName): resource.MustParse("2")},
-	}
-	obs := draObservation(t, gpuOverride)
-	composeAllocation(&obs)
-	if obs.configErr == nil || !strings.Contains(obs.configErr.Error(), "spec.resources requests amd.com/gpu") {
-		t.Errorf("configErr = %v, want the device-plugin GPU override rejected", obs.configErr)
-	}
-
 	unknownModel := draObservation(t, &aimv1alpha2.AIMService{ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"}})
 	unknownModel.resolvedProfileSpec.AcceleratorModel = "MI999"
 	composeAllocation(&unknownModel)

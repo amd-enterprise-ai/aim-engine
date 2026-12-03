@@ -688,8 +688,11 @@ type AIMServiceStatus struct {
 	// +optional
 	ResolvedProfile *AIMResolvedReference `json:"resolvedProfile,omitempty"`
 
-	// AcceleratorAllocation is how the service's inference pods request GPUs:
-	// DRA or DevicePlugin. Unset for services whose profile needs no GPUs.
+	// AcceleratorAllocation is the allocation mode decided for the service:
+	// DRA or DevicePlugin. Its inference pods use the mode once its
+	// InferenceService has rolled out with it; while no node has the mode, or
+	// during the rollout, pods of the previous mode can still run. Unset for
+	// services whose profile needs no GPUs.
 	// +optional
 	AcceleratorAllocation AcceleratorAllocationMode `json:"acceleratorAllocation,omitempty"`
 
@@ -942,8 +945,8 @@ const (
 	AIMServiceReasonQueryMetricsNotListed = "QueryMetricsNotListed"
 	// AIMServiceReasonAcceleratorAllocationUnsupported indicates an
 	// acceleratorAllocation.mode the service sets but cannot use, such as DRA
-	// on a service served as an LLMInferenceService or with a non-AMD GPU
-	// profile.
+	// on a service served as an LLMInferenceService, with a non-AMD GPU
+	// profile, or with amd.com/gpu in spec.resources.
 	AIMServiceReasonAcceleratorAllocationUnsupported = "AcceleratorAllocationUnsupported"
 
 	// Scale-from-zero activation signal (ActivationMetricAvailable).
