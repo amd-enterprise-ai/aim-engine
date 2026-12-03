@@ -79,14 +79,18 @@ func NodesOnly(nodes []corev1.Node) NodeInventory {
 }
 
 // ListNodeInventory lists the cluster's nodes and the AMD GPU DRA devices
-// published for them. A cluster that does not serve resource.k8s.io/v1, or a
-// client whose scheme lacks it, has no DRA nodes. Only a failure to list the
-// nodes is returned as an error; a failure to read the DRA devices is
-// recorded in DRAErr.
-func ListNodeInventory(ctx context.Context, c client.Reader) (NodeInventory, error) {
+// published for them. A cluster that does not serve resource.k8s.io/v1
+// (draAPIServed false), or a client whose scheme lacks it, has no DRA nodes.
+// The DRA lists are skipped then: on a miss, the RESTMapper would run
+// discovery again on every call. Only a failure to list the nodes is returned
+// as an error; a failure to read the DRA devices is recorded in DRAErr.
+func ListNodeInventory(ctx context.Context, c client.Reader, draAPIServed bool) (NodeInventory, error) {
 	var nodes corev1.NodeList
 	if err := c.List(ctx, &nodes); err != nil {
 		return NodeInventory{}, fmt.Errorf("list nodes: %w", err)
+	}
+	if !draAPIServed {
+		return NodesOnly(nodes.Items), nil
 	}
 	nodesOnly := func(err error) NodeInventory {
 		inventory := NodesOnly(nodes.Items)

@@ -23,9 +23,11 @@
 package utils
 
 import (
+	"fmt"
+
 	resourcev1 "k8s.io/api/resource/v1"
-	"k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/runtime/schema"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/client-go/discovery"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -40,9 +42,11 @@ import (
 // Nodes: the AMD GPU DRA driver's ResourceSlices, and the DeviceClasses that
 // map amd.com/gpu to DRA devices. Without these watches, the first list would
 // start the informers inside a reconcile, and a missing permission would block
-// it instead of stopping the operator at startup.
-func WatchAMDGPUDRAInventory(b *builder.Builder, mapper meta.RESTMapper, h handler.EventHandler) *builder.Builder {
-	if !ResourceSliceAPIAvailable(mapper) {
+// it instead of stopping the operator at startup. draAPIServed is the answer
+// of DRAAPIServed at startup: a watch on an API the cluster does not serve
+// keeps the manager's cache from syncing.
+func WatchAMDGPUDRAInventory(b *builder.Builder, draAPIServed bool, h handler.EventHandler) *builder.Builder {
+	if !draAPIServed {
 		return b
 	}
 	return b.
@@ -50,16 +54,21 @@ func WatchAMDGPUDRAInventory(b *builder.Builder, mapper meta.RESTMapper, h handl
 		Watches(&resourcev1.DeviceClass{}, h, builder.WithPredicates(AMDGPUExtendedResourceClassPredicate()))
 }
 
-// ResourceSliceAPIAvailable reports whether the cluster serves
-// resource.k8s.io/v1, which has ResourceSlices and DeviceClasses. Controllers
-// watch them only when it does: a watch on an API the cluster does not serve
-// keeps the manager's cache from syncing.
-func ResourceSliceAPIAvailable(mapper meta.RESTMapper) bool {
-	_, err := mapper.RESTMapping(
-		schema.GroupKind{Group: resourcev1.GroupName, Kind: "ResourceSlice"},
-		resourcev1.SchemeGroupVersion.Version,
-	)
-	return err == nil
+// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1, which
+// has ResourceSlices, DeviceClasses and ResourceClaimTemplates. The operator
+// decides it once at startup; enabling the API later requires a restart. Any
+// error other than NotFound is returned: a failed discovery request doesn't
+// mean the cluster has no DRA.
+func DRAAPIServed(dc discovery.ServerResourcesInterface) (bool, error) {
+	_, err := dc.ServerResourcesForGroupVersion(resourcev1.SchemeGroupVersion.String())
+	switch {
+	case err == nil:
+		return true, nil
+	case apierrors.IsNotFound(err):
+		return false, nil
+	default:
+		return false, fmt.Errorf("discover %s: %w", resourcev1.SchemeGroupVersion, err)
+	}
 }
 
 // AMDGPUResourceSlicePredicate passes events for the ResourceSlices of the

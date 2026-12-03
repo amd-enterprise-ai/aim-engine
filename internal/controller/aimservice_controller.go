@@ -95,6 +95,10 @@ type AIMServiceReconciler struct {
 	// cannot start against a missing API.
 	OpenTelemetryCollectorServed bool
 
+	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1,
+	// detected once at startup. The DRA watches and lists run only when it does.
+	DRAAPIServed bool
+
 	profileReconciler controllerutils.DomainReconciler[*aimv1alpha2.AIMService, *aimv1alpha1.AIMServiceStatus, profileservice.ServiceFetchResult, profileservice.ServiceObservation]
 	profilePipeline   *controllerutils.Pipeline[*aimv1alpha2.AIMService, *aimv1alpha1.AIMServiceStatus, profileservice.ServiceFetchResult, profileservice.ServiceObservation]
 }
@@ -229,6 +233,7 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	recorder := mgr.GetEventRecorderFor("aim-" + serviceName + "-controller")
 
 	r.profileReconciler = &profileservice.ProfileServiceReconciler{
+		DRAAPIServed:                 r.DRAAPIServed,
 		Scheme:                       r.Scheme,
 		Recorder:                     recorder,
 		APIReader:                    mgr.GetAPIReader(),
@@ -292,7 +297,7 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			)
 	}
 
-	b, err := profileservice.RegisterWatches(ctx, mgr, b, c)
+	b, err := profileservice.RegisterWatches(ctx, mgr, b, c, r.DRAAPIServed)
 	if err != nil {
 		return err
 	}

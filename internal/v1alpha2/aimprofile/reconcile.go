@@ -60,6 +60,10 @@ type ProfileReconciler struct {
 	Client client.Client
 	Scheme *runtime.Scheme
 
+	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1. Node
+	// matching lists the DRA devices only when it does.
+	DRAAPIServed bool
+
 	// ProjectionMode governs whether this reconciler eagerly projects a
 	// ServingRuntime for the profile (Exhaustive / Both project per-profile;
 	// Reduced does not).
@@ -74,6 +78,10 @@ type ProfileReconciler struct {
 type ClusterProfileReconciler struct {
 	Client client.Client
 	Scheme *runtime.Scheme
+
+	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1. Node
+	// matching lists the DRA devices only when it does.
+	DRAAPIServed bool
 
 	// ProjectionMode governs whether this reconciler eagerly projects a
 	// ClusterServingRuntime for the profile (Exhaustive / Both project
@@ -135,7 +143,7 @@ func (r *ProfileReconciler) FetchRemoteState(
 	result := ProfileFetchResult{profile: profile}
 
 	if HasProfileAcceleratorRequirement(profile.Spec.AIMProfileSpecCommon) {
-		inventory, err := listNodes(ctx, c)
+		inventory, err := listNodes(ctx, c, r.DRAAPIServed)
 		result.inventory = inventory
 		result.nodeErr = err
 	}
@@ -166,7 +174,7 @@ func (r *ClusterProfileReconciler) FetchRemoteState(
 	result := ClusterProfileFetchResult{profile: profile}
 
 	if HasProfileAcceleratorRequirement(profile.Spec.AIMProfileSpecCommon) {
-		inventory, err := listNodes(ctx, c)
+		inventory, err := listNodes(ctx, c, r.DRAAPIServed)
 		result.inventory = inventory
 		result.nodeErr = err
 	}
@@ -605,8 +613,8 @@ func hardwareUnavailableReason(matchResult NodeMatchResult) (string, string) {
 // TODO: For large clusters, consider filtering nodes by accelerator labels using a label
 // selector built from spec.acceleratorModel. This would reduce the working set
 // from all nodes to only relevant ones.
-func listNodes(ctx context.Context, c client.Client) (NodeInventory, error) {
-	inventory, err := ListNodeInventory(ctx, c)
+func listNodes(ctx context.Context, c client.Client, draAPIServed bool) (NodeInventory, error) {
+	inventory, err := ListNodeInventory(ctx, c, draAPIServed)
 	if err != nil {
 		log.FromContext(ctx).Error(err, "failed to list nodes")
 		return NodeInventory{}, err
