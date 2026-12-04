@@ -616,3 +616,28 @@ func imageModelFakeClient(t *testing.T, objects ...client.Object) client.Client 
 		WithIndex(&aimv1alpha2.AIMClusterProfile{}, ManagedModelUIDIndexKey, noIndexValues).
 		Build()
 }
+
+func TestIsSupportedProfile_ignoresMinHostMemory(t *testing.T) {
+	node := testMI300XNode()
+	node.Labels[aimprofile.PartitioningSchemeLabelPrefix+aimprofile.PartitioningSchemeDefault] = "8"
+	node.Status.Allocatable[corev1.ResourceMemory] = resource.MustParse("128Gi")
+	floor := resource.MustParse("1Ti")
+	spec := aimv1alpha2.AIMProfileSpecCommon{
+		AcceleratorType:  aimv1alpha1.AcceleratorTypeGPU,
+		AcceleratorModel: "MI300X",
+		AcceleratorCount: 1,
+		MinHostMemory:    &floor,
+	}
+
+	nodes := aimprofile.NodesOnly([]corev1.Node{node})
+	resolved := aimprofile.ResolveProfileResources(spec)
+	if got := aimprofile.MatchProfileNodes(nodes, spec, resolved).TotalMatchingNodes(); got != 0 {
+		t.Fatalf("matching nodes with the floor = %d, want 0 so the profile reports NotAvailable", got)
+	}
+	if !isSupportedProfile(spec, nodes) {
+		t.Fatal("isSupportedProfile = false, want true: the floor must not prune discovered profiles")
+	}
+	if spec.MinHostMemory == nil {
+		t.Fatal("isSupportedProfile mutated the caller's spec")
+	}
+}
