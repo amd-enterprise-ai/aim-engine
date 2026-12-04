@@ -1,0 +1,16 @@
+# The 2Gi memory limit is below the 9Gi the profile needs. AIM Engine applies
+# it and reports HostMemoryFloorMet=False.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMService
+metadata:
+  name: min-host-memory-override
+spec:
+  profile:
+    name: test-min-host-memory-override
+  runtimeConfigName: min-host-memory-override
+  caching:
+    mode: Shared
+  resources:
+    limits:
+      memory: 2Gi
+  replicas: 1

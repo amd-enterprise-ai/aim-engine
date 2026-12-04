@@ -1805,6 +1805,7 @@ func (r *ProfileServiceReconciler) DecorateStatus(
 		obs.workloadPodCount(),
 	)
 	setProfileContractCondition(cm, obs)
+	setHostMemoryFloorCondition(cm, obs)
 	deleteInapplicableLLMConditions(cm, obs)
 	v1alpha1service.ClearRecoveredOTelCollectorCondition(cm, obs.service, obs.managesOTelCollector,
 		obs.otelCollectorServed, obs.otelCollector, obs.workloadExists())

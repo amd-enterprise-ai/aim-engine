@@ -278,6 +278,14 @@ Informational; it never affects `Ready`. Set only while a metric in `spec.autoSc
 |---|---|---|
 | `False` | `QueryMetricsNotListed` | The message names the metrics, for example `spec.autoScaling.metrics[1]`. List the metrics that each query reads in `metricNames`. |
 
+### HostMemoryFloorMet
+
+Informational; it never affects `Ready`. Set only while the memory values in `spec.resources` leave a memory limit below the resolved profile's `spec.minHostMemory` plus its `/dev/shm` size. The override still applies, so the model may be OOMKilled. A Warning event is emitted when the condition appears. See [Host memory floor](../concepts/profiles.md#host-memory-floor).
+
+| Status | Reason | Description |
+|---|---|---|
+| `False` | `MemoryLimitBelowFloor` | The message names the effective limit and the amount the profile needs. Raise `spec.resources.limits.memory` or remove it to use the profile's limit. |
+
 ## AIMModel / AIMClusterModel conditions (v1alpha2)
 
 ### DiscoveryReady

@@ -562,6 +562,40 @@ func effectiveResourcesForService(
 	return &merged
 }
 
+// setHostMemoryFloorCondition warns when the service's own memory values
+// leave the container a limit below the resolved profile's host memory floor
+// plus /dev/shm. The override still applies.
+func setHostMemoryFloorCondition(cm *controllerutils.ConditionManager, obs ServiceObservation) {
+	if cm == nil {
+		return
+	}
+	condType := aimv1alpha1.AIMServiceConditionHostMemoryFloorMet
+	if obs.resolvedProfileSpec == nil || obs.effectiveResources == nil || !setsServiceMemory(obs.service) {
+		cm.Delete(condType)
+		return
+	}
+	floor := aimprofile.MinHostMemoryLimit(*obs.resolvedProfileSpec)
+	limit, limited := obs.effectiveResources.Limits[corev1.ResourceMemory]
+	if floor == nil || !limited || limit.Cmp(*floor) >= 0 {
+		cm.Delete(condType)
+		return
+	}
+	cm.Set(condType, metav1.ConditionFalse, aimv1alpha1.AIMServiceReasonMemoryLimitBelowFloor,
+		fmt.Sprintf("spec.resources leaves a memory limit of %s, below the %s the profile needs "+
+			"(minHostMemory %s plus /dev/shm); the model may be OOMKilled",
+			limit.String(), floor.String(), obs.resolvedProfileSpec.MinHostMemory.String()),
+		controllerutils.AsUserWarning())
+}
+
+func setsServiceMemory(service *aimv1alpha2.AIMService) bool {
+	if service == nil || service.Spec.Resources == nil {
+		return false
+	}
+	_, requested := service.Spec.Resources.Requests[corev1.ResourceMemory]
+	_, limited := service.Spec.Resources.Limits[corev1.ResourceMemory]
+	return requested || limited
+}
+
 // mergeResourceRequirements overlays requests and limits independently and
 // returns a deep copy, preserving unspecified profile keys.
 func mergeResourceRequirements(
