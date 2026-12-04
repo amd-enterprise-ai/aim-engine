@@ -32,6 +32,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -146,6 +147,10 @@ type imageProfileMetadata struct {
 	// Features mirrors the runtime's metadata.features (e.g. "adapters"); discovery
 	// materialises it onto AIMProfile.spec.features so gating matches the image.
 	Features []string `json:"features,omitempty"`
+	// MinHostMemoryGi sizes the pod only. The YAML contract keeps it as an
+	// opaque extension, so the runtime profile carries the image's value
+	// verbatim; aim-runtime validates it but does not use it.
+	MinHostMemoryGi *int64 `json:"min_host_memory_gi,omitempty"`
 }
 
 // ToCandidates returns immutable views of the catalog entries. Override
@@ -405,8 +410,20 @@ func parseProfileYAMLIntoCatalogItem(raw []byte, relpath, defaultAimID, sourceIm
 			Image:                       sourceImage,
 			ModelSources:                deriveModelSources(parsed.ModelID, parsed.DownloadFilter),
 			Features:                    append([]string(nil), parsed.Metadata.Features...),
+			MinHostMemory:               minHostMemoryFromGi(parsed.Metadata.MinHostMemoryGi),
 		},
 	}, nil
+}
+
+// minHostMemoryFromGi converts metadata.min_host_memory_gi to a quantity.
+// aim-runtime's profile validation rejects non-positive values, so they are
+// treated as unset rather than failing the whole catalog.
+func minHostMemoryFromGi(gi *int64) *resource.Quantity {
+	if gi == nil || *gi <= 0 {
+		return nil
+	}
+	qty := resource.MustParse(fmt.Sprintf("%dGi", *gi))
+	return &qty
 }
 
 func marshalEngineArgs(value map[string]any) (*apiextensionsv1.JSON, error) {

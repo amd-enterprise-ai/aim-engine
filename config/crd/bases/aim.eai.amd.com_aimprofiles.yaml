@@ -559,6 +559,19 @@ spec:
                   - throughput
                 description: Metric is the optimization target for this profile.
                 type: string
+              minHostMemory:
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  MinHostMemory is the minimum host RAM per replica, excluding /dev/shm,
+                  e.g. 256Gi. It raises the memory request and limit AIM Engine generates.
+                  Explicit memory in spec.resources or AIMService spec.resources wins.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: minHostMemory must be positive, e.g. 256Gi
+                  rule: quantity(string(self)).isGreaterThan(quantity('0'))
               modelId:
                 description: |-
                   ModelId is the specific model / HuggingFace URI (e.g., "qwen/qwen3-32b-fp8").
