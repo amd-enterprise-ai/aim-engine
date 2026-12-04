@@ -323,6 +323,58 @@ env_vars: {}
 	}
 }
 
+func TestParseProfileYAMLIntoCatalogItem_MinHostMemory(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		declaration string
+		want        string
+	}{
+		{name: "absent leaves the floor unset"},
+		{name: "GiB value becomes a quantity", declaration: "  min_host_memory_gi: 256\n", want: "256Gi"},
+		{name: "non-positive value is ignored", declaration: "  min_host_memory_gi: 0\n"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := []byte(`aim_id: org/model
+model_id: org/model
+metadata:
+  engine: vllm
+  metric: latency
+  precision: fp16
+  type: optimized
+` + tc.declaration + `engine_args: {}
+env_vars: {}
+`)
+			item, err := parseProfileYAMLIntoCatalogItem(
+				raw,
+				"org/model/vllm-mi300x-fp16-tp1-latency.yaml",
+				"org/model",
+				"registry.example/aim-model:test",
+				"registry.example/aim-base:test",
+				"test",
+			)
+			if err != nil {
+				t.Fatalf("parseProfileYAMLIntoCatalogItem: %v", err)
+			}
+			got := ""
+			if item.Spec.MinHostMemory != nil {
+				got = item.Spec.MinHostMemory.String()
+			}
+			if got != tc.want {
+				t.Errorf("MinHostMemory = %q, want %q", got, tc.want)
+			}
+			_, opaque := item.YAMLContract.Extensions().Metadata["min_host_memory_gi"]
+			if declared := tc.declaration != ""; opaque != declared {
+				t.Errorf("min_host_memory_gi opaque extension = %v, want %v: %s", opaque, declared, item.YAMLContract.Encode())
+			}
+		})
+	}
+}
+
 // TestParseDiscoveryCatalog_BoundProfilesWinOverGeneral pins the precedence
 // rule that resolves the v1alpha2-profile-via-model-cpu-live oscillation:
 // when an image leaks `general/<x>.yaml` from a base layer alongside a

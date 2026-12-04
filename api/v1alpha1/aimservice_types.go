@@ -852,6 +852,13 @@ const (
 	// participates in the Ready rollup. Present only while such a metric
 	// exists, with status False.
 	AIMServiceConditionPodMetricsForwarded = "PodMetricsForwarded"
+
+	// AIMServiceConditionHostMemoryFloorMet reports a memory limit in
+	// spec.resources below what the resolved profile's spec.minHostMemory
+	// needs, including /dev/shm. Overrides are allowed, so the condition is
+	// informational only and never participates in the Ready rollup. Present
+	// only while the limit is below the floor, with status False.
+	AIMServiceConditionHostMemoryFloorMet = "HostMemoryFloorMet"
 )
 
 // Condition reasons for AIMService
@@ -957,6 +964,9 @@ const (
 	// AIMServiceReasonProfileContractOverridden indicates the baseRefs override
 	// part of the profile's contract; the message lists the fields.
 	AIMServiceReasonProfileContractOverridden = "ProfileContractOverridden"
+	// AIMServiceReasonMemoryLimitBelowFloor indicates spec.resources sets a
+	// memory limit below the resolved profile's host memory floor.
+	AIMServiceReasonMemoryLimitBelowFloor = "MemoryLimitBelowFloor"
 
 	// AIMServiceReasonServingAPIUnsupported indicates the requested
 	// spec.servingAPI cannot serve the service: its CRDs are not installed, or

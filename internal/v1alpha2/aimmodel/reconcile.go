@@ -1238,10 +1238,14 @@ func buildDesiredProfileSet(model *aimv1alpha2.AIMModel, cacheRef *aimv1alpha1.D
 	return profileSet
 }
 
+// isSupportedProfile ignores spec.minHostMemory. A profile whose floor fits no
+// node is still materialised, so it reports NotAvailable and an AIMService
+// with smaller explicit memory can still deploy it.
 func isSupportedProfile(spec aimv1alpha2.AIMProfileSpecCommon, nodes []corev1.Node) bool {
 	if !aimprofile.HasProfileAcceleratorRequirement(spec) {
 		return true
 	}
+	spec.MinHostMemory = nil
 	resolvedResources := aimprofile.ResolveProfileResources(spec)
 	return aimprofile.MatchProfileNodes(nodes, spec, resolvedResources).MatchingNodes > 0
 }

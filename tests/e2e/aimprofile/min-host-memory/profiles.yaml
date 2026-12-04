@@ -1,0 +1,42 @@
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMProfile
+metadata:
+  name: min-host-memory-floor
+spec:
+  aimId: test/min-host-memory
+  modelId: Qwen/Qwen3-0.6B
+  engine: vllm
+  metric: latency
+  precision: fp16
+  type: general
+  acceleratorModel: MI300X
+  acceleratorType: gpu
+  acceleratorCount: 2
+  minHostMemory: 256Gi
+  image: docker.io/amdenterpriseai/aim-dummy:0.2.0
+  modelSources:
+    - modelId: Qwen/Qwen3-0.6B
+      sourceUri: hf://Qwen/Qwen3-0.6B
+---
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMProfile
+metadata:
+  name: min-host-memory-explicit-request
+spec:
+  aimId: test/min-host-memory
+  modelId: Qwen/Qwen3-0.6B
+  engine: vllm
+  metric: throughput
+  precision: fp16
+  type: general
+  acceleratorModel: MI300X
+  acceleratorType: gpu
+  acceleratorCount: 2
+  minHostMemory: 256Gi
+  resources:
+    requests:
+      memory: 64Gi
+  image: docker.io/amdenterpriseai/aim-dummy:0.2.0
+  modelSources:
+    - modelId: Qwen/Qwen3-0.6B
+      sourceUri: hf://Qwen/Qwen3-0.6B

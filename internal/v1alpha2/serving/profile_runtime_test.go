@@ -27,6 +27,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/yaml"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
@@ -279,6 +280,45 @@ func TestAssembleProfileYAMLForContract_DoesNotIntroduceAbsentOptionalFields(t *
 		if _, ok := decoded.Metadata[field]; ok {
 			t.Errorf("projected YAML introduced absent source field %q:\n%s", field, yamlBytes)
 		}
+	}
+}
+
+func TestAssembleProfileYAMLForContract_MinHostMemoryPassesThroughFromSource(t *testing.T) {
+	floor := resource.MustParse("512Gi")
+	spec := sampleSpec()
+	spec.MinHostMemory = &floor
+
+	cases := []struct {
+		name     string
+		contract profileyaml.Contract
+		want     any
+	}{
+		{
+			name:     "declared in source renders the source value, not spec.minHostMemory",
+			contract: sourceContract(t, "  min_host_memory_gi: 256\n"),
+			want:     float64(256),
+		},
+		{
+			name:     "absent from source is not introduced",
+			contract: profileyaml.DefaultContract(),
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			yamlBytes, _, err := AssembleProfileYAMLForContract(spec, tc.contract)
+			if err != nil {
+				t.Fatalf("AssembleProfileYAMLForContract: %v", err)
+			}
+			var decoded struct {
+				Metadata map[string]any `json:"metadata"`
+			}
+			if err := yaml.Unmarshal(yamlBytes, &decoded); err != nil {
+				t.Fatalf("unmarshal profile YAML: %v", err)
+			}
+			if got := decoded.Metadata["min_host_memory_gi"]; got != tc.want {
+				t.Fatalf("metadata.min_host_memory_gi = %#v, want %#v\n%s", got, tc.want, yamlBytes)
+			}
+		})
 	}
 }
 

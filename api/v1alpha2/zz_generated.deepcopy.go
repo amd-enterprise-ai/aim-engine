@@ -749,6 +749,11 @@ func (in *AIMProfileSpecCommon) DeepCopyInto(out *AIMProfileSpecCommon) {
 		*out = new(corev1.ResourceRequirements)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.MinHostMemory != nil {
+		in, out := &in.MinHostMemory, &out.MinHostMemory
+		x := (*in).DeepCopy()
+		*out = &x
+	}
 	if in.ModelSources != nil {
 		in, out := &in.ModelSources, &out.ModelSources
 		*out = make([]AIMModelSource, len(*in))
