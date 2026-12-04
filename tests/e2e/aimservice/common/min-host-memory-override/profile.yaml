@@ -1,0 +1,23 @@
+# Namespace AIMProfile with a 1Gi host memory floor, without accelerator
+# fields so it reaches Ready in any cluster. Without an accelerator, AIM
+# Engine generates only the 1Gi memory request. The floor plus the 8Gi vLLM
+# /dev/shm is 9Gi.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMProfile
+metadata:
+  name: test-min-host-memory-override
+spec:
+  aimId: test/min-host-memory-override
+  modelId: Qwen/Qwen3-0.6B
+  engine: vllm
+  metric: latency
+  precision: bf16
+  type: general
+  primary: true
+  minHostMemory: 1Gi
+  image: registry.example.com/aim-cpu-base:0.12.0
+  modelSources:
+    - modelId: Qwen/Qwen3-0.6B
+      sourceUri: hf://Qwen/Qwen3-0.6B
+      # The download is simulated, so the PVC only needs to provision.
+      size: 1Gi
