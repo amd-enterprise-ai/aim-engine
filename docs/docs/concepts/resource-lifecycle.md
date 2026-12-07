@@ -112,7 +112,7 @@ Component-specific conditions are added per CRD. See [Conditions](../reference/c
 | `AIMModel` / `AIMClusterModel` | `DiscoveryReady` for image discovery; `DerivationReady` for external derivation through `spec.profiles` |
 | `AIMProfileSet` / `AIMClusterProfileSet` | `DerivationReady` |
 | `AIMProfile` / `AIMClusterProfile` | `HardwareAvailable` |
-| `AIMProfileCache` | `ProfileFound`, `ArtifactsReady` |
+| `AIMProfileCache` | `ProfileReady`, `ArtifactsReady`, `ArtifactsReplacing` |
 | `AIMArtifact` | `RuntimeConfigReady`, `StorageQuotaReady`, `StorageQuotaExceeded`, `CachePvcReady`, `DownloadJobReady`, `DownloadJobPodsReady`, `DownloadComplete` |
 
 ## Finalizers

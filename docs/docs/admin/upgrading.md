@@ -647,7 +647,7 @@ AIM images can declare the host memory a profile needs with `metadata.min_host_m
 When a profile gains a floor:
 
 - Its generated memory request rises to the floor, and its generated memory limit to the floor plus the `/dev/shm` size. The predictors of the services that use it restart with the larger values. A `ResourceQuota` on `requests.memory` or `limits.memory` can refuse the new pods.
-- If no matching node has that much allocatable memory, the profile reports `NotAvailable`. Services stay bound to it, and its `AIMProfileCache` stays `Ready`, so the predictors keep their model cache. A service that sets memory in `spec.resources` that fits a node keeps running. A service without it gets a new predictor pod with the larger request, which cannot be scheduled; setting memory in its `spec.resources` lets it recover.
+- If no matching node has that much allocatable memory, the profile reports `NotAvailable`. Services stay bound to it, and its `AIMProfileCache` stays `Ready`, so the predictors keep their model cache. A service whose `spec.resources` fit a node keeps running. A service without a fitting `spec.resources` gets a new predictor pod with the larger request, which cannot be scheduled; setting memory in its `spec.resources` lets it recover.
 
 Before you upgrade, find the discovery results that declare a floor:
 
@@ -665,6 +665,21 @@ After the upgrade, list the profiles that have a floor and their status:
 kubectl get aimprofiles.aim.eai.amd.com,aimclusterprofiles.aim.eai.amd.com -A -o json | jq -r '.items[]
   | select(.spec.minHostMemory)
   | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name) minHostMemory=\(.spec.minHostMemory) status=\(.status.status)"'
+```
+
+### Caches of NotAvailable profiles
+
+The `AIMProfileCache` of a profile that no node fits, by accelerator labels or resources, now becomes `Ready` once its artifacts are, with `ProfileReady=False / HardwareNotAvailable`. Earlier releases kept such a cache `NotAvailable`. This applies to every such profile, with or without a host memory floor. After the upgrade:
+
+- A service whose `spec.resources` fit a node, and that waited at `ProfileCacheNotReady`, creates its InferenceService and starts predictor pods, which take accelerators.
+- Predictors that kept running after their profile turned `NotAvailable` had lost the model cache mount. The profile's ServingRuntime mounts it again, so they restart once.
+
+To find these caches after the upgrade:
+
+```bash
+kubectl get aimprofilecaches.aim.eai.amd.com -A -o json | jq -r '.items[]
+  | select(any(.status.conditions[]?; .type == "ProfileReady" and .reason == "HardwareNotAvailable"))
+  | "\(.metadata.namespace)/\(.metadata.name) profile=\(.spec.profileName) status=\(.status.status)"'
 ```
 
 ## Migration window

@@ -32,10 +32,12 @@ import (
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/record"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
@@ -1875,35 +1877,172 @@ func TestReplacement_NotUsedWhenServedArtifactCannotServe(t *testing.T) {
 	}
 }
 
-func TestGetProfileHealth_notAvailableDoesNotBlock(t *testing.T) {
+func profileStatusWithReady(status constants.AIMStatus, ready metav1.ConditionStatus, reason string) aimv1alpha2.AIMProfileStatus {
+	profileStatus := aimv1alpha2.AIMProfileStatus{Status: status}
+	profileStatus.SetConditions([]metav1.Condition{{
+		Type:   controllerutils.ConditionTypeReady,
+		Status: ready,
+		Reason: reason,
+	}})
+	return profileStatus
+}
+
+func TestGetProfileHealth_hardwareNotAvailableDoesNotBlock(t *testing.T) {
+	hardwareNotAvailable := aimv1alpha2.AIMProfileReasonHardwareNotAvailable
 	tests := []struct {
 		name            string
 		status          constants.AIMStatus
 		readyStatus     metav1.ConditionStatus
+		reason          string
 		wantState       constants.AIMStatus
 		wantNonBlocking bool
 	}{
-		{name: "ready", status: constants.AIMStatusReady, readyStatus: metav1.ConditionTrue, wantState: constants.AIMStatusReady},
+		{name: "ready", status: constants.AIMStatusReady, readyStatus: metav1.ConditionTrue, reason: "Ready", wantState: constants.AIMStatusReady},
 		{
-			name: "not available", status: constants.AIMStatusNotAvailable, readyStatus: metav1.ConditionFalse,
-			wantState: constants.AIMStatusNotAvailable, wantNonBlocking: true,
+			name: "hardware not available", status: constants.AIMStatusNotAvailable, readyStatus: metav1.ConditionFalse,
+			reason: hardwareNotAvailable, wantState: constants.AIMStatusNotAvailable, wantNonBlocking: true,
 		},
-		{name: "failed", status: constants.AIMStatusFailed, readyStatus: metav1.ConditionFalse, wantState: constants.AIMStatusFailed},
-		{name: "progressing", status: constants.AIMStatusProgressing, readyStatus: metav1.ConditionUnknown, wantState: constants.AIMStatusProgressing},
+		{
+			name: "not available for another reason", status: constants.AIMStatusNotAvailable, readyStatus: metav1.ConditionFalse,
+			reason: "SomethingElse", wantState: constants.AIMStatusNotAvailable,
+		},
+		{name: "failed", status: constants.AIMStatusFailed, readyStatus: metav1.ConditionFalse, reason: "Failed", wantState: constants.AIMStatusFailed},
+		{name: "progressing", status: constants.AIMStatusProgressing, readyStatus: metav1.ConditionUnknown, reason: "Progressing", wantState: constants.AIMStatusProgressing},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			status := &aimv1alpha2.AIMProfileStatus{Status: tt.status}
-			status.SetConditions([]metav1.Condition{{
-				Type:   controllerutils.ConditionTypeReady,
-				Status: tt.readyStatus,
-				Reason: "Test",
-			}})
-			got := getProfileHealth(status)
-			if got.State != tt.wantState || got.NonBlocking != tt.wantNonBlocking {
-				t.Errorf("getProfileHealth() = state %q, NonBlocking %v; want %q, %v",
-					got.State, got.NonBlocking, tt.wantState, tt.wantNonBlocking)
+			status := profileStatusWithReady(tt.status, tt.readyStatus, tt.reason)
+			got := getProfileHealth(&status)
+			if got.State != tt.wantState || got.NonBlocking != tt.wantNonBlocking || got.UserFixable != tt.wantNonBlocking {
+				t.Errorf("getProfileHealth() = state %q, NonBlocking %v, UserFixable %v; want %q, %v, %v",
+					got.State, got.NonBlocking, got.UserFixable, tt.wantState, tt.wantNonBlocking, tt.wantNonBlocking)
 			}
 		})
+	}
+}
+
+// Runs the full pipeline, so the cache's root Ready and status come from the
+// framework's rollup of the profile component rather than from getProfileHealth alone.
+func TestPipeline_cacheOfHardwareNotAvailableProfileIsReady(t *testing.T) {
+	hardwareNotAvailable := profileStatusWithReady(constants.AIMStatusNotAvailable, metav1.ConditionFalse,
+		aimv1alpha2.AIMProfileReasonHardwareNotAvailable)
+	tests := []struct {
+		name            string
+		scope           aimv1alpha1.AIMResolutionScope
+		profileStatus   aimv1alpha2.AIMProfileStatus
+		wantCacheStatus constants.AIMStatus
+		wantReady       metav1.ConditionStatus
+	}{
+		{
+			name: "namespace profile not available", scope: aimv1alpha1.AIMResolutionScopeNamespace,
+			profileStatus: hardwareNotAvailable, wantCacheStatus: constants.AIMStatusReady, wantReady: metav1.ConditionTrue,
+		},
+		{
+			name: "cluster profile not available", scope: aimv1alpha1.AIMResolutionScopeCluster,
+			profileStatus: hardwareNotAvailable, wantCacheStatus: constants.AIMStatusReady, wantReady: metav1.ConditionTrue,
+		},
+		{
+			name: "failed profile still blocks", scope: aimv1alpha1.AIMResolutionScopeNamespace,
+			profileStatus:   profileStatusWithReady(constants.AIMStatusFailed, metav1.ConditionFalse, "RuntimeProjectionFailed"),
+			wantCacheStatus: constants.AIMStatusFailed, wantReady: metav1.ConditionFalse,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			scheme := runtime.NewScheme()
+			for _, addToScheme := range []func(*runtime.Scheme) error{corev1.AddToScheme, aimv1alpha1.AddToScheme, aimv1alpha2.AddToScheme} {
+				if err := addToScheme(scheme); err != nil {
+					t.Fatalf("add API to scheme: %v", err)
+				}
+			}
+
+			pc := makeProfileCache("pc1", "my-profile", tt.scope, aimv1alpha2.ProfileCacheModeShared, "")
+			source := aimv1alpha1.AIMModelSource{ModelID: "org/model-a", SourceURI: "hf://org/model-a"}
+			var profile client.Object
+			if tt.scope == aimv1alpha1.AIMResolutionScopeCluster {
+				clusterProfile := &aimv1alpha2.AIMClusterProfile{
+					ObjectMeta: metav1.ObjectMeta{Name: "my-profile"},
+					Spec: aimv1alpha2.AIMClusterProfileSpec{
+						AIMProfileSpecCommon: makeProfile("my-profile", []aimv1alpha1.AIMModelSource{source}).Spec.AIMProfileSpecCommon,
+					},
+				}
+				clusterProfile.Status = tt.profileStatus
+				profile = clusterProfile
+			} else {
+				namespaceProfile := makeProfile("my-profile", []aimv1alpha1.AIMModelSource{source})
+				namespaceProfile.Status = tt.profileStatus
+				profile = namespaceProfile
+			}
+			artifact := makeArtifact("artifact-a", source.SourceURI, source.ModelID, constants.AIMStatusReady, "")
+			artifact.Status.PersistentVolumeClaim = "artifact-a-pvc"
+
+			cl := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(pc, profile, &artifact).
+				WithStatusSubresource(pc).
+				Build()
+			recorder := record.NewFakeRecorder(50)
+			pipeline := controllerutils.Pipeline[
+				*aimv1alpha2.AIMProfileCache,
+				*aimv1alpha2.AIMProfileCacheStatus,
+				ProfileCacheFetchResult,
+				ProfileCacheObservation,
+			]{
+				Client:         cl,
+				StatusClient:   cl.Status(),
+				Recorder:       recorder,
+				ControllerName: "profile-cache-hardware-test",
+				Reconciler:     &ProfileCacheReconciler{Scheme: scheme},
+				Scheme:         scheme,
+			}
+
+			reconcile := func() *aimv1alpha2.AIMProfileCache {
+				t.Helper()
+				current := &aimv1alpha2.AIMProfileCache{}
+				if err := cl.Get(ctx, client.ObjectKeyFromObject(pc), current); err != nil {
+					t.Fatalf("get cache: %v", err)
+				}
+				if _, err := pipeline.Run(ctx, current); err != nil {
+					t.Fatalf("pipeline: %v", err)
+				}
+				if err := cl.Get(ctx, client.ObjectKeyFromObject(pc), current); err != nil {
+					t.Fatalf("get reconciled cache: %v", err)
+				}
+				return current
+			}
+
+			got := reconcile()
+			if got.Status.Status != tt.wantCacheStatus {
+				t.Fatalf("cache status = %q, want %q", got.Status.Status, tt.wantCacheStatus)
+			}
+			if ready := meta.FindStatusCondition(got.Status.Conditions, controllerutils.ConditionTypeReady); ready == nil || ready.Status != tt.wantReady {
+				t.Fatalf("Ready = %+v, want %s", ready, tt.wantReady)
+			}
+			wantReason := tt.profileStatus.Conditions[0].Reason
+			profileReady := meta.FindStatusCondition(got.Status.Conditions, "Profile"+controllerutils.ComponentConditionSuffix)
+			if profileReady == nil || profileReady.Status != metav1.ConditionFalse || profileReady.Reason != wantReason {
+				t.Fatalf("ProfileReady = %+v, want False/%s", profileReady, wantReason)
+			}
+
+			// The hardware state is reported once, not as a Warning on every reconcile.
+			drainEvents(recorder)
+			reconcile()
+			if repeated := eventsWithReason(drainEvents(recorder), wantReason); tt.wantReady == metav1.ConditionTrue && len(repeated) != 0 {
+				t.Fatalf("second reconcile emitted %v, want no repeated %s events", repeated, wantReason)
+			}
+		})
+	}
+}
+
+func drainEvents(recorder *record.FakeRecorder) []string {
+	var events []string
+	for {
+		select {
+		case event := <-recorder.Events:
+			events = append(events, event)
+		default:
+			return events
+		}
 	}
 }
