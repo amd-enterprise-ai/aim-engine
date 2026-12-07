@@ -158,10 +158,14 @@ func getProfileHealth(status *aimv1alpha2.AIMProfileStatus) controllerutils.Comp
 			default:
 				state = constants.AIMStatusProgressing
 			}
+			// A NotAvailable profile only lacks a node for its own resources; a
+			// service can still deploy it with smaller spec.resources, so the
+			// cache stays Ready and keeps serving its artifacts.
 			return controllerutils.ComponentHealth{
-				State:   state,
-				Reason:  cond.Reason,
-				Message: cond.Message,
+				State:       state,
+				Reason:      cond.Reason,
+				Message:     cond.Message,
+				NonBlocking: state == constants.AIMStatusNotAvailable,
 			}
 		}
 	}
