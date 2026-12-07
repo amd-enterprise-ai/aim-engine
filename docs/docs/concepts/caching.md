@@ -115,7 +115,7 @@ Cluster-scoped `AIMClusterProfile` resources cannot enable caching directly (clu
 | `Progressing` | One or more artifacts are still downloading |
 | `Ready` | All artifacts are `Ready` |
 | `Degraded` | At least one artifact failed but others are usable |
-| `NotAvailable` | Referenced profile not found or not ready |
+| `NotAvailable` | Referenced profile not found or not ready. A profile that is `NotAvailable` because no node fits its own resources does not make the cache `NotAvailable`: the cache reports it on `ProfileReady=False` and is `Ready` once its artifacts are |
 | `Failed` | Cache build failed (config error, missing dependency) |
 
 ### Conditions

@@ -364,7 +364,7 @@ An explicit memory request or limit always wins. That applies to the profile's `
 
 On EPYC profiles, an explicit memory or CPU limit without a request also becomes the request, so the pod keeps Guaranteed QoS.
 
-The floor counts towards node matching, so a profile whose floor exceeds every matching node's allocatable memory reports `NotAvailable`. Model discovery still creates such profiles, so an AIMService with smaller explicit memory can deploy them.
+The floor counts towards node matching, so a profile whose floor exceeds every matching node's allocatable memory reports `NotAvailable`. Model discovery still creates such profiles, and their `AIMProfileCache` still becomes `Ready`, so an AIMService whose memory in `spec.resources` fits a node can deploy them. A service without memory in `spec.resources` waits at `ProfileReady=False` until a node fits the profile.
 
 ## Profile status
 

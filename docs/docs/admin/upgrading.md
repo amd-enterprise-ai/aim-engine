@@ -629,7 +629,7 @@ AIM images can declare the host memory a profile needs with `metadata.min_host_m
 When a profile gains a floor:
 
 - Its generated memory request rises to the floor, and its generated memory limit to the floor plus the `/dev/shm` size. The predictors of the services that use it restart with the larger values. A `ResourceQuota` on `requests.memory` or `limits.memory` can refuse the new pods.
-- If no matching node has that much allocatable memory, the profile reports `NotAvailable`. Services stay bound to it, but their new predictor pods cannot be scheduled.
+- If no matching node has that much allocatable memory, the profile reports `NotAvailable`. Services stay bound to it, and its `AIMProfileCache` stays `Ready`, so the predictors keep their model cache. A service that sets memory in `spec.resources` that fits a node keeps running. A service without it gets a new predictor pod with the larger request, which cannot be scheduled; setting memory in its `spec.resources` lets it recover.
 
 Before you upgrade, find the discovery results that declare a floor:
 
