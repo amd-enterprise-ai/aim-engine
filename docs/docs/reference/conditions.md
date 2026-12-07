@@ -450,6 +450,17 @@ Set when AIM Engine runs with [LLMInferenceService support](../admin/kserve-conf
 
 ## AIMProfileCache conditions
 
+### ProfileReady
+
+Reports the referenced `AIMProfile` or `AIMClusterProfile`. A profile that no node fits does not gate aggregate `Ready`, so a service whose `spec.resources` fit a node can still deploy it and mount the cache. Every other not-ready profile keeps the cache from becoming `Ready`.
+
+| Status | Reason | Description |
+|---|---|---|
+| `True` | the profile's reason | The profile is `Ready` |
+| `False` | `HardwareNotAvailable` | No node matches the profile's accelerator labels and resources. The cache is `Ready` once its artifacts are; a `Warning` event is emitted when this appears |
+| `False` | `ReferenceNotFound` | The profile does not exist; the cache is `Failed` |
+| `False` | the profile's reason | The profile is not ready for another reason; the cache is not `Ready` |
+
 ### ArtifactsReady
 
 | Status | Reason | Description |

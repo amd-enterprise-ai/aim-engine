@@ -1,0 +1,127 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+#
+# AIMService E2E Test: a NotAvailable profile with smaller service memory
+#
+# A profile whose host memory floor fits no node reports NotAvailable. Its
+# AIMProfileCache still becomes Ready once the artifacts are, and reports
+# the profile only on its ProfileReady condition, so a service can deploy the
+# profile with memory that fits. A service without memory in spec.resources
+# still waits at its own ProfileReady check and creates no InferenceService.
+#
+# Pod readiness is not asserted: the placeholder image never pulls. The
+# runtime config spec.caching.env puts the download into simulation mode.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: aimservice-min-host-memory-not-available
+spec:
+  timeouts:
+    assert: 180s
+    # AIMProfileCache -> AIMArtifact -> PVC finalizers can make namespace
+    # teardown exceed the 60s default.
+    cleanup: 240s
+  steps:
+    - name: Create the runtime config and the NotAvailable profile
+      try:
+        - apply:
+            file: runtime-config.yaml
+        - apply:
+            file: profile.yaml
+        - assert:
+            timeout: 60s
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: test-min-host-memory-not-available
+              status:
+                status: NotAvailable
+                resources:
+                  requests:
+                    memory: 4Ti
+
+    - name: Create the services
+      try:
+        - apply:
+            file: services.yaml
+
+    - name: The profile cache is Ready and reports the profile on ProfileReady
+      try:
+        - script:
+            timeout: 180s
+            content: |
+              set -eu
+              for _ in $(seq 1 50); do
+                CACHE=$(kubectl get aimprofilecaches.v1alpha2.aim.eai.amd.com -n "$NAMESPACE" -o json \
+                  | jq -c '[.items[] | select(.spec.profileName == "test-min-host-memory-not-available")][0] // {}')
+                STATUS=$(echo "$CACHE" | jq -r '.status.status // empty')
+                [ "$STATUS" = Ready ] && break
+                sleep 3
+              done
+              echo "AIMProfileCache status: $STATUS"
+              echo "$CACHE" | jq -c '[.status.conditions[]? | {type, status, reason}]'
+              [ "$STATUS" = Ready ] || { echo "ERROR: expected the cache to be Ready"; exit 1; }
+              PROFILE_READY=$(echo "$CACHE" | jq -r '.status.conditions[]? | select(.type == "ProfileReady") | "\(.status)/\(.reason)"')
+              [ "$PROFILE_READY" = False/HardwareNotAvailable ] || {
+                echo "ERROR: expected ProfileReady=False/HardwareNotAvailable, got '$PROFILE_READY'"; exit 1; }
+
+    - name: The service with fitting memory gets a predictor with it and the cache
+      try:
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: explicit-memory
+              status:
+                (conditions[?type == 'ProfileReady']):
+                  - status: "True"
+                (conditions[?type == 'HostMemoryFloorMet']):
+                  - status: "False"
+                    reason: MemoryLimitBelowFloor
+        - script:
+            timeout: 180s
+            content: |
+              set -eu
+              PVC=$(kubectl get aimprofilecaches.v1alpha2.aim.eai.amd.com -n "$NAMESPACE" -o json \
+                | jq -r '[.items[] | select(.spec.profileName == "test-min-host-memory-not-available")
+                  | .status.artifacts[]?.persistentVolumeClaim // empty][0] // empty')
+              [ -n "$PVC" ] || { echo "ERROR: the Ready cache reports no artifact PVC"; exit 1; }
+              limit=""
+              mounted=""
+              for _ in $(seq 1 50); do
+                DEPLOYMENT=$(kubectl get deployment -n "$NAMESPACE" \
+                  -l aim.eai.amd.com/service=explicit-memory,component=predictor -o json | jq -c '.items[0] // {}')
+                limit=$(echo "$DEPLOYMENT" | jq -r '.spec.template.spec.containers[]? | select(.name == "kserve-container")
+                  | .resources.limits.memory // empty')
+                mounted=$(echo "$DEPLOYMENT" | jq -r --arg pvc "$PVC" \
+                  '.spec.template.spec.volumes[]? | select(.persistentVolumeClaim.claimName == $pvc) | .name')
+                [ -n "$limit" ] && [ -n "$mounted" ] && break
+                sleep 3
+              done
+              echo "explicit-memory kserve-container memory limit: $limit"
+              echo "explicit-memory volume for cache PVC $PVC: ${mounted:-none}"
+              [ "$limit" = 2Gi ] || { echo "ERROR: expected the service limit 2Gi"; exit 1; }
+              [ -n "$mounted" ] || { echo "ERROR: expected the predictor to mount the cache PVC $PVC"; exit 1; }
+
+    - name: The service without memory waits for the profile
+      try:
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: profile-memory
+              status:
+                (conditions[?type == 'ProfileReady']):
+                  - status: "False"
+                    reason: ProfileNotReady
+        # One check suffices: the previous step already waited until the other
+        # service's InferenceService produced a predictor.
+        - script:
+            timeout: 30s
+            content: |
+              set -eu
+              count=$(kubectl get inferenceservices -n "$NAMESPACE" -l aim.eai.amd.com/service=profile-memory -o json \
+                | jq '.items | length')
+              [ "$count" = 0 ] || { echo "ERROR: expected no InferenceService for profile-memory, found $count"; exit 1; }
