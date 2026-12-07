@@ -1885,6 +1885,78 @@ func TestBuildInferenceServiceFromProfile_ServiceResourceOverrideOnModel(t *test
 	}
 }
 
+func TestEffectiveResourcesForService_serviceMemoryWinsOverProfileFloor(t *testing.T) {
+	floor := resource.MustParse("256Gi")
+	profileSpec := sampleProfileSpec()
+	profileSpec.MinHostMemory = &floor
+	service := &aimv1alpha2.AIMService{
+		Spec: aimv1alpha1.AIMServiceSpec{
+			Resources: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("64Gi")},
+			},
+		},
+	}
+
+	got := effectiveResourcesForService(service, profileSpec, nil)
+
+	if request := got.Requests.Memory(); request.Cmp(resource.MustParse("64Gi")) != 0 {
+		t.Errorf("memory request = %v, want the service's 64Gi", request)
+	}
+	if limit := got.Limits.Memory(); limit.Cmp(resource.MustParse("264Gi")) != 0 {
+		t.Errorf("memory limit = %v, want the floor-raised profile limit 264Gi (256Gi plus 8Gi /dev/shm)", limit)
+	}
+}
+
+func TestSetHostMemoryFloorCondition(t *testing.T) {
+	floor := resource.MustParse("256Gi")
+	profileSpec := sampleProfileSpec()
+	profileSpec.MinHostMemory = &floor
+	memory := func(side string, qty string) *corev1.ResourceRequirements {
+		list := corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(qty)}
+		if side == "limits" {
+			return &corev1.ResourceRequirements{Limits: list}
+		}
+		return &corev1.ResourceRequirements{Requests: list}
+	}
+	tests := []struct {
+		name      string
+		resources *corev1.ResourceRequirements
+		wantSet   bool
+	}{
+		{name: "no service resources", resources: nil},
+		{name: "service sets only CPU", resources: &corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
+		}},
+		{name: "request below the floor keeps the floor-raised limit", resources: memory("requests", "64Gi")},
+		{name: "limit below the floor plus /dev/shm", resources: memory("limits", "260Gi"), wantSet: true},
+		{name: "limit covering the floor plus /dev/shm", resources: memory("limits", "264Gi")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := &aimv1alpha2.AIMService{Spec: aimv1alpha1.AIMServiceSpec{Resources: tt.resources}}
+			obs := ServiceObservation{
+				ServiceFetchResult:  ServiceFetchResult{service: service},
+				resolvedProfileSpec: profileSpec,
+			}
+			if tt.resources != nil {
+				obs.effectiveResources = effectiveResourcesForService(service, profileSpec, nil)
+			}
+			cm := controllerutils.NewConditionManager(nil)
+			setHostMemoryFloorCondition(cm, obs)
+			got := cm.Get(aimv1alpha1.AIMServiceConditionHostMemoryFloorMet)
+			if !tt.wantSet {
+				if got != nil {
+					t.Fatalf("HostMemoryFloorMet = %#v, want no condition", got)
+				}
+				return
+			}
+			if got == nil || got.Status != metav1.ConditionFalse || got.Reason != aimv1alpha1.AIMServiceReasonMemoryLimitBelowFloor {
+				t.Fatalf("HostMemoryFloorMet = %#v, want False/%s", got, aimv1alpha1.AIMServiceReasonMemoryLimitBelowFloor)
+			}
+		})
+	}
+}
+
 func TestPlanResources_serviceOverrideRescuesProfileReadiness(t *testing.T) {
 	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},

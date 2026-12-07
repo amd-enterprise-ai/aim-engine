@@ -1,0 +1,100 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+#
+# spec.minHostMemory raises the host memory AIM Engine generates for a
+# profile, and an explicit memory request in spec.resources wins over it.
+# Two MI300X GPUs default to a 64Gi request and a 96Gi limit. The generated
+# limit is the floor plus the 8Gi vLLM /dev/shm volume.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: aimprofile-min-host-memory
+spec:
+  timeouts:
+    assert: 60s
+  steps:
+    - name: A floor below 1Mi, such as zero or a bare number of bytes, is rejected
+      try:
+        - apply:
+            expect:
+              - check:
+                  ($error != null): true
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: min-host-memory-zero
+              spec:
+                aimId: test/min-host-memory
+                modelId: Qwen/Qwen3-0.6B
+                engine: vllm
+                metric: latency
+                precision: fp16
+                type: general
+                acceleratorModel: MI300X
+                acceleratorType: gpu
+                acceleratorCount: 2
+                minHostMemory: "0"
+                image: docker.io/amdenterpriseai/aim-dummy:0.2.0
+                modelSources:
+                  - modelId: Qwen/Qwen3-0.6B
+                    sourceUri: hf://Qwen/Qwen3-0.6B
+        - apply:
+            expect:
+              - check:
+                  ($error != null): true
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: min-host-memory-bare-number
+              spec:
+                aimId: test/min-host-memory
+                modelId: Qwen/Qwen3-0.6B
+                engine: vllm
+                metric: latency
+                precision: fp16
+                type: general
+                acceleratorModel: MI300X
+                acceleratorType: gpu
+                acceleratorCount: 2
+                minHostMemory: "256"
+                image: docker.io/amdenterpriseai/aim-dummy:0.2.0
+                modelSources:
+                  - modelId: Qwen/Qwen3-0.6B
+                    sourceUri: hf://Qwen/Qwen3-0.6B
+
+    - name: Create profiles with a 256Gi host memory floor
+      try:
+        - apply:
+            file: profiles.yaml
+
+    - name: The floor raises the generated memory request and limit
+      try:
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: min-host-memory-floor
+              status:
+                resources:
+                  requests:
+                    cpu: "8"
+                    memory: 256Gi
+                  limits:
+                    memory: 264Gi
+
+    - name: An explicit memory request wins over the floor
+      try:
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: min-host-memory-explicit-request
+              status:
+                resources:
+                  requests:
+                    memory: 64Gi
+                  limits:
+                    memory: 264Gi

@@ -26,12 +26,15 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/yaml"
 
@@ -146,6 +149,10 @@ type imageProfileMetadata struct {
 	// Features mirrors the runtime's metadata.features (e.g. "adapters"); discovery
 	// materialises it onto AIMProfile.spec.features so gating matches the image.
 	Features []string `json:"features,omitempty"`
+	// MinHostMemoryGi sizes the pod only. The YAML contract keeps it as an
+	// opaque extension, so the runtime profile carries the image's value
+	// verbatim; aim-runtime validates it but does not use it.
+	MinHostMemoryGi *laxGi `json:"min_host_memory_gi,omitempty"`
 }
 
 // ToCandidates returns immutable views of the catalog entries. Override
@@ -405,8 +412,51 @@ func parseProfileYAMLIntoCatalogItem(raw []byte, relpath, defaultAimID, sourceIm
 			Image:                       sourceImage,
 			ModelSources:                deriveModelSources(parsed.ModelID, parsed.DownloadFilter),
 			Features:                    append([]string(nil), parsed.Metadata.Features...),
+			MinHostMemory:               minHostMemoryFromGi(parsed.Metadata.MinHostMemoryGi),
 		},
 	}, nil
+}
+
+// laxGi is a GiB count read the way aim-build's profile validation reads it:
+// an integer, a whole-number float or a numeric string, at least 1. Profile
+// YAML can be written by hand without that validation, so any other value
+// fails the parse like other malformed profile fields.
+type laxGi int64
+
+func (g *laxGi) UnmarshalJSON(data []byte) error {
+	invalid := fmt.Errorf("metadata.min_host_memory_gi must be a whole number of GiB, at least 1, got %s", data)
+	var raw any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return invalid
+	}
+	var value float64
+	switch v := raw.(type) {
+	case float64:
+		value = v
+	case string:
+		parsed, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			return invalid
+		}
+		value = parsed
+	default:
+		return invalid
+	}
+	if value < 1 || value != math.Trunc(value) || value > float64(math.MaxInt64>>30) {
+		return invalid
+	}
+	*g = laxGi(value)
+	return nil
+}
+
+// minHostMemoryFromGi converts metadata.min_host_memory_gi to a quantity, or
+// nil when it is absent.
+func minHostMemoryFromGi(gi *laxGi) *resource.Quantity {
+	if gi == nil || *gi <= 0 {
+		return nil
+	}
+	qty := resource.MustParse(fmt.Sprintf("%dGi", int64(*gi)))
+	return &qty
 }
 
 func marshalEngineArgs(value map[string]any) (*apiextensionsv1.JSON, error) {

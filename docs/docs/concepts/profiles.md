@@ -196,6 +196,7 @@ spec:
 | `acceleratorType` | `gpu` or `cpu`. Determines resource derivation strategy. |
 | `acceleratorCount` | Number of accelerator units required. Combined with `acceleratorVendor` and `acceleratorType` to compute default resource requests. |
 | `resources` | Optional override for K8s `ResourceRequirements`. Merged on top of computed defaults; result lands in `status.resources`. |
+| `minHostMemory` | Optional minimum host RAM per replica (not per accelerator), excluding `/dev/shm`, as a quantity with a unit, e.g. `256Gi`. Discovery fills it from the image profile's `metadata.min_host_memory_gi`. Raises the generated memory request and limit; an explicit memory value in `resources` or the AIMService `spec.resources` wins. See [Host memory floor](#host-memory-floor). |
 | `image` | **Required.** Deployment container image. For purpose-built profiles: the full AIM image. For overlay-produced custom-model profiles: the base image. |
 | `engineArgs` | Optional inference-engine tuning and overrides as a free-form JSON object. Typed values (ints, floats, booleans, strings) are preserved and projected into engine-specific CLI flags. |
 | `engineEnv` | Environment variables passed to the inference engine subprocess (distinct from `containerEnv`). |
@@ -332,6 +333,38 @@ spec:
   metric: latency
   precision: fp32
 ```
+
+## Host memory floor
+
+AIM Engine sizes host memory from the accelerator count: 32Gi requested and 48Gi limited per GPU (scaled down for compute partitions), or twice `VLLM_CPU_KVCACHE_SPACE` for EPYC profiles. Some models need more, for example when they offload weights to host memory, and a card with less VRAM can need more host RAM than a larger one. Such a profile declares a floor per replica, excluding `/dev/shm`:
+
+```yaml
+spec:
+  acceleratorType: gpu
+  acceleratorModel: MI300X
+  acceleratorCount: 2
+  minHostMemory: 256Gi
+```
+
+Write the value with a unit, such as `256Gi`. Values below `1Mi` are rejected, which catches a bare number such as `256`, since that means bytes. Discovered profiles get the floor from the image profile's `metadata.min_host_memory_gi`, a whole number of GiB of at least 1, written as an integer, a whole-number float or a numeric string. Any other value fails discovery of the image, and the model reports `DiscoveryReady=False` with reason `CacheParseFailed` naming the profile file. Users can also set the floor on hand-authored profiles.
+
+Profiles derived through an `AIMProfileSet` or an AIMService's `spec.profileOverrides` keep the source profile's floor, also when the derivation changes the accelerator or the model sources. Profile overrides cannot change pod sizing, so set memory in the AIMService `spec.resources` when a derived profile needs a different amount.
+
+The predictor's `/dev/shm` is a memory-backed volume (8Gi, or 32Gi for vLLM-Omni) whose usage counts against the container memory limit, so the generated limit adds its size to the floor. The floor only raises the values AIM Engine generates:
+
+| Profile | Generated memory with `minHostMemory: 256Gi` and vLLM |
+|---|---|
+| GPU with known geometry | request at least 256Gi, limit at least 264Gi (two GPUs: request 256Gi instead of 64Gi, limit 264Gi instead of 96Gi) |
+| EPYC | request and limit both at least 264Gi, keeping Guaranteed QoS |
+| Other CPU, no `acceleratorType`, or `partitioned` / unknown partition scheme | request 256Gi; no limit is generated |
+
+When only a request is generated, a namespace `LimitRange` default or a `ResourceQuota` that requires limits can still apply a limit below the floor.
+
+An explicit memory request or limit always wins. That applies to the profile's `spec.resources` and to the AIMService `spec.resources`, which is merged on top of `status.resources` per key, separately for requests and limits. Overriding only the request keeps the floor-raised limit; set `limits.memory` as well to cap it. Overriding below the floor is allowed, but the model may then run out of memory. When an AIMService sets memory in `spec.resources` and its effective memory limit is below the floor plus `/dev/shm`, the service reports the [`HostMemoryFloorMet`](../reference/conditions.md#hostmemoryfloormet) condition and a Warning event. A profile's own `spec.resources` limit below its floor produces no warning: explicit values win, and the profile author set both.
+
+On EPYC profiles, an explicit memory or CPU limit without a request also becomes the request, so the pod keeps Guaranteed QoS.
+
+The floor counts towards node matching, so a profile whose floor exceeds every matching node's allocatable memory reports `NotAvailable`. Model discovery still creates such profiles, and their `AIMProfileCache` still becomes `Ready`, so an AIMService whose memory in `spec.resources` fits a node can deploy them. A service without memory in `spec.resources` waits at `ProfileReady=False` until a node fits the profile.
 
 ## Profile status
 
@@ -470,7 +503,7 @@ kubectl get aimclusterprofile <name> -o jsonpath='{.status.matchingNodes}'
 kubectl get nodes -l feature.node.kubernetes.io/aim-accelerator.MI300X
 ```
 
-Common causes: GPU nodes not yet added, AcceleratorDetector not labeling nodes, wrong `acceleratorModel` value.
+Common causes: GPU nodes not yet added, AcceleratorDetector not labeling nodes, wrong `acceleratorModel` value, or a `minHostMemory` floor larger than any matching node's allocatable memory.
 
 ### `source-model` label disappears after reconcile
 

@@ -540,14 +540,19 @@ func buildRuntimeSpec(
 	return runtimeSpec, nil
 }
 
+// SharedMemorySize returns the /dev/shm size limit of the predictor for an
+// engine. The memory-backed volume is charged to the container's memory limit.
+func SharedMemorySize(engine string) resource.Quantity {
+	if strings.EqualFold(engine, "vllm_omni") {
+		return resource.MustParse(constants.VLLMOmniSharedMemorySize)
+	}
+	return resource.MustParse(constants.DefaultSharedMemorySize)
+}
+
 // sharedMemoryVolume returns the emptyDir-backed /dev/shm volume every predictor
 // needs for multi-worker engines.
 func sharedMemoryVolume(engine string) corev1.Volume {
-	size := constants.DefaultSharedMemorySize
-	if strings.EqualFold(engine, "vllm_omni") {
-		size = constants.VLLMOmniSharedMemorySize
-	}
-	dshmSizeLimit := resource.MustParse(size)
+	dshmSizeLimit := SharedMemorySize(engine)
 	return corev1.Volume{
 		Name: constants.VolumeSharedMemory,
 		VolumeSource: corev1.VolumeSource{

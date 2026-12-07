@@ -1015,6 +1015,179 @@ func TestResolveResourcesForPartition_scalesGPUHostDefaults(t *testing.T) {
 	}
 }
 
+func TestResolveProfileResources_minHostMemory(t *testing.T) {
+	gpu := func(count int32) aimv1alpha2.AIMProfileSpecCommon {
+		return aimv1alpha2.AIMProfileSpecCommon{
+			AcceleratorType:  aimv1alpha1.AcceleratorTypeGPU,
+			AcceleratorModel: "MI300X",
+			AcceleratorCount: count,
+		}
+	}
+	epyc := func() aimv1alpha2.AIMProfileSpecCommon {
+		return aimv1alpha2.AIMProfileSpecCommon{
+			AcceleratorType:  aimv1alpha1.AcceleratorTypeCPU,
+			AcceleratorModel: "EPYC_ZEN5",
+			AcceleratorCount: 64,
+			EngineEnv:        map[string]string{"VLLM_CPU_KVCACHE_SPACE": "40"},
+		}
+	}
+	omni := gpu(1)
+	omni.Engine = "vllm_omni"
+	tests := []struct {
+		name      string
+		spec      aimv1alpha2.AIMProfileSpecCommon
+		floor     string
+		resources *corev1.ResourceRequirements
+		wantReq   string
+		wantLimit string
+	}{
+		{
+			name:      "floor above the GPU defaults raises the request, and the limit by /dev/shm more",
+			spec:      gpu(1),
+			floor:     "256Gi",
+			wantReq:   "256Gi",
+			wantLimit: "264Gi",
+		},
+		{
+			name:      "vLLM-Omni limit adds its larger /dev/shm",
+			spec:      omni,
+			floor:     "256Gi",
+			wantReq:   "256Gi",
+			wantLimit: "288Gi",
+		},
+		{
+			name:      "floor below the GPU defaults keeps them",
+			spec:      gpu(4),
+			floor:     "64Gi",
+			wantReq:   "128Gi",
+			wantLimit: "192Gi",
+		},
+		{
+			name:  "explicit memory request wins over the floor",
+			spec:  gpu(1),
+			floor: "256Gi",
+			resources: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("16Gi")},
+			},
+			wantReq:   "16Gi",
+			wantLimit: "264Gi",
+		},
+		{
+			name:  "explicit memory limit caps the floor",
+			spec:  gpu(1),
+			floor: "256Gi",
+			resources: &corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Gi")},
+			},
+			wantReq:   "128Gi",
+			wantLimit: "128Gi",
+		},
+		{
+			name:      "EPYC keeps Guaranteed QoS at the floor plus /dev/shm",
+			spec:      epyc(),
+			floor:     "512Gi",
+			wantReq:   "520Gi",
+			wantLimit: "520Gi",
+		},
+		{
+			name:  "EPYC explicit memory limit below the floor becomes the request",
+			spec:  epyc(),
+			floor: "512Gi",
+			resources: &corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("64Gi")},
+			},
+			wantReq:   "64Gi",
+			wantLimit: "64Gi",
+		},
+		{
+			name:  "EPYC explicit memory limit above the generated value becomes the request",
+			spec:  epyc(),
+			floor: "0",
+			resources: &corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("200Gi")},
+			},
+			wantReq:   "200Gi",
+			wantLimit: "200Gi",
+		},
+		{
+			name: "geometry-agnostic partitioning requests only the floor",
+			spec: aimv1alpha2.AIMProfileSpecCommon{
+				AcceleratorType:             aimv1alpha1.AcceleratorTypeGPU,
+				AcceleratorModel:            "MI300X",
+				AcceleratorCount:            1,
+				AcceleratorPartitioningMode: PartitioningModePartitioned,
+			},
+			floor:   "64Gi",
+			wantReq: "64Gi",
+		},
+		{
+			name:    "profile without an accelerator requests the floor",
+			spec:    aimv1alpha2.AIMProfileSpecCommon{},
+			floor:   "8Gi",
+			wantReq: "8Gi",
+		},
+		{
+			name:      "zero floor is ignored",
+			spec:      gpu(1),
+			floor:     "0",
+			wantReq:   "32Gi",
+			wantLimit: "48Gi",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := tt.spec
+			floor := resource.MustParse(tt.floor)
+			spec.MinHostMemory = &floor
+			spec.Resources = tt.resources
+			got := ResolveProfileResources(spec)
+			if got == nil {
+				t.Fatal("ResolveProfileResources returned nil")
+			}
+			if request := got.Requests[corev1.ResourceMemory]; request.String() != tt.wantReq {
+				t.Errorf("memory request = %s, want %s", request.String(), tt.wantReq)
+			}
+			limit, hasLimit := got.Limits[corev1.ResourceMemory]
+			switch {
+			case tt.wantLimit == "" && hasLimit:
+				t.Errorf("unexpected memory limit %s", limit.String())
+			case tt.wantLimit != "" && limit.String() != tt.wantLimit:
+				t.Errorf("memory limit = %s, want %s", limit.String(), tt.wantLimit)
+			}
+		})
+	}
+}
+
+func TestResolveProfileResources_explicitCPULimit(t *testing.T) {
+	tests := []struct {
+		name             string
+		acceleratorModel string
+		wantRequest      string
+	}{
+		{name: "EPYC takes the limit as the request for Guaranteed QoS", acceleratorModel: "EPYC_ZEN5", wantRequest: "96"},
+		{name: "other CPU keeps the accelerator count", acceleratorModel: "XEON", wantRequest: "64"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ResolveProfileResources(aimv1alpha2.AIMProfileSpecCommon{
+				AcceleratorType:  aimv1alpha1.AcceleratorTypeCPU,
+				AcceleratorModel: tt.acceleratorModel,
+				AcceleratorCount: 64,
+				Resources: &corev1.ResourceRequirements{
+					Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("96")},
+				},
+			})
+			if request := got.Requests[corev1.ResourceCPU]; request.String() != tt.wantRequest {
+				t.Errorf("cpu request = %s, want %s", request.String(), tt.wantRequest)
+			}
+			if limit := got.Limits[corev1.ResourceCPU]; limit.String() != "96" {
+				t.Errorf("cpu limit = %s, want the explicit 96", limit.String())
+			}
+		})
+	}
+}
+
 func TestDeriveEPYCMemoryGi(t *testing.T) {
 	tests := []struct {
 		name      string

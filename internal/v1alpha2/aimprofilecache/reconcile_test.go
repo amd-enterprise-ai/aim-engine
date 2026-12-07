@@ -1874,3 +1874,36 @@ func TestReplacement_NotUsedWhenServedArtifactCannotServe(t *testing.T) {
 		})
 	}
 }
+
+func TestGetProfileHealth_notAvailableDoesNotBlock(t *testing.T) {
+	tests := []struct {
+		name            string
+		status          constants.AIMStatus
+		readyStatus     metav1.ConditionStatus
+		wantState       constants.AIMStatus
+		wantNonBlocking bool
+	}{
+		{name: "ready", status: constants.AIMStatusReady, readyStatus: metav1.ConditionTrue, wantState: constants.AIMStatusReady},
+		{
+			name: "not available", status: constants.AIMStatusNotAvailable, readyStatus: metav1.ConditionFalse,
+			wantState: constants.AIMStatusNotAvailable, wantNonBlocking: true,
+		},
+		{name: "failed", status: constants.AIMStatusFailed, readyStatus: metav1.ConditionFalse, wantState: constants.AIMStatusFailed},
+		{name: "progressing", status: constants.AIMStatusProgressing, readyStatus: metav1.ConditionUnknown, wantState: constants.AIMStatusProgressing},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			status := &aimv1alpha2.AIMProfileStatus{Status: tt.status}
+			status.SetConditions([]metav1.Condition{{
+				Type:   controllerutils.ConditionTypeReady,
+				Status: tt.readyStatus,
+				Reason: "Test",
+			}})
+			got := getProfileHealth(status)
+			if got.State != tt.wantState || got.NonBlocking != tt.wantNonBlocking {
+				t.Errorf("getProfileHealth() = state %q, NonBlocking %v; want %q, %v",
+					got.State, got.NonBlocking, tt.wantState, tt.wantNonBlocking)
+			}
+		})
+	}
+}

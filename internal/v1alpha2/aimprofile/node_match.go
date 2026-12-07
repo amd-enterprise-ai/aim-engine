@@ -35,6 +35,7 @@ import (
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
 	"github.com/amd-enterprise-ai/aim-engine/internal/aimimage"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/serving"
 )
 
 const (
@@ -138,11 +139,13 @@ func ResolveResourcesForPartition(
 		resources,
 		acceleratorModel,
 		engineEnv,
+		hostMemoryFloor{},
 	)
 }
 
 // ResolveProfileResources merges the accelerator-derived device request with
-// explicit resources using all profile hardware axes.
+// explicit resources using all profile hardware axes, and applies the
+// profile's host memory floor to the generated memory values.
 func ResolveProfileResources(spec aimv1alpha2.AIMProfileSpecCommon) *corev1.ResourceRequirements {
 	return resolveResources(
 		spec.AcceleratorType,
@@ -152,7 +155,38 @@ func ResolveProfileResources(spec aimv1alpha2.AIMProfileSpecCommon) *corev1.Reso
 		spec.Resources,
 		spec.AcceleratorModel,
 		spec.EngineEnv,
+		newHostMemoryFloor(spec.MinHostMemory, spec.Engine),
 	)
+}
+
+// hostMemoryFloor carries a profile's spec.minHostMemory into resource
+// resolution. The floor excludes /dev/shm, but the memory-backed /dev/shm
+// volume is charged to the container's memory limit, so the limit floor adds
+// the engine's /dev/shm size. Both are nil when the profile declares no floor.
+type hostMemoryFloor struct {
+	request *resource.Quantity
+	limit   *resource.Quantity
+}
+
+func newHostMemoryFloor(minHostMemory *resource.Quantity, engine string) hostMemoryFloor {
+	if minHostMemory == nil || minHostMemory.Sign() <= 0 {
+		return hostMemoryFloor{}
+	}
+	request := minHostMemory.DeepCopy()
+	limit := minHostMemory.DeepCopy()
+	limit.Add(serving.SharedMemorySize(engine))
+	return hostMemoryFloor{request: &request, limit: &limit}
+}
+
+func (f hostMemoryFloor) isSet() bool {
+	return f.request != nil
+}
+
+// MinHostMemoryLimit returns the smallest memory limit that holds the
+// profile's host memory floor plus its /dev/shm, or nil when the profile
+// declares no floor.
+func MinHostMemoryLimit(spec aimv1alpha2.AIMProfileSpecCommon) *resource.Quantity {
+	return newHostMemoryFloor(spec.MinHostMemory, spec.Engine).limit
 }
 
 // resolveResources translates accelerator count to a Kubernetes resource name:
@@ -163,8 +197,12 @@ func ResolveProfileResources(spec aimv1alpha2.AIMProfileSpecCommon) *corev1.Reso
 // For EPYC CPU profiles (acceleratorModel starts with "EPYC"), memory is derived from
 // the engine env var VLLM_CPU_KVCACHE_SPACE (doubled) to enable Guaranteed QoS pods.
 //
+// floor raises every generated memory value. It never replaces an explicit
+// memory request or limit from resources.
+//
 // If spec.resources already contains the derived resource name, the explicit value wins.
-// Returns nil only when both accelerator count is zero and resources is nil.
+// Returns nil only when accelerator count is zero, resources is nil and no
+// floor is set.
 func resolveResources(
 	accelType aimv1alpha1.AcceleratorType,
 	acceleratorVendor aimv1alpha1.AcceleratorVendor,
@@ -173,10 +211,11 @@ func resolveResources(
 	resources *corev1.ResourceRequirements,
 	acceleratorModel string,
 	engineEnv map[string]string,
+	floor hostMemoryFloor,
 ) *corev1.ResourceRequirements {
 	derivedName, derivedQty := acceleratorDeviceRequest(accelType, acceleratorVendor, partitioningMode, accelCount)
 
-	if derivedName == "" && resources == nil {
+	if derivedName == "" && resources == nil && !floor.isSet() {
 		return nil
 	}
 
@@ -196,13 +235,17 @@ func resolveResources(
 		resolved.Requests = make(corev1.ResourceList)
 	}
 
+	epyc := accelType == aimv1alpha1.AcceleratorTypeCPU && strings.HasPrefix(acceleratorModel, "EPYC")
+
 	if derivedName != "" {
 		requestQty, requestExists := resolved.Requests[derivedName]
 		limitQty, limitExists := resolved.Limits[derivedName]
 		if !requestExists {
 			requestQty = derivedQty
 			if limitExists {
-				if accelType == aimv1alpha1.AcceleratorTypeGPU || limitQty.Cmp(requestQty) < 0 {
+				// GPUs cannot be overcommitted, and EPYC keeps Guaranteed QoS,
+				// so both take an explicit limit as the request.
+				if accelType == aimv1alpha1.AcceleratorTypeGPU || epyc || limitQty.Cmp(requestQty) < 0 {
 					requestQty = limitQty.DeepCopy()
 				}
 			}
@@ -223,22 +266,38 @@ func resolveResources(
 	}
 
 	if accelType == aimv1alpha1.AcceleratorTypeGPU && accelCount > 0 {
-		applyDefaultGPUResources(resolved, int64(accelCount), partitioningMode)
+		applyDefaultGPUResources(resolved, int64(accelCount), partitioningMode, floor)
 	}
 
 	// EPYC CPU profiles: derive memory from VLLM_CPU_KVCACHE_SPACE to enable
-	// Guaranteed QoS (requests==limits for both CPU and memory). Explicit
-	// spec.resources memory takes precedence.
-	if accelType == aimv1alpha1.AcceleratorTypeCPU && strings.HasPrefix(acceleratorModel, "EPYC") {
+	// Guaranteed QoS (requests==limits for both CPU and memory), raised to the
+	// limit floor so /dev/shm fits as well. Explicit spec.resources memory
+	// takes precedence: an explicit limit becomes the request as well.
+	if epyc {
 		if _, exists := resolved.Requests[corev1.ResourceMemory]; !exists {
-			memGi := deriveEPYCMemoryGi(engineEnv)
-			memQty := resource.MustParse(fmt.Sprintf("%dGi", memGi))
-			resolved.Requests[corev1.ResourceMemory] = memQty
 			if resolved.Limits == nil {
 				resolved.Limits = make(corev1.ResourceList)
 			}
-			resolved.Limits[corev1.ResourceMemory] = memQty
+			if explicitLimit, limited := resolved.Limits[corev1.ResourceMemory]; limited {
+				resolved.Requests[corev1.ResourceMemory] = explicitLimit.DeepCopy()
+			} else {
+				memGi := deriveEPYCMemoryGi(engineEnv)
+				memQty := quantityAtLeast(resource.MustParse(fmt.Sprintf("%dGi", memGi)), floor.limit)
+				resolved.Limits[corev1.ResourceMemory] = memQty.DeepCopy()
+				resolved.Requests[corev1.ResourceMemory] = memQty
+			}
 		}
+	}
+
+	// Profiles without a memory default (non-EPYC CPU, no acceleratorType, or
+	// a GPU partition scheme whose geometry is unknown) still request the
+	// floor. No limit is generated, so the floor cannot become a ceiling.
+	if _, exists := resolved.Requests[corev1.ResourceMemory]; !exists && floor.isSet() {
+		resolved.Requests[corev1.ResourceMemory] = quantityAtMostExplicitLimit(
+			floor.request.DeepCopy(),
+			resolved.Limits,
+			corev1.ResourceMemory,
+		)
 	}
 
 	return resolved
@@ -246,10 +305,16 @@ func resolveResources(
 
 // applyDefaultGPUResources fills host CPU and memory defaults for GPU profiles.
 // Existing entries are preserved so profile and service overrides remain
-// authoritative per resource key. A generated request never exceeds an
-// explicit limit, and a generated memory limit is never below an explicit
+// authoritative per resource key. Generated memory values are raised to the
+// host memory floor when that is larger. A generated request never exceeds an
+// explicit limit, and a generated memory limit is never below the memory
 // request. CPU intentionally has no generated default limit.
-func applyDefaultGPUResources(resources *corev1.ResourceRequirements, acceleratorCount int64, partitioningMode string) {
+func applyDefaultGPUResources(
+	resources *corev1.ResourceRequirements,
+	acceleratorCount int64,
+	partitioningMode string,
+	floor hostMemoryFloor,
+) {
 	slicesPerGPU := gpuSlicesPerPhysicalGPU(partitioningMode)
 	if slicesPerGPU == 0 {
 		return
@@ -275,7 +340,7 @@ func applyDefaultGPUResources(resources *corev1.ResourceRequirements, accelerato
 			acceleratorCount*constants.DefaultMemoryRequestGiPerGPU/slicesPerGPU,
 		))
 		resources.Requests[corev1.ResourceMemory] = quantityAtMostExplicitLimit(
-			defaultMemory,
+			quantityAtLeast(defaultMemory, floor.request),
 			resources.Limits,
 			corev1.ResourceMemory,
 		)
@@ -285,10 +350,10 @@ func applyDefaultGPUResources(resources *corev1.ResourceRequirements, accelerato
 		resources.Limits = make(corev1.ResourceList)
 	}
 	if _, exists := resources.Limits[corev1.ResourceMemory]; !exists {
-		defaultMemoryLimit := resource.MustParse(fmt.Sprintf(
+		defaultMemoryLimit := quantityAtLeast(resource.MustParse(fmt.Sprintf(
 			"%dGi",
 			acceleratorCount*constants.DefaultMemoryLimitGiPerGPU/slicesPerGPU,
-		))
+		)), floor.limit)
 		if request, exists := resources.Requests[corev1.ResourceMemory]; exists && request.Cmp(defaultMemoryLimit) > 0 {
 			defaultMemoryLimit = request.DeepCopy()
 		}
@@ -336,6 +401,13 @@ func quantityAtMostExplicitLimit(
 		return limit.DeepCopy()
 	}
 	return defaultQty
+}
+
+func quantityAtLeast(qty resource.Quantity, floor *resource.Quantity) resource.Quantity {
+	if floor != nil && floor.Cmp(qty) > 0 {
+		return floor.DeepCopy()
+	}
+	return qty
 }
 
 func divideRoundUp(value, divisor int64) int64 {
