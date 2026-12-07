@@ -24,6 +24,7 @@ package aimprofile
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -330,10 +331,16 @@ func TestParseProfileYAMLIntoCatalogItem_MinHostMemory(t *testing.T) {
 		name        string
 		declaration string
 		want        string
+		wantErr     bool
 	}{
 		{name: "absent leaves the floor unset"},
 		{name: "GiB value becomes a quantity", declaration: "  min_host_memory_gi: 256\n", want: "256Gi"},
-		{name: "non-positive value is ignored", declaration: "  min_host_memory_gi: 0\n"},
+		{name: "numeric string is accepted", declaration: "  min_host_memory_gi: \"256\"\n", want: "256Gi"},
+		{name: "whole-number float is accepted", declaration: "  min_host_memory_gi: 256.0\n", want: "256Gi"},
+		{name: "zero fails the parse", declaration: "  min_host_memory_gi: 0\n", wantErr: true},
+		{name: "fractional value fails the parse", declaration: "  min_host_memory_gi: 1.5\n", wantErr: true},
+		{name: "non-numeric value fails the parse", declaration: "  min_host_memory_gi: lots\n", wantErr: true},
+		{name: "list value fails the parse", declaration: "  min_host_memory_gi: [256]\n", wantErr: true},
 	}
 
 	for _, tc := range cases {
@@ -357,6 +364,12 @@ env_vars: {}
 				"registry.example/aim-base:test",
 				"test",
 			)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "min_host_memory_gi") {
+					t.Fatalf("parseProfileYAMLIntoCatalogItem error = %v, want one naming min_host_memory_gi", err)
+				}
+				return
+			}
 			if err != nil {
 				t.Fatalf("parseProfileYAMLIntoCatalogItem: %v", err)
 			}
