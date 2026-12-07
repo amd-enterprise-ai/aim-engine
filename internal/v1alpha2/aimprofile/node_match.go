@@ -235,13 +235,17 @@ func resolveResources(
 		resolved.Requests = make(corev1.ResourceList)
 	}
 
+	epyc := accelType == aimv1alpha1.AcceleratorTypeCPU && strings.HasPrefix(acceleratorModel, "EPYC")
+
 	if derivedName != "" {
 		requestQty, requestExists := resolved.Requests[derivedName]
 		limitQty, limitExists := resolved.Limits[derivedName]
 		if !requestExists {
 			requestQty = derivedQty
 			if limitExists {
-				if accelType == aimv1alpha1.AcceleratorTypeGPU || limitQty.Cmp(requestQty) < 0 {
+				// GPUs cannot be overcommitted, and EPYC keeps Guaranteed QoS,
+				// so both take an explicit limit as the request.
+				if accelType == aimv1alpha1.AcceleratorTypeGPU || epyc || limitQty.Cmp(requestQty) < 0 {
 					requestQty = limitQty.DeepCopy()
 				}
 			}
@@ -268,22 +272,20 @@ func resolveResources(
 	// EPYC CPU profiles: derive memory from VLLM_CPU_KVCACHE_SPACE to enable
 	// Guaranteed QoS (requests==limits for both CPU and memory), raised to the
 	// limit floor so /dev/shm fits as well. Explicit spec.resources memory
-	// takes precedence: an explicit limit caps the generated request.
-	if accelType == aimv1alpha1.AcceleratorTypeCPU && strings.HasPrefix(acceleratorModel, "EPYC") {
+	// takes precedence: an explicit limit becomes the request as well.
+	if epyc {
 		if _, exists := resolved.Requests[corev1.ResourceMemory]; !exists {
-			memGi := deriveEPYCMemoryGi(engineEnv)
-			memQty := quantityAtLeast(resource.MustParse(fmt.Sprintf("%dGi", memGi)), floor.limit)
 			if resolved.Limits == nil {
 				resolved.Limits = make(corev1.ResourceList)
 			}
-			if _, limited := resolved.Limits[corev1.ResourceMemory]; !limited {
+			if explicitLimit, limited := resolved.Limits[corev1.ResourceMemory]; limited {
+				resolved.Requests[corev1.ResourceMemory] = explicitLimit.DeepCopy()
+			} else {
+				memGi := deriveEPYCMemoryGi(engineEnv)
+				memQty := quantityAtLeast(resource.MustParse(fmt.Sprintf("%dGi", memGi)), floor.limit)
 				resolved.Limits[corev1.ResourceMemory] = memQty.DeepCopy()
+				resolved.Requests[corev1.ResourceMemory] = memQty
 			}
-			resolved.Requests[corev1.ResourceMemory] = quantityAtMostExplicitLimit(
-				memQty,
-				resolved.Limits,
-				corev1.ResourceMemory,
-			)
 		}
 	}
 

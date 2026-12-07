@@ -346,7 +346,9 @@ spec:
   minHostMemory: 256Gi
 ```
 
-Write the value with a unit, such as `256Gi`. A bare number means bytes, and zero or negative values are rejected. Discovered profiles get the floor from the image profile's `metadata.min_host_memory_gi`, and profiles derived from them keep it. Users can also set it on hand-authored profiles.
+Write the value with a unit, such as `256Gi`. Values below `1Mi` are rejected, which catches a bare number such as `256`, since that means bytes. Discovered profiles get the floor from the image profile's `metadata.min_host_memory_gi`, a whole number of GiB of at least 1, written as an integer, a whole-number float or a numeric string. Any other value fails discovery of the image, and the model reports `DiscoveryReady=False` with reason `CacheParseFailed` naming the profile file. Users can also set the floor on hand-authored profiles.
+
+Profiles derived through an `AIMProfileSet` or an AIMService's `spec.profileOverrides` keep the source profile's floor, also when the derivation changes the accelerator or the model sources. Profile overrides cannot change pod sizing, so set memory in the AIMService `spec.resources` when a derived profile needs a different amount.
 
 The predictor's `/dev/shm` is a memory-backed volume (8Gi, or 32Gi for vLLM-Omni) whose usage counts against the container memory limit, so the generated limit adds its size to the floor. The floor only raises the values AIM Engine generates:
 
@@ -358,7 +360,9 @@ The predictor's `/dev/shm` is a memory-backed volume (8Gi, or 32Gi for vLLM-Omni
 
 When only a request is generated, a namespace `LimitRange` default or a `ResourceQuota` that requires limits can still apply a limit below the floor.
 
-An explicit memory request or limit always wins. That applies to the profile's `spec.resources` and to the AIMService `spec.resources`, which is merged on top of `status.resources` per key, separately for requests and limits. Overriding only the request keeps the floor-raised limit; set `limits.memory` as well to cap it. Overriding below the floor is allowed, but the model may then run out of memory. When the AIMService `spec.resources` leaves a memory limit below the floor plus `/dev/shm`, the service reports the [`HostMemoryFloorMet`](../reference/conditions.md#hostmemoryfloormet) condition and a Warning event.
+An explicit memory request or limit always wins. That applies to the profile's `spec.resources` and to the AIMService `spec.resources`, which is merged on top of `status.resources` per key, separately for requests and limits. Overriding only the request keeps the floor-raised limit; set `limits.memory` as well to cap it. Overriding below the floor is allowed, but the model may then run out of memory. When an AIMService sets memory in `spec.resources` and its effective memory limit is below the floor plus `/dev/shm`, the service reports the [`HostMemoryFloorMet`](../reference/conditions.md#hostmemoryfloormet) condition and a Warning event. A profile's own `spec.resources` limit below its floor produces no warning: explicit values win, and the profile author set both.
+
+On EPYC profiles, an explicit memory or CPU limit without a request also becomes the request, so the pod keeps Guaranteed QoS.
 
 The floor counts towards node matching, so a profile whose floor exceeds every matching node's allocatable memory reports `NotAvailable`. Model discovery still creates such profiles, so an AIMService with smaller explicit memory can deploy them.
 

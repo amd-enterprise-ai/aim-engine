@@ -622,6 +622,33 @@ To go back to KServe's collector, remove the provider or set it to `KServe`. AIM
 
 Both collectors forward only the metrics in `metricNames`. A metric that sets `query` without `metricNames` receives no data; such a service has the condition `PodMetricsForwarded=False` with reason `QueryMetricsNotListed`. List the metrics that each query reads in `metricNames`.
 
+### Host memory floor of discovered profiles
+
+AIM images can declare the host memory a profile needs with `metadata.min_host_memory_gi` in their profile YAML, and discovered profiles carry it as `spec.minHostMemory` (see [Host memory floor](../concepts/profiles.md#host-memory-floor)). Upgrading the operator does not change profiles discovered from images that make no declaration. If the cluster discovered a declaring image under an earlier release, the floor is applied by the first reconcile of its `AIMModel` or `AIMClusterModel` after the upgrade, because profiles are rebuilt from the stored discovery results.
+
+When a profile gains a floor:
+
+- Its generated memory request rises to the floor, and its generated memory limit to the floor plus the `/dev/shm` size. The predictors of the services that use it restart with the larger values. A `ResourceQuota` on `requests.memory` or `limits.memory` can refuse the new pods.
+- If no matching node has that much allocatable memory, the profile reports `NotAvailable`. Services stay bound to it, but their new predictor pods cannot be scheduled.
+
+Before you upgrade, find the discovery results that declare a floor:
+
+```bash
+kubectl get configmaps -A -o json | jq -r '.items[] | .metadata as $m | (.data // {}) | to_entries[]
+  | select((.key | startswith("profiles.")) and (.value | test("min_host_memory_gi")))
+  | "\($m.namespace)/\($m.name) \(.key)"'
+```
+
+To keep a service's current memory, set both `requests.memory` and `limits.memory` in its `spec.resources` before you upgrade. Service values win over the floor, so the predictor keeps its memory. Setting only the request keeps the limit that the floor raises. Such a service reports `HostMemoryFloorMet=False` while its limit is below the floor plus `/dev/shm`.
+
+After the upgrade, list the profiles that have a floor and their status:
+
+```bash
+kubectl get aimprofiles.aim.eai.amd.com,aimclusterprofiles.aim.eai.amd.com -A -o json | jq -r '.items[]
+  | select(.spec.minHostMemory)
+  | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name) minHostMemory=\(.spec.minHostMemory) status=\(.status.status)"'
+```
+
 ## Migration window
 
 This release removes the template serving path: the template pipeline for

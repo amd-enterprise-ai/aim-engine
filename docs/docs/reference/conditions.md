@@ -280,7 +280,7 @@ Informational; it never affects `Ready`. Set only while a metric in `spec.autoSc
 
 ### HostMemoryFloorMet
 
-Informational; it never affects `Ready`. Set only while the memory values in `spec.resources` leave a memory limit below the resolved profile's `spec.minHostMemory` plus its `/dev/shm` size. The override still applies, so the model may be OOMKilled. A Warning event is emitted when the condition appears. See [Host memory floor](../concepts/profiles.md#host-memory-floor).
+Informational; it never affects `Ready`. Set only while `spec.resources` sets memory and the effective memory limit, after merging over the resolved profile's `status.resources`, is below the profile's `spec.minHostMemory` plus its `/dev/shm` size. The override still applies, so the model may be OOMKilled. A Warning event is emitted when the condition appears. See [Host memory floor](../concepts/profiles.md#host-memory-floor).
 
 | Status | Reason | Description |
 |---|---|---|

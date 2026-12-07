@@ -409,8 +409,9 @@ spec:
                 pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
                 x-kubernetes-int-or-string: true
                 x-kubernetes-validations:
-                - message: minHostMemory must be positive, e.g. 256Gi
-                  rule: quantity(string(self)).isGreaterThan(quantity('0'))
+                - message: minHostMemory must be at least 1Mi; write it with a unit,
+                    e.g. 256Gi
+                  rule: '!quantity(string(self)).isLessThan(quantity(''1Mi''))'
               modelId:
                 description: |-
                   ModelId is the specific model / HuggingFace URI (e.g., "qwen/qwen3-32b-fp8").

@@ -12,7 +12,7 @@ spec:
   timeouts:
     assert: 60s
   steps:
-    - name: A non-positive floor is rejected
+    - name: A floor below 1Mi, such as zero or a bare number of bytes, is rejected
       try:
         - apply:
             expect:
@@ -34,6 +34,30 @@ spec:
                 acceleratorType: gpu
                 acceleratorCount: 2
                 minHostMemory: "0"
+                image: docker.io/amdenterpriseai/aim-dummy:0.2.0
+                modelSources:
+                  - modelId: Qwen/Qwen3-0.6B
+                    sourceUri: hf://Qwen/Qwen3-0.6B
+        - apply:
+            expect:
+              - check:
+                  ($error != null): true
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: min-host-memory-bare-number
+              spec:
+                aimId: test/min-host-memory
+                modelId: Qwen/Qwen3-0.6B
+                engine: vllm
+                metric: latency
+                precision: fp16
+                type: general
+                acceleratorModel: MI300X
+                acceleratorType: gpu
+                acceleratorCount: 2
+                minHostMemory: "256"
                 image: docker.io/amdenterpriseai/aim-dummy:0.2.0
                 modelSources:
                   - modelId: Qwen/Qwen3-0.6B

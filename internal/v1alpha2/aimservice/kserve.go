@@ -581,7 +581,7 @@ func setHostMemoryFloorCondition(cm *controllerutils.ConditionManager, obs Servi
 		return
 	}
 	cm.Set(condType, metav1.ConditionFalse, aimv1alpha1.AIMServiceReasonMemoryLimitBelowFloor,
-		fmt.Sprintf("spec.resources leaves a memory limit of %s, below the %s the profile needs "+
+		fmt.Sprintf("the effective memory limit of %s is below the %s the profile needs "+
 			"(minHostMemory %s plus /dev/shm); the model may be OOMKilled",
 			limit.String(), floor.String(), obs.resolvedProfileSpec.MinHostMemory.String()),
 		controllerutils.AsUserWarning())

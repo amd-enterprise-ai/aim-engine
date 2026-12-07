@@ -1090,7 +1090,7 @@ func TestResolveProfileResources_minHostMemory(t *testing.T) {
 			wantLimit: "520Gi",
 		},
 		{
-			name:  "EPYC explicit memory limit is kept and caps the request",
+			name:  "EPYC explicit memory limit below the floor becomes the request",
 			spec:  epyc(),
 			floor: "512Gi",
 			resources: &corev1.ResourceRequirements{
@@ -1098,6 +1098,16 @@ func TestResolveProfileResources_minHostMemory(t *testing.T) {
 			},
 			wantReq:   "64Gi",
 			wantLimit: "64Gi",
+		},
+		{
+			name:  "EPYC explicit memory limit above the generated value becomes the request",
+			spec:  epyc(),
+			floor: "0",
+			resources: &corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("200Gi")},
+			},
+			wantReq:   "200Gi",
+			wantLimit: "200Gi",
 		},
 		{
 			name: "geometry-agnostic partitioning requests only the floor",
@@ -1144,6 +1154,35 @@ func TestResolveProfileResources_minHostMemory(t *testing.T) {
 				t.Errorf("unexpected memory limit %s", limit.String())
 			case tt.wantLimit != "" && limit.String() != tt.wantLimit:
 				t.Errorf("memory limit = %s, want %s", limit.String(), tt.wantLimit)
+			}
+		})
+	}
+}
+
+func TestResolveProfileResources_explicitCPULimit(t *testing.T) {
+	tests := []struct {
+		name             string
+		acceleratorModel string
+		wantRequest      string
+	}{
+		{name: "EPYC takes the limit as the request for Guaranteed QoS", acceleratorModel: "EPYC_ZEN5", wantRequest: "96"},
+		{name: "other CPU keeps the accelerator count", acceleratorModel: "XEON", wantRequest: "64"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ResolveProfileResources(aimv1alpha2.AIMProfileSpecCommon{
+				AcceleratorType:  aimv1alpha1.AcceleratorTypeCPU,
+				AcceleratorModel: tt.acceleratorModel,
+				AcceleratorCount: 64,
+				Resources: &corev1.ResourceRequirements{
+					Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("96")},
+				},
+			})
+			if request := got.Requests[corev1.ResourceCPU]; request.String() != tt.wantRequest {
+				t.Errorf("cpu request = %s, want %s", request.String(), tt.wantRequest)
+			}
+			if limit := got.Limits[corev1.ResourceCPU]; limit.String() != "96" {
+				t.Errorf("cpu limit = %s, want the explicit 96", limit.String())
 			}
 		})
 	}
