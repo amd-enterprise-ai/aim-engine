@@ -338,11 +338,15 @@ By default, the container of the model download Job has these CPU and memory val
 | | CPU | Memory |
 |---|---|---|
 | Requests | `500m` | `1Gi` |
-| Limits | none | `8Gi` |
+| Limits | none | none |
 
-The memory limit leaves room for the parallel transfers of the downloader and for the page cache of the files that it writes, because the page cache counts toward the memory limit of the container.
+The default has no CPU limit, because a CPU limit throttles the download also when the node has free CPU.
 
-The default has no CPU limit, because a CPU limit throttles the download also when the node has free CPU. A namespace `LimitRange` with a default CPU limit (`default.cpu`, or `max.cpu` when `default.cpu` is not set) adds that limit to the container. Kubernetes has no value that means "no limit" and overrides this default. When the default CPU limit is lower than the CPU request of `500m`, the API server refuses the Pod, and the download Job shows the refusal in its events (`kubectl describe job`).
+The default has no memory limit, because the page cache of the files that the downloader writes counts toward the memory limit of the container. On filesystems without per-container writeback throttling, such as NFS (which also backs Longhorn `ReadWriteMany` volumes), the kernel limits data that is not yet written to storage only for the whole node. When the download is faster than the NFS server stores the data, that data fills the page cache, the kernel cannot free it until the server has stored it, and the container can reach its memory limit and be `OOMKilled`. On such volumes, a memory limit is only safe if it is larger than the model plus a few Gi for the downloader itself. Local `ext4` or `xfs` volumes and Longhorn `ReadWriteOnce` volumes throttle writes per container, so a memory limit works there.
+
+Without a memory limit, the page cache of a download can grow far above its `1Gi` request. Under node memory pressure, the kubelet then evicts the download Pod before Pods that stay within their requests, and each eviction counts toward the retries of the download Job. On nodes that write to NFS-backed volumes, cluster administrators can set the node sysctls `vm.dirty_background_bytes` and `vm.dirty_bytes` (for example `1Gi` and `4Gi`) so that the kernel throttles writers to the speed of the storage. A modest memory limit is then safe as well. These sysctls apply to every workload on the node.
+
+A namespace `LimitRange` with a default limit (`default.cpu` or `default.memory`, or the `max` value when the default is not set) adds that limit to the container. Kubernetes has no value that means "no limit" and overrides this default. When the default limit is lower than the request (`500m` CPU or `1Gi` memory), the API server refuses the Pod, and the download Job shows the refusal in its events (`kubectl describe job`).
 
 To change the values, set `spec.artifact.downloadJobResources` in an `AIMClusterRuntimeConfig` or a namespace `AIMRuntimeConfig`. The value replaces the default as a whole, and the value of a namespace runtime config replaces the value of the cluster runtime config as a whole. With the Helm chart, set it in `clusterRuntimeConfig.spec`.
 
@@ -357,11 +361,11 @@ spec:
       requests:
         cpu: "1"
         memory: 2Gi
-      limits:
-        memory: 16Gi
 ```
 
-A namespace `LimitRange` adds its default for each request or limit that the container does not set, and the API server refuses the Pod when such a default limit is lower than a request. For example, with `requests.cpu: "1"` and no CPU limit, a `LimitRange` with a default CPU limit of `500m` makes the API server refuse the Pod. To give the download more CPU than the default CPU limit of the `LimitRange`, set `limits.cpu` in `downloadJobResources`, or raise the default. The `max` values of a `LimitRange` and a `ResourceQuota` in the namespace also apply to these values.
+A namespace `LimitRange` adds its default for each request or limit that the container does not set, and the API server refuses the Pod when such a default limit is lower than a request. For example, with `requests.cpu: "1"` and no CPU limit, a `LimitRange` with a default CPU limit of `500m` makes the API server refuse the Pod. With `requests.memory: 2Gi`, a default memory limit below `2Gi` does the same. To give the download more than the default limit of the `LimitRange`, set the limit in `downloadJobResources`, or raise the default. The `max` values of a `LimitRange` and a `ResourceQuota` in the namespace also apply to these values.
+
+Some namespaces refuse Pods that set no limit: a `ResourceQuota` on `limits.cpu` or `limits.memory`, or a `LimitRange` with `maxLimitRequestRatio` or a `type: Pod` `max`, when no `LimitRange` default fills in the limit. Policy engines such as Kyverno or Gatekeeper can also require limits; their refusal shows the webhook name in the Job events. In such a namespace, set `limits` in `downloadJobResources`. On NFS-backed volumes, set `limits.memory` larger than the largest model plus a few Gi, as described above.
 
 An empty value (`downloadJobResources: {}`) sets no resources. The namespace `LimitRange`, if there is one, then decides.
 
