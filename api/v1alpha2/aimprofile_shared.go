@@ -238,7 +238,7 @@ type AIMProfileSpecCommon struct {
 	// offloads weights to host memory. The generated limit adds the /dev/shm
 	// size, because /dev/shm usage counts against the container memory limit.
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="quantity(string(self)).isGreaterThan(quantity('0'))",message="minHostMemory must be positive, e.g. 256Gi"
+	// +kubebuilder:validation:XValidation:rule="!quantity(string(self)).isLessThan(quantity('1Mi'))",message="minHostMemory must be at least 1Mi; write it with a unit, e.g. 256Gi"
 	MinHostMemory *resource.Quantity `json:"minHostMemory,omitempty"`
 
 	// Image is the deployment container image. Required.
