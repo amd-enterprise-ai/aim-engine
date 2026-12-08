@@ -1,0 +1,36 @@
+# Qwen/Qwen3-0.6B on ($gpus) whole ($model) GPUs with tensor parallel size
+# ($gpus), from the aim-base 0.13.0 latency base profiles.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMProfile
+metadata:
+  name: qwen3
+  annotations:
+    # The aim-base profile file contract. Without it the generated profile file
+    # lacks manual_selection_only, and aim-base 0.13.0 rejects it.
+    aim.eai.amd.com/profile-yaml-contract: '{"codec":"aim-profile/v1","metadataFields":["accelerator_count","accelerator_model","accelerator_type","engine","gpu","gpu_count","manual_selection_only","metric","precision","type"]}'
+spec:
+  aimId: Qwen/Qwen3-0.6B
+  modelId: Qwen/Qwen3-0.6B
+  modelSources:
+    - modelId: Qwen/Qwen3-0.6B
+      sourceUri: hf://Qwen/Qwen3-0.6B
+  image: docker.io/amdenterpriseai/aim-base:0.13.0@sha256:82eb627496c88ae435b845c89e0914f5b358390103fd994ecf3b17573c7e2a5e
+  engine: vllm
+  engineArgs:
+    gpu-memory-utilization: 0.9
+    tensor-parallel-size: ($gpus)
+  engineEnv:
+    NCCL_MIN_NCHANNELS: "112"
+    TORCH_BLAS_PREFER_HIPBLASLT: "1"
+    VLLM_DO_NOT_TRACK: "1"
+  acceleratorVendor: amd
+  acceleratorType: gpu
+  acceleratorModel: ($model)
+  acceleratorCount: ($gpus)
+  acceleratorPartitioningMode: unpartitioned
+  metric: latency
+  precision: fp16
+  type: general
+  primary: false
+  manualSelectionOnly: false
+  profileId: (join('', ['vllm-fp16-tp', to_string($gpus), '-latency']))

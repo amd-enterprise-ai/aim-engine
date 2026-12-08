@@ -1,0 +1,14 @@
+apiVersion: aim.eai.amd.com/v1alpha1
+kind: AIMRuntimeConfig
+metadata:
+  name: dra-gpu
+spec:
+  acceleratorAllocation:
+    mode: DRA
+  routing:
+    enabled: true
+    gatewayRef:
+      name: kserve-ingress-gateway
+      namespace: envoy-gateway-system
+    pathTemplate: "/integration/dra-gpu/{.metadata.namespace}/{.metadata.name}"
+    requestTimeout: "300s"

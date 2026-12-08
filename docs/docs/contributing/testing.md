@@ -64,7 +64,7 @@ host with `make watch`.
 
 ### Environment Selectors
 
-Tests are filtered by environment. When `ENV=kind` (default), tests tagged with `requires=longhorn` or other infrastructure requirements are excluded automatically. Tests tagged `requires=kwok` are excluded in every environment; they run only in the [KWOK lane](#fake-gpu-nodes-kwok).
+Tests are filtered by environment. When `ENV=kind` (default), tests tagged with `requires=longhorn` or other infrastructure requirements are excluded automatically. Tests tagged `requires=kwok` are excluded in every environment; they run only in the [KWOK lane](#fake-gpu-nodes-kwok). The same goes for `requires=gpu-amd-dra` and the [DRA lane](#real-gpus-through-dra).
 
 ### Credentials for opt-in tests
 
@@ -233,6 +233,14 @@ CI runs this lane on its own kind cluster as the `test-e2e-kwok` job in `.github
 
 The generator's unit tests compare its devices with ResourceSlices that the AMD GPU DRA driver's v1.0.1 discovery code computes (`hack/fakegpu/testdata`). That code ran on sysfs trees written for each node shape from the GPU models' specifications, not on real nodes. So the fixtures show that the generator publishes what the driver would publish for those trees, not that the trees match real hardware. Device names and PCI addresses follow the trees, and the test compares the PCI addresses. A slice from a real node (`kubectl get resourceslice -o yaml --field-selector spec.nodeName=<node>`) has that machine's PCI addresses, so comparing against one needs the test to skip them. Add GPU models in `hack/fakegpu/models.go`.
 
+### Real GPUs through DRA
+
+The tests in `tests/e2e/dra-gpu` run inference on real AMD GPUs that AIM Engine allocates through DRA, and check what the KWOK lane can't: that the container sees exactly the claimed GPUs and that vLLM starts with the matching tensor parallel size. They need a node running the [AMD GPU DRA driver](https://github.com/ROCm/k8s-gpu-dra-driver) with at least eight whole GPUs, and the AcceleratorDetector, whose model label they use to write the test profile. Most GPU clusters use the device plugin instead, so `requires=gpu-amd-dra` tests are excluded from every other selector and run only in this lane:
+
+```bash
+make test-chainsaw-dra       # tests labelled requires=gpu-amd-dra, in tests/e2e/dra-gpu
+```
+
 ### Test Reports
 
 JSON reports are written to `.tmp/chainsaw-reports/chainsaw-report.json`. Analyze failures:
@@ -315,6 +323,7 @@ Key e2e test areas:
 | `tests/e2e/aimservice/` | Full service lifecycle including frozen models and GPU tests |
 | `tests/e2e/aimartifact/` | Model artifact downloads, quotas, and protocols |
 | `tests/e2e/kwok/` | Scheduling onto fake GPU nodes, device plugin and DRA (KWOK lane only) |
+| `tests/e2e/dra-gpu/` | Inference on real AMD GPUs allocated through DRA (DRA lane only) |
 
 Run a specific test area:
 

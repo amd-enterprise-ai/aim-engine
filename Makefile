@@ -403,6 +403,13 @@ CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE := upgrade-workflow
 CHAINSAW_KWOK_EXCLUDE := kwok
 CHAINSAW_KWOK_DIR := tests/e2e/kwok
 
+# Tests on real AMD GPUs allocated through DRA (requires=gpu-amd-dra) need nodes
+# running the AMD GPU DRA driver, which most GPU clusters don't have. They run
+# only in their own lane, `make test-chainsaw-dra`, and are excluded from every
+# other selector.
+CHAINSAW_DRA_EXCLUDE := gpu-amd-dra
+CHAINSAW_DRA_DIR := tests/e2e/dra-gpu
+
 # The mode-gated projection tests all live under one tree. The
 # `test-chainsaw-projection-mode` target below is the inverse entry point of the
 # exclusion above: it runs ONLY the gated tests for a chosen MODE by flipping the
@@ -422,25 +429,25 @@ CHAINSAW_PROJECTION_MODE_DIR := tests/e2e/v1alpha2/runtime-projection
 # longhorn storage and NFD-gated tests. Expensive / operator-gated
 # tests (e.g. multi-hundred-GiB live model downloads) gate themselves via one of
 # these `requires` values rather than a separate tier axis.
-CHAINSAW_SELECTOR_KIND := requires notin (gpu,gpu-amd,gpu-nvidia,longhorn,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE)),$(CHAINSAW_NEEDS_SECRET_EXCLUDE)
+CHAINSAW_SELECTOR_KIND := requires notin (gpu,gpu-amd,gpu-nvidia,longhorn,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE),$(CHAINSAW_DRA_EXCLUDE)),$(CHAINSAW_NEEDS_SECRET_EXCLUDE)
 
 # AMD GPU environment: runs AMD GPU tests (gpu, gpu-amd) end-to-end. Excludes
 # Kind-only tests (mocked node labels), NVIDIA-only tests, and NFD-gated
 # tests. Run an excluded test explicitly by invoking chainsaw directly against
 # its dir without a selector.
-CHAINSAW_SELECTOR_GPU := requires notin (kind,gpu-nvidia,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE)),$(CHAINSAW_NEEDS_SECRET_EXCLUDE)
+CHAINSAW_SELECTOR_GPU := requires notin (kind,gpu-nvidia,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE),$(CHAINSAW_DRA_EXCLUDE)),$(CHAINSAW_NEEDS_SECRET_EXCLUDE)
 
 # NVIDIA GPU environment: runs only NVIDIA GPU tests (gpu-nvidia). Excludes
 # Kind-only tests and the AMD GPU values (bare gpu is AMD-built today), plus
 # NFD-gated tests.
-CHAINSAW_SELECTOR_NVIDIA := requires notin (kind,gpu,gpu-amd,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE)),$(CHAINSAW_NEEDS_SECRET_EXCLUDE)
+CHAINSAW_SELECTOR_NVIDIA := requires notin (kind,gpu,gpu-amd,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE),$(CHAINSAW_DRA_EXCLUDE)),$(CHAINSAW_NEEDS_SECRET_EXCLUDE)
 
 # Dedicated authenticated lane for tests whose model/size makes a token a hard
 # prerequisite. Normal trusted suites also receive HF_TOKEN and exercise all
 # other hf-access=live tests.
-CHAINSAW_HF_SELECTOR_KIND := needs-secret in (hf_token),requires notin (gpu,gpu-amd,gpu-nvidia,longhorn,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE))
-CHAINSAW_HF_SELECTOR_GPU := needs-secret in (hf_token),requires notin (kind,gpu-nvidia,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE))
-CHAINSAW_HF_SELECTOR_NVIDIA := needs-secret in (hf_token),requires notin (kind,gpu,gpu-amd,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE))
+CHAINSAW_HF_SELECTOR_KIND := needs-secret in (hf_token),requires notin (gpu,gpu-amd,gpu-nvidia,longhorn,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE),$(CHAINSAW_DRA_EXCLUDE))
+CHAINSAW_HF_SELECTOR_GPU := needs-secret in (hf_token),requires notin (kind,gpu-nvidia,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE),$(CHAINSAW_DRA_EXCLUDE))
+CHAINSAW_HF_SELECTOR_NVIDIA := needs-secret in (hf_token),requires notin (kind,gpu,gpu-amd,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE),$(CHAINSAW_DRA_EXCLUDE))
 
 # Select appropriate config based on ENV and CI detection
 # CI is detected via CI env var (set by GitHub Actions, GitLab CI, etc.)
@@ -504,6 +511,12 @@ test-chainsaw-kwok: ## Run ONLY the fake GPU node tests (requires=kwok) against 
 	$(MAKE) test-chainsaw \
 		CHAINSAW_TEST_DIR=$(CHAINSAW_KWOK_DIR) \
 		CHAINSAW_ENV_SELECTOR="--selector \"requires in ($(CHAINSAW_KWOK_EXCLUDE))\""
+
+.PHONY: test-chainsaw-dra
+test-chainsaw-dra: ## Run ONLY the real-GPU DRA tests (requires=gpu-amd-dra) against the current cluster, which needs nodes running the AMD GPU DRA driver and the AcceleratorDetector.
+	$(MAKE) test-chainsaw ENV=gpu \
+		CHAINSAW_TEST_DIR=$(CHAINSAW_DRA_DIR) \
+		CHAINSAW_ENV_SELECTOR="--selector \"requires in ($(CHAINSAW_DRA_EXCLUDE))\""
 
 .PHONY: test-chainsaw-kind-zot
 test-chainsaw-kind-zot: aim-dummy-zot-push ## Run Kind e2e against the ephemeral in-cluster Zot registry.

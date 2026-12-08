@@ -1,0 +1,169 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+#
+# The real-GPU counterpart of tests/e2e/kwok/dra-device-request-change: a
+# running DRA service whose profile moves from one GPU at tensor parallel size
+# one to two GPUs at size two. The new vLLM only starts if the new claim really
+# holds two devices.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: dra-gpu-device-request-change
+  labels:
+    requires: gpu-amd-dra
+    hf-access: anonymous
+spec:
+  description: A running DRA service follows its profile from one GPU to two with a new ServingRuntime and ResourceClaimTemplate, and serves again with tensor parallel size two.
+  bindings:
+    - name: gpus
+      value: 1
+  timeouts:
+    assert: 600s
+    cleanup: 600s
+  steps:
+    - name: The DRA service runs on one GPU and serves
+      try:
+        - apply:
+            file: ../_shared/runtime-config.yaml
+        - script:
+            env:
+              - name: GPUS
+                value: "2"
+            content: bash ../_shared/accelerator-model.sh
+            outputs:
+              - name: model
+                value: ($stdout)
+        - apply:
+            file: ../_shared/profile.yaml
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: qwen3
+              status:
+                status: Ready
+        - apply:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: qwen3
+              spec:
+                runtimeConfigName: dra-gpu
+                profile:
+                  name: qwen3
+                replicas: 1
+        - assert:
+            timeout: 45m
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: qwen3
+              status:
+                status: Running
+                acceleratorAllocation: DRA
+        - script:
+            timeout: 12m
+            env:
+              - name: SERVICE
+                value: qwen3
+              - name: GPUS
+                value: "1"
+            content: bash ../_shared/assert-dra-pod.sh
+        - script:
+            timeout: 6m
+            env:
+              - name: HTTP_BASE_PATH
+                value: (join('', ['/integration/dra-gpu/', $namespace, '/qwen3/v1']))
+              - name: HTTP_ALLOW_REASONING_ONLY
+                value: "true"
+            content: bash ../../aimservice/gpu/_shared/validate-http.sh
+        - script:
+            content: |
+              set -eu
+              ISVC=$(kubectl get inferenceservice -n "$NAMESPACE" -l aim.eai.amd.com/service=qwen3 -o jsonpath='{.items[0].metadata.name}')
+              RUNTIME=$(kubectl get inferenceservice -n "$NAMESPACE" "$ISVC" -o jsonpath='{.spec.predictor.model.runtime}')
+              TEMPLATE=$(kubectl get resourceclaimtemplate -n "$NAMESPACE" -l aim.eai.amd.com/service=qwen3 -o jsonpath='{.items[0].metadata.name}')
+              echo "before: ServingRuntime=$RUNTIME ResourceClaimTemplate=$TEMPLATE"
+              kubectl create configmap request-before -n "$NAMESPACE" --from-literal=runtime="$RUNTIME" --from-literal=template="$TEMPLATE"
+
+    - name: After the profile asks for two GPUs, the service moves and serves again
+      try:
+        - script:
+            env:
+              - name: GPUS
+                value: "2"
+            content: bash ../_shared/accelerator-model.sh
+            outputs:
+              - name: model
+                value: ($stdout)
+        - apply:
+            file: ../_shared/profile.yaml
+            bindings:
+              - name: gpus
+                value: 2
+        - assert:
+            resource:
+              apiVersion: resource.k8s.io/v1
+              kind: ResourceClaimTemplate
+              metadata:
+                labels:
+                  aim.eai.amd.com/service: qwen3
+              spec:
+                spec:
+                  devices:
+                    (requests[0].exactly.count): 2
+        # The InferenceService moves to a new DRA ServingRuntime, and the
+        # one-GPU ResourceClaimTemplate is deleted.
+        - script:
+            timeout: 15m
+            content: |
+              set -eu
+              OLD_RUNTIME=$(kubectl get configmap -n "$NAMESPACE" request-before -o jsonpath='{.data.runtime}')
+              OLD_TEMPLATE=$(kubectl get configmap -n "$NAMESPACE" request-before -o jsonpath='{.data.template}')
+              ISVC=$(kubectl get inferenceservice -n "$NAMESPACE" -l aim.eai.amd.com/service=qwen3 -o jsonpath='{.items[0].metadata.name}')
+              for _ in $(seq 1 180); do
+                RUNTIME=$(kubectl get inferenceservice -n "$NAMESPACE" "$ISVC" -o jsonpath='{.spec.predictor.model.runtime}')
+                TEMPLATES=$(kubectl get resourceclaimtemplate -n "$NAMESPACE" -l aim.eai.amd.com/service=qwen3 -o jsonpath='{.items[*].metadata.name}')
+                case "$RUNTIME" in
+                  "$OLD_RUNTIME") ;;
+                  *-dra-*) if ! echo "$TEMPLATES" | grep -qw "$OLD_TEMPLATE"; then
+                             echo "after: ServingRuntime=$RUNTIME ResourceClaimTemplates=$TEMPLATES"; exit 0
+                           fi ;;
+                  *) echo "ERROR: the InferenceService moved to $RUNTIME, want a DRA ServingRuntime"; exit 1 ;;
+                esac
+                sleep 5
+              done
+              echo "ERROR: ServingRuntime=$RUNTIME (was $OLD_RUNTIME), ResourceClaimTemplates=$TEMPLATES (old $OLD_TEMPLATE)"
+              kubectl get aimservice qwen3 -n "$NAMESPACE" -o jsonpath='{range .status.conditions[*]}{.type}={.status}/{.reason}: {.message}{"\n"}{end}'
+              kubectl get pods,resourceclaims,resourceclaimtemplates,servingruntimes -n "$NAMESPACE" -o wide
+              exit 1
+        - assert:
+            timeout: 20m
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: qwen3
+              status:
+                status: Running
+                acceleratorAllocation: DRA
+                (conditions[?type == 'ProfileRuntimeReady']):
+                  - status: "True"
+        - script:
+            timeout: 15m
+            env:
+              - name: SERVICE
+                value: qwen3
+              - name: GPUS
+                value: "2"
+            content: bash ../_shared/assert-dra-pod.sh
+        - script:
+            timeout: 6m
+            env:
+              - name: HTTP_BASE_PATH
+                value: (join('', ['/integration/dra-gpu/', $namespace, '/qwen3/v1']))
+              - name: HTTP_ALLOW_REASONING_ONLY
+                value: "true"
+            content: bash ../../aimservice/gpu/_shared/validate-http.sh
