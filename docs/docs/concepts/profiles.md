@@ -110,6 +110,8 @@ Source profiles may eventually declare a top-level `profile_schema_version`. Ver
 
 Generated and hand-authored profiles that have no source YAML provenance use the strict canonical `accelerator_*` v1 format. Discovered and derived profiles must carry their inspected contract; projection waits for producer backfill rather than guessing a source schema from annotation absence or an image tag. The annotation is diagnostic controller state, not a normal user-facing configuration knob.
 
+The strict format runs on aim-runtime 2026.7 and later, which includes the public `aim-base` images from 2026.9. Older runtimes reject it: `aim-base` 0.12 to 0.13.1 require `manual_selection_only`, and 0.8 to 0.11 also require `gpu` and `gpu_count`. To serve your own profile on one of these images, don't write the AIMProfile by hand. Apply the image as a base-image AIMModel and derive your profile from it, as in [Flow 4 — Custom model](models.md#flow-4-custom-model); the derived profile inherits the image's contract.
+
 Contracts are bounded to 64 KiB so they cannot consume Kubernetes' aggregate annotation budget. Unknown contract-envelope fields, oversized contracts, unknown codecs, and malformed source metadata fail explicitly. Opaque extension keys remain unrestricted within the bounded `extensions` maps.
 
 `manual_selection_only` is preserved only when the source schema contained that field. This is runtime-schema compatibility, not resolver behavior: `spec.manualSelectionOnly` remains deprecated and ignored for profile selection.
@@ -471,6 +473,10 @@ kubectl get nodes -l feature.node.kubernetes.io/aim-accelerator.MI300X
 ```
 
 Common causes: GPU nodes not yet added, AcceleratorDetector not labeling nodes, wrong `acceleratorModel` value.
+
+### Hand-authored profile: `Specified profile ID '...' not found`
+
+The inference container exits, and its log shows `Invalid profile` for the mounted profile file before this error. The profile is hand-authored and its image runs an aim-runtime older than 2026.7, which rejects the strict profile file. Derive the profile from the image instead; see [Projected profile YAML compatibility](#projected-profile-yaml-compatibility).
 
 ### `source-model` label disappears after reconcile
 

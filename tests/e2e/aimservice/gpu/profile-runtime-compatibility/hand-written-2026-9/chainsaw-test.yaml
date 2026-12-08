@@ -1,0 +1,70 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+#
+# A hand-written AIMProfile has no source profile file, so AIM Engine writes the
+# strict format. aim-base 2026.9 is the first public base image that accepts
+# it; 0.13 and earlier require manual_selection_only and serve such a profile
+# only when it is derived from the image (see the 0-11 to 0-13-0 cases).
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: profile-runtime-compatibility-hand-written-2026-9
+  labels:
+    requires: gpu-amd
+    hf-access: anonymous
+spec:
+  description: Serve a hand-written AIMProfile on aim-base 2026.9.1 with the strict profile file format, and live inference on MI300X.
+  timeouts:
+    assert: 600s
+    cleanup: 600s
+  steps:
+    - name: A hand-written profile for aim-base 2026.9.1
+      try:
+        - apply:
+            file: ../_shared/runtime-config.yaml
+        - apply:
+            file: profile.yaml
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: runtime-hand-written
+              status:
+                status: Ready
+
+    - name: The service serves from the strict profile file
+      try:
+        - apply:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: runtime-compatibility
+              spec:
+                runtimeConfigName: profile-runtime-compatibility
+                profile:
+                  name: runtime-hand-written
+                replicas: 1
+        - assert:
+            timeout: 45m
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: runtime-compatibility
+              status:
+                status: Running
+        - script:
+            timeout: 2m
+            env:
+              - name: PROFILE
+                value: runtime-hand-written
+            content: bash assert-strict-file.sh
+        - script:
+            timeout: 6m
+            env:
+              - name: HTTP_BASE_PATH
+                value: (join('', ['/integration/profile-runtime-compatibility/', $namespace, '/runtime-compatibility/v1']))
+              - name: HTTP_ALLOW_REASONING_ONLY
+                value: "true"
+            content: bash ../../_shared/validate-http.sh
