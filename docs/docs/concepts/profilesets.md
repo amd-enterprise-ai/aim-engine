@@ -410,7 +410,9 @@ The `source-model` label is what an AIMService with only `spec.model.name` selec
 
 - **The set overrides `aimId`, `modelId` or `modelSources`.** The profiles serve different weights. Label the set itself, or select them by `aimId`.
 - **An `AIMProfileSet` copies an AIMClusterModel's profiles.** An AIMService picks from matching AIMProfiles in its namespace before it looks at AIMClusterProfiles, whatever their status, so the copies would replace the model's own AIMClusterProfiles for every service in the namespace that names the model, even on hardware the cluster doesn't have. Use an `AIMClusterProfileSet` for hardware variants of a cluster model.
-- **The set uses `spec.sourceRef`.** The set reads a ConfigMap, not a model, so its profiles aren't attributed even when the ConfigMap is a model's discovery cache. Label the set itself with `aim.eai.amd.com/source-model` and `aim.eai.amd.com/source-model-scope`.
+- **The set uses `spec.sourceRef`.** The set reads a ConfigMap, not a model, so its profiles aren't attributed even when the ConfigMap is a model's discovery cache. Use `selector.modelRef` instead: it reads the same catalog and applies these rules, but renames the set's profiles. For other catalogs, label the set itself with `aim.eai.amd.com/source-model` and `aim.eai.amd.com/source-model-scope`.
+
+A label on the set goes onto every profile it derives, without the scope and override checks above. Name a model of the set's scope: an AIMModel in its namespace for an `AIMProfileSet`, or an AIMClusterModel for an `AIMClusterProfileSet`. Services match on the name alone, so an `AIMProfileSet` labelled with an AIMClusterModel's name replaces that model's AIMClusterProfiles in its namespace.
 
 Derived profiles are non-copyable by default. Set `spec.outputPolicy.copyable: true` on a standalone profile set, or `spec.profiles.outputPolicy.copyable: true` on a model-managed derivation, to publish its outputs as eligible sources for a later derivation:
 
