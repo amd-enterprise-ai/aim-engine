@@ -78,6 +78,9 @@ type ProfileCopyCandidate struct {
 	// ProfileSetUIDs records the profile-set derivation lineage for loop
 	// prevention when profile-set outputs are explicitly made copyable.
 	ProfileSetUIDs []string
+	// SourceModel is the AIM(Cluster)Model that published or produced this
+	// source definition, or nil when the source is not attributed to a model.
+	SourceModel *aimv1alpha2.ProfileSourceModel
 }
 
 // ProfileCopyRequest describes a resource-neutral profile derivation request.

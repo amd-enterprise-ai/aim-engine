@@ -24,7 +24,7 @@ Most profiles aren't hand-authored. They're produced by model discovery, model-I
 | Image discovery on an official AIM image | `origin: discovered`, `role: deployable` | `source-model=<official-model>` |
 | Image discovery on a base AIM image | `origin: discovered`, `role: base` | `source-model=<base-model>` |
 | `AIMModel.spec.modelId` plus a RuntimeConfig fallback | `origin: generated`, `role: deployable` | `source-model=<generated-model>` |
-| `AIMProfileSet` derivation | `origin: derived`, `role: deployable` | `source-model=<owning-model>` for a model-owned set |
+| `AIMProfileSet` derivation | `origin: derived`, `role: deployable` | `source-model=<owning-model>` for a model-owned set, otherwise `source-model=<source-model>` when the source came from a model of the same scope and the set keeps its `aimId`, `modelId` and `modelSources` |
 | Hand-authored by a user | `origin: user-authored`, `role: deployable` | (none of the `source-model*` labels) |
 
 See [AIM Models](models.md) for the four model flows that produce these profiles.
@@ -132,7 +132,7 @@ Only `spec.aimId` is wired as a selectable field today. Other axes (`spec.engine
 
 ### Hand-authored profiles cannot fake provenance
 
-Hand-stamping `aim.eai.amd.com/source-model` (or `-scope`) labels on a user-authored AIMProfile does **not** work — the operator strips them on every reconcile. The labels are derived from the profile's controller ownerReferences (or from propagated labels for AIMProfileSet-owned profiles), so a profile with no AIM-controller owner ends up labeled `profile-origin: user-authored` with no `source-model` labels.
+Hand-stamping `aim.eai.amd.com/source-model` (or `-scope`) labels on a user-authored AIMProfile does **not** work — the operator strips them on every reconcile. The labels are derived from the profile's controller ownerReferences (or, for AIMProfileSet-owned profiles, from the labels the set stamps), so a profile with no AIM-controller owner ends up labeled `profile-origin: user-authored` with no `source-model` labels.
 
 This is intentional: it protects against stale labels when a user-authored profile loses its owning model. The user-facing consequence is:
 
