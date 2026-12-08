@@ -75,7 +75,7 @@ Image-backed model definitions carry equivalent role, origin, model provenance, 
 :::{admonition} Hand-authored profiles
 :class: important
 
-The `source-model` and `source-model-scope` labels are derived from controller ownerReferences (or propagated labels for AIMProfileSet-owned profiles). The operator **strips** them every reconcile from any profile without an AIM controller owner. Hand-authored profiles that need to be reachable by `modelRef.name` must be onboarded through an `AIMModel`/`AIMProfileSet` — they cannot fake provenance with manually-applied labels. See [Profiles](../concepts/profiles.md#hand-authored-profiles-cannot-fake-provenance).
+The `source-model` and `source-model-scope` labels are derived from controller ownerReferences (or, for AIMProfileSet-owned profiles, from the set's own labels or the model its source came from). The operator **strips** them every reconcile from any profile without an AIM controller owner. Hand-authored profiles that need to be reachable by `modelRef.name` must be onboarded through an `AIMModel`/`AIMProfileSet` — they cannot fake provenance with manually-applied labels. See [Profiles](../concepts/profiles.md#hand-authored-profiles-cannot-fake-provenance).
 :::
 ### Ownership and identity
 

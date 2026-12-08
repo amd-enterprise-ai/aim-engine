@@ -403,8 +403,10 @@ Profiles produced by an `AIMProfileSet` carry this metadata:
 | Annotation | `aim.eai.amd.com/profile-yaml-contract` | Inherited source codec, field presence, and runtime extensions |
 | Label | `aim.eai.amd.com/profile-role` | `deployable` (or `base` if the derivation was authored to produce base profiles, which is unusual) |
 | Label | `aim.eai.amd.com/profile-origin` | `derived` |
-| Label | `aim.eai.amd.com/source-model` | Name of the AIM(Cluster)Model that owns the profile set (when applicable) |
+| Label | `aim.eai.amd.com/source-model` | Name of the AIM(Cluster)Model that owns the profile set. For a standalone set, the AIM(Cluster)Model the source profile came from, unless the set overrides `aimId`, `modelId` or `modelSources` |
 | Label | `aim.eai.amd.com/source-model-scope` | `namespace` or `cluster` |
+
+The `source-model` label is what an AIMService with only `spec.model.name` selects on. A standalone set that derives hardware variants of a model's profiles, for example `overrides.acceleratorModel: MI308X` from `MI300X` profiles, therefore produces profiles that services naming that model can use. A set that overrides `aimId`, `modelId` or `modelSources` serves different weights, so its profiles carry no `source-model` label; label the set itself, or select them by `aimId`.
 
 Derived profiles are non-copyable by default. Set `spec.outputPolicy.copyable: true` on a standalone profile set, or `spec.profiles.outputPolicy.copyable: true` on a model-managed derivation, to publish its outputs as eligible sources for a later derivation:
 
