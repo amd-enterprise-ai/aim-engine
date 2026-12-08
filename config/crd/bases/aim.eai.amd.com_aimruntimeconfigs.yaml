@@ -105,8 +105,7 @@ spec:
                   downloadJobResources:
                     description: |-
                       DownloadJobResources replaces the CPU and memory of the model download
-                      container (default: requests 500m CPU and 1Gi memory, limit 8Gi memory,
-                      no CPU limit).
+                      container (default: requests 500m CPU and 1Gi memory, no limits).
                     properties:
                       claims:
                         description: |-
@@ -2016,8 +2015,7 @@ spec:
                   downloadJobResources:
                     description: |-
                       DownloadJobResources replaces the CPU and memory of the model download
-                      container (default: requests 500m CPU and 1Gi memory, limit 8Gi memory,
-                      no CPU limit).
+                      container (default: requests 500m CPU and 1Gi memory, no limits).
                     properties:
                       claims:
                         description: |-

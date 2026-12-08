@@ -577,13 +577,13 @@ Keep the `anyuid` grant for the predictor. If your models set `spec.serviceAccou
 
 ### Resources of the model download Job
 
-The model download Job now sets its own CPU and memory: requests of `500m` CPU and `1Gi` memory, and a limit of `8Gi` memory, with no CPU limit (see [Download Job resources](../concepts/caching.md#download-job-resources)). Earlier versions set none, so the namespace `LimitRange` gave the values.
+The model download Job now sets its own CPU and memory requests: `500m` CPU and `1Gi` memory, with no CPU or memory limit (see [Download Job resources](../concepts/caching.md#download-job-resources)). Earlier versions set none, so the namespace `LimitRange` gave the values.
 
 After the upgrade, the API server refuses new download Pods in a namespace that has one of these:
 
-- A `LimitRange` with a default CPU limit below `500m`. The container has no CPU limit of its own, so it gets the default, and the default is lower than the request.
-- A `LimitRange` `max`, `min` or `maxLimitRequestRatio` that these values do not meet, for example a `max` memory below `8Gi` or a memory `maxLimitRequestRatio` below 8.
-- A `ResourceQuota` on `requests.cpu`, `requests.memory` or `limits.memory` without room for these values for each download that runs at the same time.
+- A `LimitRange` with a default CPU limit below `500m` or a default memory limit below `1Gi`. The container has no limits of its own, so it gets the defaults, and a default is lower than the request.
+- A `LimitRange` `min` above these requests, or a `maxLimitRequestRatio` that these requests and the `LimitRange` default limits do not meet.
+- A `ResourceQuota` on `requests.cpu` or `requests.memory` without room for these requests for each download that runs at the same time.
 
 A refused download does not start, and the download Job shows the refusal in its events. Download Jobs that exist before the upgrade keep their resources.
 
@@ -594,7 +594,7 @@ kubectl get limitrange -A -o yaml
 kubectl get resourcequota -A
 ```
 
-If a namespace is affected, set `spec.artifact.downloadJobResources` to values that the namespace admits, in the `AIMRuntimeConfig` of that namespace or in the `AIMClusterRuntimeConfig`. With the Helm chart, set `clusterRuntimeConfig.spec.artifact.downloadJobResources`. To keep the earlier behavior, where the `LimitRange` decides, set `downloadJobResources: {}`. For the CPU case, you can also raise the default CPU limit of the `LimitRange` to `500m` or more.
+If a namespace is affected, set `spec.artifact.downloadJobResources` to values that the namespace admits, in the `AIMRuntimeConfig` of that namespace or in the `AIMClusterRuntimeConfig`. With the Helm chart, set `clusterRuntimeConfig.spec.artifact.downloadJobResources`. To keep the earlier behavior, where the `LimitRange` decides, set `downloadJobResources: {}`. When a `LimitRange` default limit is the cause, you can also raise it to at least `500m` CPU or `1Gi` memory.
 
 ### Deprecated `AIMProfileCache.spec.requiresAdapterDisk`
 
