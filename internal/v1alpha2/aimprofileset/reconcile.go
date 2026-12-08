@@ -636,10 +636,24 @@ func stampInheritedSourceModel(
 	if source.SourceModel == nil || setLabels[constants.LabelKeySourceModel] != "" {
 		return
 	}
-	if !servesSameModel(source.Spec, derivedSpec) {
+	if !sharesScopeWithModel(profile, source.SourceModel) || !servesSameModel(source.Spec, derivedSpec) {
 		return
 	}
 	aimprofile.StampProfileProvenance(profile, "", "", source.SourceModel)
+}
+
+// sharesScopeWithModel reports whether a derived profile is in the same scope
+// as its source model: a namespaced profile from an AIMModel in its namespace,
+// or a cluster profile from an AIMClusterModel. The AIMService resolver picks
+// from matching namespace profiles before it considers cluster profiles, and
+// compares status only within one scope. A namespaced copy attributed to an
+// AIMClusterModel would therefore displace that model's Ready cluster profiles
+// even when the copy's hardware is absent.
+func sharesScopeWithModel(profile client.Object, model *aimv1alpha2.ProfileSourceModel) bool {
+	if profile.GetNamespace() == "" {
+		return model.Kind == aimv1alpha2.ProfileSourceModelKindAIMClusterModel
+	}
+	return model.Kind == aimv1alpha2.ProfileSourceModelKindAIMModel && model.Namespace == profile.GetNamespace()
 }
 
 // servesSameModel reports whether overrides left the served model identity

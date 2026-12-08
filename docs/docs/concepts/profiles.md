@@ -24,7 +24,7 @@ Most profiles aren't hand-authored. They're produced by model discovery, model-I
 | Image discovery on an official AIM image | `origin: discovered`, `role: deployable` | `source-model=<official-model>` |
 | Image discovery on a base AIM image | `origin: discovered`, `role: base` | `source-model=<base-model>` |
 | `AIMModel.spec.modelId` plus a RuntimeConfig fallback | `origin: generated`, `role: deployable` | `source-model=<generated-model>` |
-| `AIMProfileSet` derivation | `origin: derived`, `role: deployable` | `source-model=<owning-model>` for a model-owned set, otherwise `source-model=<source-model>` when the source came from a model and the set keeps its `aimId`, `modelId` and `modelSources` |
+| `AIMProfileSet` derivation | `origin: derived`, `role: deployable` | `source-model=<owning-model>` for a model-owned set, otherwise `source-model=<source-model>` when the source came from a model of the same scope and the set keeps its `aimId`, `modelId` and `modelSources` |
 | Hand-authored by a user | `origin: user-authored`, `role: deployable` | (none of the `source-model*` labels) |
 
 See [AIM Models](models.md) for the four model flows that produce these profiles.
