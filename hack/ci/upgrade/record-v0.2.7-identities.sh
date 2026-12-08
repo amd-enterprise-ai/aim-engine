@@ -27,6 +27,7 @@ primaries() {
 }
 
 mkdir -p "$(dirname "${output}")"
+# Sorted bytewise, so that files recorded under different locales compare equal.
 {
   for resource in aimservices inferenceservices aimprofilecaches aimartifacts aimmodels pvc; do
     kubectl get "${resource}" -n "${namespace}" -o json | identities
@@ -39,7 +40,7 @@ mkdir -p "$(dirname "${output}")"
   done
   kubectl get aimprofiles -n "${namespace}" -l aim.eai.amd.com/source-model -o json | primaries
   kubectl get aimclusterprofiles -l aim.eai.amd.com/source-model -o json | primaries
-} | sort > "${output}"
+} | LC_ALL=C sort > "${output}"
 
 if ! grep -q $'^AIMClusterRuntimeConfig\t-\tdefault\t' "${output}"; then
   echo "chart AIMClusterRuntimeConfig/default is missing from ${output}" >&2
