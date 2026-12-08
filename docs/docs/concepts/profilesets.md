@@ -406,10 +406,11 @@ Profiles produced by an `AIMProfileSet` carry this metadata:
 | Label | `aim.eai.amd.com/source-model` | Name of the AIM(Cluster)Model that owns the profile set. For a standalone set, the model the source profile came from when it has the same scope as the derived profile and the set doesn't override `aimId`, `modelId` or `modelSources` |
 | Label | `aim.eai.amd.com/source-model-scope` | `namespace` or `cluster` |
 
-The `source-model` label is what an AIMService with only `spec.model.name` selects on. A standalone set that derives hardware variants of a model's profiles therefore produces profiles that services naming that model can use: an `AIMClusterProfileSet` with `overrides.acceleratorModel: MI308X` over an AIMClusterModel's `MI300X` profiles, or an `AIMProfileSet` over an AIMModel in its namespace. Its profiles carry no `source-model` label in two cases:
+The `source-model` label is what an AIMService with only `spec.model.name` selects on. A standalone set that derives hardware variants of a model's profiles therefore produces profiles that services naming that model can use: an `AIMClusterProfileSet` with `overrides.acceleratorModel: MI308X` over an AIMClusterModel's `MI300X` profiles, or an `AIMProfileSet` over an AIMModel in its namespace. Its profiles carry no `source-model` label in three cases:
 
 - **The set overrides `aimId`, `modelId` or `modelSources`.** The profiles serve different weights. Label the set itself, or select them by `aimId`.
 - **An `AIMProfileSet` copies an AIMClusterModel's profiles.** An AIMService picks from matching AIMProfiles in its namespace before it looks at AIMClusterProfiles, whatever their status, so the copies would replace the model's own AIMClusterProfiles for every service in the namespace that names the model, even on hardware the cluster doesn't have. Use an `AIMClusterProfileSet` for hardware variants of a cluster model.
+- **The set uses `spec.sourceRef`.** The set reads a ConfigMap, not a model, so its profiles aren't attributed even when the ConfigMap is a model's discovery cache. Label the set itself with `aim.eai.amd.com/source-model` and `aim.eai.amd.com/source-model-scope`.
 
 Derived profiles are non-copyable by default. Set `spec.outputPolicy.copyable: true` on a standalone profile set, or `spec.profiles.outputPolicy.copyable: true` on a model-managed derivation, to publish its outputs as eligible sources for a later derivation:
 
