@@ -182,14 +182,14 @@ func sourceModelScopeLabel(kind aimv1alpha2.ProfileSourceModelKind) string {
 //
 // Direct AIM(Cluster)Model ownership is the common case for image-discovery
 // profiles. Profiles owned by an AIM(Cluster)ProfileSet — produced by the
-// derivation pipeline — instead inherit their `aim.eai.amd.com/source-model`
-// label from the parent set via the shared apply-time propagation path
-// (controller/utils/apply.PropagateLabels). The AIMProfile reconciler must
-// honour those propagated labels as the authoritative source-of-truth;
-// otherwise EnsureProfileProvenanceLabels would race with the propagation
-// step, deleting the labels every reconcile while the parent set re-stamps
-// them on every apply, producing a hot loop and breaking the AIMService
-// resolver's source-model label query.
+// derivation pipeline — instead carry an `aim.eai.amd.com/source-model`
+// label stamped by the set: either the set's own label, copied by the shared
+// apply-time propagation path (controller/utils/apply.PropagateLabels), or the
+// model the source definition came from. The AIMProfile reconciler must
+// honour those labels as the authoritative source-of-truth; otherwise
+// EnsureProfileProvenanceLabels would race with the set, deleting the labels
+// every reconcile while the set re-stamps them on every apply, producing a
+// hot loop and breaking the AIMService resolver's source-model label query.
 func SourceModelFromOwnerRefs(profile client.Object, namespace string) *aimv1alpha2.ProfileSourceModel {
 	if profile == nil {
 		return nil
@@ -215,7 +215,7 @@ func SourceModelFromOwnerRefs(profile client.Object, namespace string) *aimv1alp
 				Kind: aimv1alpha2.ProfileSourceModelKindAIMClusterModel,
 			}
 		case "AIMProfileSet", "AIMClusterProfileSet":
-			if source := sourceModelFromPropagatedLabels(profile, namespace); source != nil {
+			if source := SourceModelFromLabels(profile.GetLabels(), namespace); source != nil {
 				return source
 			}
 		}
@@ -223,13 +223,13 @@ func SourceModelFromOwnerRefs(profile client.Object, namespace string) *aimv1alp
 	return nil
 }
 
-// sourceModelFromPropagatedLabels reconstructs a ProfileSourceModel from the
+// SourceModelFromLabels reconstructs a ProfileSourceModel from the
 // `aim.eai.amd.com/source-model` / `…/source-model-scope` labels already
-// stamped on the profile. Used by the AIM(Cluster)ProfileSet ownership path
-// where the source-of-truth lives on the parent set and is propagated to
-// the child via PropagateLabels.
-func sourceModelFromPropagatedLabels(profile client.Object, namespace string) *aimv1alpha2.ProfileSourceModel {
-	labels := profile.GetLabels()
+// stamped on a profile. AIM(Cluster)ProfileSet children carry these labels
+// either from the parent set via PropagateLabels or from the source they
+// were derived from. namespace is the profile's namespace and only applies
+// to namespace-scoped source models.
+func SourceModelFromLabels(labels map[string]string, namespace string) *aimv1alpha2.ProfileSourceModel {
 	name := labels[constants.LabelKeySourceModel]
 	if name == "" {
 		return nil

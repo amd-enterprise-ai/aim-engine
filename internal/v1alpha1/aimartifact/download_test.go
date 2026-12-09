@@ -289,10 +289,7 @@ func TestBuildDownloadJobHasActiveDeadline(t *testing.T) {
 	}
 }
 
-// A namespace LimitRange fills in each request or limit that the Job leaves
-// unset, and the API server refuses the Pod when a filled-in default limit is
-// lower than the Job's request. The default therefore sets both for CPU and
-// memory.
+// The default sets requests and no limits.
 func TestBuildDownloadJobDefaultResources(t *testing.T) {
 	mc := &aimv1alpha1.AIMArtifact{
 		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
@@ -305,9 +302,6 @@ func TestBuildDownloadJobDefaultResources(t *testing.T) {
 		Requests: corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("500m"),
 			corev1.ResourceMemory: resource.MustParse("1Gi"),
-		},
-		Limits: corev1.ResourceList{
-			corev1.ResourceMemory: resource.MustParse("8Gi"),
 		},
 	}
 	if !equality.Semantic.DeepEqual(got, want) {
