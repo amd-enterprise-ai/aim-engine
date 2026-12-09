@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Populate this section during release-prep, then rename to the release version -->
 
+### Fixed
+- **A Pending predictor pod shows its current scheduling problem.** `InferenceServicePodsReady` showed the oldest `FailedScheduling` event of the pod, not the latest, because the scheduler's events have no `lastTimestamp`. After a node was uncordoned, for example, the service kept saying that the node was unschedulable.
+
 ## [0.2.8] - 2026-12-03
 
 ### Breaking
