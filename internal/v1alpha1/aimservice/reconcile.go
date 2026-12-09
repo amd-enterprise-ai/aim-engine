@@ -538,7 +538,9 @@ func resourceClaimRefusal(
 			}
 		}
 		if latest != nil {
-			return fmt.Sprintf("pod %s: %s", pod.Name, latest.Message), true
+			// The event correlator prefixes aggregated events; the claim error follows.
+			message := strings.TrimPrefix(latest.Message, "(combined from similar events): ")
+			return fmt.Sprintf("pod %s: %s", pod.Name, message), true
 		}
 	}
 	return "", false

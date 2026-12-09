@@ -91,6 +91,12 @@ func TestInferenceServicePodsHealthReportsRefusedResourceClaims(t *testing.T) {
 			wantRefused: true,
 		},
 		{
+			name:        "Kubernetes combined similar refusals",
+			pods:        []corev1.Pod{claimPod("pending", false)},
+			events:      []*corev1.Event{refusal("pending", "(combined from similar events): "+quota, later)},
+			wantRefused: true,
+		},
+		{
 			name:   "the claim was created after a refusal",
 			pods:   []corev1.Pod{claimPod("pending", true)},
 			events: []*corev1.Event{refusal("pending", quota, later)},
