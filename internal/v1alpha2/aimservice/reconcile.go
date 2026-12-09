@@ -682,8 +682,11 @@ func (obs ServiceObservation) getProfileHealth() controllerutils.ComponentHealth
 			}
 			return health
 		}
+		// Waiting for nodes is expected, for example while a held service's
+		// pods still serve, so it doesn't log at error level.
 		if obs.serviceResourceMatchEvaluated && obs.serviceResourceMatchingNodes() == 0 {
 			health.State = constants.AIMStatusNotAvailable
+			health.UserFixable = true
 			if byAllocation := obs.serviceResourceMatchByAllocation(); obs.allocation.mode != "" &&
 				byAllocation.DevicePlugin+byAllocation.DRA > 0 {
 				health.Reason = aimv1alpha1.AIMServiceReasonNoNodesForAllocation
@@ -700,6 +703,7 @@ func (obs ServiceObservation) getProfileHealth() controllerutils.ComponentHealth
 		if obs.resolvedProfileStatus != nil && obs.resolvedProfileStatus.Status == constants.AIMStatusReady &&
 			!obs.allocationHasNodes() {
 			health.State = constants.AIMStatusNotAvailable
+			health.UserFixable = true
 			health.Reason = aimv1alpha1.AIMServiceReasonNoNodesForAllocation
 			health.Message = noNodesForAllocationMessage(obs.profileName, obs.allocation, obs.resolvedProfileStatus.MatchingNodesByAllocation, false)
 			return health

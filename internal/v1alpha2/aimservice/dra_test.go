@@ -514,6 +514,9 @@ func TestProfileHealthWithResourceOverrideExplainsAllocation(t *testing.T) {
 				t.Errorf("profile health = %s %s: %q, want %s %s containing %q",
 					health.State, health.Reason, health.Message, constants.AIMStatusNotAvailable, tt.wantReason, tt.wantMessage)
 			}
+			if !health.UserFixable {
+				t.Error("waiting for nodes logs at error level")
+			}
 		})
 	}
 }
@@ -891,6 +894,9 @@ func TestAutoKeepsTheModeWhileItsPodsHoldGPUs(t *testing.T) {
 	if health.Reason != aimv1alpha1.AIMServiceReasonNoNodesForAllocation ||
 		!strings.Contains(health.Message, "moves to DRA allocation once its DevicePlugin pods have stopped") {
 		t.Errorf("profile health = %s: %q, want NoNodesForAllocation explaining the wait", health.Reason, health.Message)
+	}
+	if !health.UserFixable {
+		t.Error("the held state logs at error level")
 	}
 	runProfileServicePipelineCycle(t, ctx, pipeline, getProfileServiceForTest(t, ctx, c, serviceKey))
 	assertInferenceServiceRuntime(t, getObjectForTest(t, ctx, c, isvcKey, &servingv1beta1.InferenceService{}), devicePluginRuntime)
