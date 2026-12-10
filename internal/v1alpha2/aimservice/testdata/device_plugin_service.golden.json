@@ -11,7 +11,7 @@
           "aim.eai.amd.com/projected.model-id": "qwen/qwen3-32b-fp8",
           "aim.eai.amd.com/projected.precision": "fp8",
           "aim.eai.amd.com/projected.profile": "cluster-profile",
-          "aim.eai.amd.com/runtime-projection-content-hash": "8afe1e3c8134c21362a8a04766ac00485dbc517ba1eb17b08f1d21a099e0df91",
+          "aim.eai.amd.com/runtime-projection-content-hash": "df5805f2c07ce1aec34b05693226eea2e61cafdadfdbc87963b227c1d5cb74c4",
           "aim.eai.amd.com/runtime-projection-message": "Projected from an AIM profile by aim-engine; see the backing profile's RuntimeProjected condition for authoritative state"
         },
         "labels": {
@@ -94,7 +94,7 @@
           "aim.eai.amd.com/projected.model-id": "qwen/qwen3-32b-fp8",
           "aim.eai.amd.com/projected.precision": "fp8",
           "aim.eai.amd.com/projected.profile": "cluster-profile",
-          "aim.eai.amd.com/runtime-projection-content-hash": "8afe1e3c8134c21362a8a04766ac00485dbc517ba1eb17b08f1d21a099e0df91",
+          "aim.eai.amd.com/runtime-projection-content-hash": "df5805f2c07ce1aec34b05693226eea2e61cafdadfdbc87963b227c1d5cb74c4",
           "aim.eai.amd.com/runtime-projection-message": "Projected from an AIM profile by aim-engine; see the backing profile's RuntimeProjected condition for authoritative state"
         },
         "labels": {
@@ -120,6 +120,34 @@
         ]
       },
       "spec": {
+        "affinity": {
+          "nodeAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": {
+              "nodeSelectorTerms": [
+                {
+                  "matchExpressions": [
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.vendor.GPU.NVIDIA",
+                      "operator": "Exists"
+                    },
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.H100",
+                      "operator": "Exists"
+                    },
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default",
+                      "operator": "Exists"
+                    },
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                      "operator": "DoesNotExist"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
         "containers": [
           {
             "args": [
@@ -157,7 +185,17 @@
                 "protocol": "TCP"
               }
             ],
-            "resources": {},
+            "resources": {
+              "limits": {
+                "memory": "48Gi",
+                "nvidia.com/gpu": "1"
+              },
+              "requests": {
+                "cpu": "4",
+                "memory": "32Gi",
+                "nvidia.com/gpu": "1"
+              }
+            },
             "volumeMounts": [
               {
                 "mountPath": "/dev/shm",
@@ -208,7 +246,7 @@
           "aim.eai.amd.com/projected.model-id": "qwen/qwen3-32b-fp8",
           "aim.eai.amd.com/projected.precision": "fp8",
           "aim.eai.amd.com/projected.profile": "cluster-profile",
-          "aim.eai.amd.com/runtime-projection-content-hash": "ecd1d380e4166e6309f57314e59835c96ab24070c647b39700faa77ee3ddc201",
+          "aim.eai.amd.com/runtime-projection-content-hash": "90d70d2a74903b451ce74834f811b5be228f224eab636ed4303579ca21042ed8",
           "aim.eai.amd.com/runtime-projection-message": "Projected from an AIM profile by aim-engine; see the backing profile's RuntimeProjected condition for authoritative state"
         },
         "labels": {
@@ -291,7 +329,7 @@
           "aim.eai.amd.com/projected.model-id": "qwen/qwen3-32b-fp8",
           "aim.eai.amd.com/projected.precision": "fp8",
           "aim.eai.amd.com/projected.profile": "cluster-profile",
-          "aim.eai.amd.com/runtime-projection-content-hash": "ecd1d380e4166e6309f57314e59835c96ab24070c647b39700faa77ee3ddc201",
+          "aim.eai.amd.com/runtime-projection-content-hash": "90d70d2a74903b451ce74834f811b5be228f224eab636ed4303579ca21042ed8",
           "aim.eai.amd.com/runtime-projection-message": "Projected from an AIM profile by aim-engine; see the backing profile's RuntimeProjected condition for authoritative state"
         },
         "labels": {
@@ -317,6 +355,30 @@
         ]
       },
       "spec": {
+        "affinity": {
+          "nodeAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": {
+              "nodeSelectorTerms": [
+                {
+                  "matchExpressions": [
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.MI300X",
+                      "operator": "Exists"
+                    },
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default",
+                      "operator": "Exists"
+                    },
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                      "operator": "DoesNotExist"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
         "containers": [
           {
             "env": [
@@ -343,7 +405,17 @@
                 "protocol": "TCP"
               }
             ],
-            "resources": {},
+            "resources": {
+              "limits": {
+                "amd.com/gpu": "4",
+                "memory": "192Gi"
+              },
+              "requests": {
+                "amd.com/gpu": "4",
+                "cpu": "16",
+                "memory": "128Gi"
+              }
+            },
             "volumeMounts": [
               {
                 "mountPath": "/dev/shm",
@@ -397,7 +469,7 @@
           "aim.eai.amd.com/projected.model-id": "qwen/qwen3-32b-fp8",
           "aim.eai.amd.com/projected.precision": "fp8",
           "aim.eai.amd.com/projected.profile": "cluster-profile",
-          "aim.eai.amd.com/runtime-projection-content-hash": "14f9c7792fce27c67d2d81c6d9e25c9f648b878b3af35b1ce49ac4b3b1dcabf8",
+          "aim.eai.amd.com/runtime-projection-content-hash": "28fc962feea03098ea7ad4edc64064649287ce3adec66f41f66cfc09926844a3",
           "aim.eai.amd.com/runtime-projection-message": "Projected from an AIM profile by aim-engine; see the backing profile's RuntimeProjected condition for authoritative state"
         },
         "labels": {
@@ -480,7 +552,7 @@
           "aim.eai.amd.com/projected.model-id": "qwen/qwen3-32b-fp8",
           "aim.eai.amd.com/projected.precision": "fp8",
           "aim.eai.amd.com/projected.profile": "cluster-profile",
-          "aim.eai.amd.com/runtime-projection-content-hash": "14f9c7792fce27c67d2d81c6d9e25c9f648b878b3af35b1ce49ac4b3b1dcabf8",
+          "aim.eai.amd.com/runtime-projection-content-hash": "28fc962feea03098ea7ad4edc64064649287ce3adec66f41f66cfc09926844a3",
           "aim.eai.amd.com/runtime-projection-message": "Projected from an AIM profile by aim-engine; see the backing profile's RuntimeProjected condition for authoritative state"
         },
         "labels": {
@@ -506,6 +578,30 @@
         ]
       },
       "spec": {
+        "affinity": {
+          "nodeAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": {
+              "nodeSelectorTerms": [
+                {
+                  "matchExpressions": [
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.MI300X",
+                      "operator": "Exists"
+                    },
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default",
+                      "operator": "Exists"
+                    },
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                      "operator": "DoesNotExist"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
         "containers": [
           {
             "env": [
@@ -532,7 +628,17 @@
                 "protocol": "TCP"
               }
             ],
-            "resources": {},
+            "resources": {
+              "limits": {
+                "amd.com/gpu": "1",
+                "memory": "48Gi"
+              },
+              "requests": {
+                "amd.com/gpu": "1",
+                "cpu": "4",
+                "memory": "32Gi"
+              }
+            },
             "volumeMounts": [
               {
                 "mountPath": "/dev/shm",
@@ -586,7 +692,7 @@
           "aim.eai.amd.com/projected.model-id": "qwen/qwen3-32b-fp8",
           "aim.eai.amd.com/projected.precision": "fp8",
           "aim.eai.amd.com/projected.profile": "cluster-profile",
-          "aim.eai.amd.com/runtime-projection-content-hash": "14f9c7792fce27c67d2d81c6d9e25c9f648b878b3af35b1ce49ac4b3b1dcabf8",
+          "aim.eai.amd.com/runtime-projection-content-hash": "28fc962feea03098ea7ad4edc64064649287ce3adec66f41f66cfc09926844a3",
           "aim.eai.amd.com/runtime-projection-message": "Projected from an AIM profile by aim-engine; see the backing profile's RuntimeProjected condition for authoritative state"
         },
         "labels": {
@@ -679,7 +785,7 @@
           "aim.eai.amd.com/projected.model-id": "qwen/qwen3-32b-fp8",
           "aim.eai.amd.com/projected.precision": "fp8",
           "aim.eai.amd.com/projected.profile": "cluster-profile",
-          "aim.eai.amd.com/runtime-projection-content-hash": "14f9c7792fce27c67d2d81c6d9e25c9f648b878b3af35b1ce49ac4b3b1dcabf8",
+          "aim.eai.amd.com/runtime-projection-content-hash": "28fc962feea03098ea7ad4edc64064649287ce3adec66f41f66cfc09926844a3",
           "aim.eai.amd.com/runtime-projection-message": "Projected from an AIM profile by aim-engine; see the backing profile's RuntimeProjected condition for authoritative state"
         },
         "labels": {
@@ -705,6 +811,30 @@
         ]
       },
       "spec": {
+        "affinity": {
+          "nodeAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": {
+              "nodeSelectorTerms": [
+                {
+                  "matchExpressions": [
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.MI300X",
+                      "operator": "Exists"
+                    },
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default",
+                      "operator": "Exists"
+                    },
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                      "operator": "DoesNotExist"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
         "containers": [
           {
             "env": [
@@ -731,7 +861,17 @@
                 "protocol": "TCP"
               }
             ],
-            "resources": {},
+            "resources": {
+              "limits": {
+                "amd.com/gpu": "1",
+                "memory": "48Gi"
+              },
+              "requests": {
+                "amd.com/gpu": "1",
+                "cpu": "4",
+                "memory": "32Gi"
+              }
+            },
             "volumeMounts": [
               {
                 "mountPath": "/dev/shm",
@@ -785,7 +925,7 @@
           "aim.eai.amd.com/projected.model-id": "qwen/qwen3-32b-fp8",
           "aim.eai.amd.com/projected.precision": "fp8",
           "aim.eai.amd.com/projected.profile": "cluster-profile",
-          "aim.eai.amd.com/runtime-projection-content-hash": "14f9c7792fce27c67d2d81c6d9e25c9f648b878b3af35b1ce49ac4b3b1dcabf8",
+          "aim.eai.amd.com/runtime-projection-content-hash": "28fc962feea03098ea7ad4edc64064649287ce3adec66f41f66cfc09926844a3",
           "aim.eai.amd.com/runtime-projection-message": "Projected from an AIM profile by aim-engine; see the backing profile's RuntimeProjected condition for authoritative state"
         },
         "labels": {
@@ -874,7 +1014,7 @@
           "aim.eai.amd.com/projected.model-id": "qwen/qwen3-32b-fp8",
           "aim.eai.amd.com/projected.precision": "fp8",
           "aim.eai.amd.com/projected.profile": "cluster-profile",
-          "aim.eai.amd.com/runtime-projection-content-hash": "14f9c7792fce27c67d2d81c6d9e25c9f648b878b3af35b1ce49ac4b3b1dcabf8",
+          "aim.eai.amd.com/runtime-projection-content-hash": "28fc962feea03098ea7ad4edc64064649287ce3adec66f41f66cfc09926844a3",
           "aim.eai.amd.com/runtime-projection-message": "Projected from an AIM profile by aim-engine; see the backing profile's RuntimeProjected condition for authoritative state"
         },
         "labels": {
@@ -900,6 +1040,30 @@
         ]
       },
       "spec": {
+        "affinity": {
+          "nodeAffinity": {
+            "requiredDuringSchedulingIgnoredDuringExecution": {
+              "nodeSelectorTerms": [
+                {
+                  "matchExpressions": [
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.MI300X",
+                      "operator": "Exists"
+                    },
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default",
+                      "operator": "Exists"
+                    },
+                    {
+                      "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                      "operator": "DoesNotExist"
+                    }
+                  ]
+                }
+              ]
+            }
+          }
+        },
         "containers": [
           {
             "env": [
@@ -926,7 +1090,17 @@
                 "protocol": "TCP"
               }
             ],
-            "resources": {},
+            "resources": {
+              "limits": {
+                "amd.com/gpu": "1",
+                "memory": "48Gi"
+              },
+              "requests": {
+                "amd.com/gpu": "1",
+                "cpu": "4",
+                "memory": "32Gi"
+              }
+            },
             "volumeMounts": [
               {
                 "mountPath": "/dev/shm",

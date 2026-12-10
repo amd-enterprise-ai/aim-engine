@@ -167,6 +167,10 @@ func runDevicePluginParityCase(t *testing.T, tc devicePluginParityCase, withDRAN
 	if tc.profile != nil {
 		tc.profile(&profile.Spec.AIMProfileSpecCommon)
 	}
+	// As the profile controller resolves them; they feed the predictor's
+	// resources and node affinity.
+	profile.Status.Resources = aimprofile.ResolveProfileResources(profile.Spec.AIMProfileSpecCommon)
+	profile.Status.ResolvedNodeAffinity = aimprofile.BuildProfileNodeAffinity(profile.Spec.AIMProfileSpecCommon)
 	objects := []client.Object{service, profile, parityGPUNode("dp", true)}
 	if withDRANode {
 		profile.Status.MatchingNodes = 2
