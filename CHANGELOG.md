@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Populate this section during release-prep, then rename to the release version -->
 
+### Changed
+- **GPU workloads are kept off nodes with more than one GPU model.** The accelerator detector now labels every GPU model on a node; it used to label only the first card's model, with the count of all GPUs. Nodes with several GPU models also get `feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU`, and every GPU profile's node affinity requires that label to be absent, because the device plugin can't choose which model a pod receives. The profile's hardware mismatch reasons name these nodes. A GPU whose device ID the detector doesn't recognise counts as another model, since the device plugin still offers it.
+- **Upgrading restarts every GPU inference service once.** The new affinity term changes every GPU profile's node affinity, so every projected runtime and InferenceService pod template changes, and each GPU service rolls out once. Plan for spare GPU capacity: where there are no free GPUs for the replacement pods, a rollout waits with the old pods still serving. Services already running on a node with mixed GPU models keep running, but their replacement pods can't be scheduled there. If a model's only GPUs are on mixed-model nodes, its replacement pods stay Pending until an administrator changes the cluster; `kubectl get nodes -l feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU` lists those nodes. See the upgrade guide.
+
 ## [0.2.8] - 2026-12-03
 
 ### Breaking
