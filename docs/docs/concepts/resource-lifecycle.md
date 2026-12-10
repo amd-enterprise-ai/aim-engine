@@ -91,7 +91,7 @@ All AIM resources follow a common status progression:
 | `NotAvailable` | 1 | Required infrastructure not present |
 | `Failed` | 0 | Critical failure |
 
-AIMService maps `Progressing` → `Starting` and `Ready` → `Running` for clarity in `kubectl` output.
+AIMService maps `Progressing` → `Starting` and `Ready` → `Running` for clarity in `kubectl` output, and `NotAvailable` → `Pending`: a service that no node can run yet waits for one. The `Ready` condition keeps the reason.
 
 ## Conditions
 
