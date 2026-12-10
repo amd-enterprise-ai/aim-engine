@@ -116,6 +116,15 @@ type allocationInput struct {
 	now          time.Time
 }
 
+// switchAt is when Auto may move a service whose mode has no node: after
+// allocationSwitchDelay, counted from now if the service doesn't report it yet.
+func (in allocationInput) switchAt() time.Time {
+	if in.noNodesSince == nil {
+		return in.now.Add(allocationSwitchDelay)
+	}
+	return in.noNodesSince.Add(allocationSwitchDelay)
+}
+
 // decideAllocation resolves the allocation mode of a service with a GPU
 // profile. A mode the service sets is used as is. A DRA mode inherited from a
 // runtime config applies only to services that can use DRA; the others keep
@@ -209,11 +218,7 @@ func decideAllocation(in allocationInput) allocationDecision {
 			keep.heldByPods = true
 			return keep
 		}
-		since := in.now
-		if in.noNodesSince != nil {
-			since = in.noNodesSince.Time
-		}
-		if switchAt := since.Add(allocationSwitchDelay); in.now.Before(switchAt) {
+		if switchAt := in.switchAt(); in.now.Before(switchAt) {
 			keep.switchAt = &metav1.Time{Time: switchAt}
 			return keep
 		}
