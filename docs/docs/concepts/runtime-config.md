@@ -445,7 +445,7 @@ GPU allocation through DRA is experimental. The ServingRuntime that DRA services
 A GPU profile that sets no accelerator vendor, model or count gets no mode: its pods request what its `resources` say, as on a cluster without DRA.
 
 ```yaml
-apiVersion: aim.eai.amd.com/v1alpha1
+apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMClusterRuntimeConfig
 metadata:
   name: default

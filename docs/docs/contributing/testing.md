@@ -235,7 +235,7 @@ The generator's unit tests compare its devices with ResourceSlices that the AMD 
 
 ### Real GPUs through DRA
 
-The tests in `tests/e2e/dra-gpu` run inference on real AMD GPUs that AIM Engine allocates through DRA, and check what the KWOK lane can't: that the container sees exactly the claimed GPUs and that vLLM starts with the matching tensor parallel size. They need a node running the [AMD GPU DRA driver](https://github.com/ROCm/k8s-gpu-dra-driver) with at least eight whole GPUs, and the AcceleratorDetector, whose model label they use to write the test profile. Most GPU clusters use the device plugin instead, so `requires=gpu-amd-dra` tests are excluded from every other selector and run only in this lane:
+The tests in `tests/e2e/dra-gpu` run inference on real AMD GPUs that AIM Engine allocates through DRA, and check what the KWOK lane can't: that the container sees exactly the claimed GPUs and that vLLM starts with the matching tensor parallel size. They need a node running the [AMD GPU DRA driver](https://github.com/ROCm/k8s-gpu-dra-driver) with at least eight whole GPUs, and the AcceleratorDetector, whose model label they use to write the test profile. The cluster's API server must serve the driver's `gpu.amd.com` DeviceClass and ResourceSlices, because node matching and the test setup read them. A vCluster from `make vcluster-create` serves `resource.k8s.io/v1` but syncs no ResourceSlices from the host, so its profiles count no DRA nodes; run the lane against the host cluster instead. Most GPU clusters use the device plugin, so `requires=gpu-amd-dra` tests are excluded from every other selector and run only in this lane:
 
 ```bash
 make test-chainsaw-dra       # tests labelled requires=gpu-amd-dra, in tests/e2e/dra-gpu
