@@ -6,21 +6,29 @@ FROM python:3.12-slim
 # behind an intercepting proxy. Never copied into the image; absent on clean
 # networks, where pip's default bundle is used.
 RUN --mount=type=secret,id=pip_ca \
-    apt-get update && apt-get install -y --no-install-recommends \
+    apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
     kubectl \
     procps \
     && rm -rf /var/lib/apt/lists/* \
     && if [ -f /run/secrets/pip_ca ]; then export PIP_CERT=/run/secrets/pip_ca; fi \
-    # hf CLI imports click directly but typer no longer pulls it in.
-    && pip install --no-cache-dir -U huggingface_hub==1.11.0 hf_transfer hf_xet click \
+    && pip install --no-cache-dir -U "pip==26.3.1" \
+    && pip install --no-cache-dir "huggingface_hub==2.6.0" "hf_xet==1.8.2" \
     # Pin boto3/botocore (not just transitively) for reproducible signing.
+    # botocore trusts certifi when importable and otherwise falls back to its
+    # own vendored cacert.pem; nothing else pulls certifi in, so install it.
     && pip install --no-cache-dir \
         "cloudpathlib[s3]==0.20.0" \
         "boto3==1.35.99" \
         "botocore==1.35.99" \
-        "tenacity==9.0.0"
+        "certifi==2026.11.20" \
+        "tenacity==9.0.0" \
+    # Nothing runs pip at runtime, so the image doesn't ship it.
+    && pip uninstall -y pip
 
 ENV PYTHONUNBUFFERED=1
+# The hf CLI otherwise checks PyPI for newer releases on every run.
+ENV HF_HUB_DISABLE_UPDATE_CHECK=1
 # Make the s3_downloader package importable via `python -m s3_downloader`.
 ENV PYTHONPATH=/opt
 
