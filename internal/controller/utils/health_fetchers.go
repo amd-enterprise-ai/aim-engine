@@ -90,10 +90,11 @@ var (
 		// HuggingFace auth errors (excluding "Repository not found" which is handled separately)
 		regexp.MustCompile(`(?i)Access to model .* is restricted`),
 		regexp.MustCompile(`(?i)Cannot access gated repo`),
-		// Gated repo without (valid) token: the HF CLI prints
-		// "Access denied. This repository requires approval." — distinct from
-		// "Repository Not Found" (handled above), so it is an auth failure.
-		regexp.MustCompile(`(?i)repository requires approval`),
+		// Gated repo without (valid) token: the HF CLI prints "Access denied.
+		// This repository requires approval." (huggingface_hub 1.x) or "Access
+		// denied. Model '<id>' requires approval." (2.x). The download image can
+		// be overridden per artifact, so both phrasings must classify as auth.
+		regexp.MustCompile(`(?i)Access denied\..*requires approval`),
 		regexp.MustCompile(`(?i)Invalid.*token.*huggingface`),
 		regexp.MustCompile(`(?i)huggingface.*authentication.*failed`),
 		regexp.MustCompile(`(?i)401.*Unauthorized.*hf\.co`),

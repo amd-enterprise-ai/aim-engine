@@ -250,7 +250,7 @@ spec:
 | Protocol | Description |
 |---|---|
 | `XET` | HuggingFace content-addressable chunk protocol. Default in `huggingface_hub >= 0.32`. Efficient for large files with deduplication. |
-| `HF_TRANSFER` | Rust-based parallel HTTP downloader (deprecated upstream in favour of XET). |
+| `HF_TRANSFER` | Accepted for compatibility. `huggingface_hub` 1.0 dropped the Rust-based `hf_transfer` downloader in favour of XET, so this downloads over plain HTTP. |
 | `HTTP` | Plain HTTP range requests. Most compatible, no extra dependencies. |
 
 ### Configuration
