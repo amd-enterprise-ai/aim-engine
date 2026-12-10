@@ -239,6 +239,22 @@ The label value (count) is informational only — the selector operator is `Exis
 
 GPU profiles also get a `feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU` (`DoesNotExist`) term, which keeps them off nodes that carry more than one GPU model. See [Nodes with mixed GPU models](accelerator-detection.md#nodes-with-mixed-gpu-models).
 
+### Nodes with DRA GPUs
+
+The AMD GPU DRA driver publishes a node's GPUs in `gpu.amd.com` ResourceSlices instead of advertising `amd.com/gpu`. AIM Engine reads the GPUs of these nodes from the ResourceSlices, not the node labels. This needs Kubernetes 1.34 or later, which serves `resource.k8s.io/v1`; on older clusters AIM Engine doesn't detect DRA nodes and matches every node by its labels and `amd.com/gpu`. The operator checks once at startup whether the API is served, so restart it after upgrading the cluster to 1.34.
+
+A node that publishes ResourceSlices while `amd.com/gpu` is still allocatable counts as both kinds of node. While a DeviceClass sets `extendedResourceName: amd.com/gpu`, the scheduler serves `amd.com/gpu` requests from DRA devices, so a DRA node then also counts as a device-plugin node, but only where its DRA devices match the profile. The GPU count is checked against the DRA devices, not against `amd.com/gpu`, which the kubelet keeps on the node at 0 after the device plugin stops. AIM Engine checks only that some DeviceClass has the mapping, not which devices its selector covers.
+
+An AMD GPU profile matches a DRA node when the node has `acceleratorCount` devices of a single GPU model that fit the profile:
+
+- **Model:** the device's PCI device ID is one of the IDs of `acceleratorModel`. Profiles without a model, or with the family-level model `GPU`, accept any model.
+- **Partitioning:** `unpartitioned` takes whole GPUs in the default SPX-NPS1 mode, as on device-plugin nodes, `partitioned` takes partitions, and a scheme such as `CPX-NPS4` takes devices with that partition profile (`cpx_nps4`).
+- **Host resources:** the node has room for the profile's CPU and memory requests.
+
+Both kinds of node are matched against what they have, not what is free: a node whose GPUs are all in use still matches. `status.matchingNodesByAllocation` reports the device-plugin and DRA matches separately. AIM Engine does not allocate GPUs through DRA yet, so DRA nodes don't count in `status.matchingNodes`. A profile whose GPUs exist only on DRA nodes reports `HardwareAvailable=False` with the reason `HardwareNotAvailable` and a message that gives the number of matching DRA nodes.
+
+If listing the ResourceSlices or DeviceClasses fails, AIM Engine matches the nodes as on a cluster without DRA and leaves `status.matchingNodesByAllocation` unset. The profile then has the condition `DRADevicesReady=False` with the reason `DRADeviceListFailed` and the error. The condition doesn't affect the profile's readiness, and it is removed once the devices can be read again. Without the permission to read them, the operator doesn't start: its watches on them never sync, and it exits.
+
 ### Hardware support
 
 Optimized AIM images declare the concrete AMD hardware family they support:

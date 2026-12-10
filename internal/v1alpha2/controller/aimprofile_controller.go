@@ -65,6 +65,10 @@ type AIMProfileReconciler struct {
 	// LLMInferenceService enables LLMInferenceServiceConfig projection.
 	LLMInferenceService serving.LLMInferenceServiceSupport
 
+	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1,
+	// detected once at startup. The DRA watches and lists run only when it does.
+	DRAAPIServed bool
+
 	reconciler controllerutils.DomainReconciler[
 		*aimv1alpha2.AIMProfile,
 		*aimv1alpha2.AIMProfileStatus,
@@ -86,6 +90,7 @@ type AIMProfileReconciler struct {
 // +kubebuilder:rbac:groups=serving.kserve.io,resources=servingruntimes,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=serving.kserve.io,resources=llminferenceserviceconfigs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=resource.k8s.io,resources=resourceslices;deviceclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
@@ -111,6 +116,7 @@ func (r *AIMProfileReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 
 	r.reconciler = &aimprofile.ProfileReconciler{
+		DRAAPIServed:        r.DRAAPIServed,
 		Client:              mgr.GetClient(),
 		Scheme:              r.Scheme,
 		ProjectionMode:      r.ProjectionMode,
@@ -238,6 +244,7 @@ func (r *AIMProfileReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.LLMInferenceService.Enabled {
 		b = b.Owns(&kservev1alpha2.LLMInferenceServiceConfig{})
 	}
+	b = utils.WatchAMDGPUDRAInventory(b, r.DRAAPIServed, nodeHandler)
 	return b.Named(profileControllerName).Complete(r)
 }
 

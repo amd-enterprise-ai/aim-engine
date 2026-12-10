@@ -9,12 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 <!-- Populate this section during release-prep, then rename to the release version -->
 
+### Added
+- **Profiles see nodes with DRA GPUs.** On Kubernetes 1.34 or later, AIM Engine reads the `gpu.amd.com` ResourceSlices of the AMD GPU DRA driver, and profiles report device-plugin and DRA matches separately in `status.matchingNodesByAllocation`. GPUs are not allocated through DRA yet, so a profile whose GPUs exist only on DRA nodes reports `HardwareAvailable=False` with the reason `HardwareNotAvailable` and a message that counts the DRA nodes. Where no node uses the DRA driver, profiles match the same nodes with the same reasons as before. If listing the ResourceSlices or DeviceClasses fails, profiles match nodes as on a cluster without DRA and report the error in a `DRADevicesReady=False` condition that doesn't affect readiness. See `docs/docs/concepts/profiles.md#nodes-with-dra-gpus`.
+
 ### Changed
 - **GPU workloads are kept off nodes with more than one GPU model.** The accelerator detector now labels every GPU model on a node; it used to label only the first card's model, with the count of all GPUs. Nodes with several GPU models also get `feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU`, and every GPU profile's node affinity requires that label to be absent, because the device plugin can't choose which model a pod receives. The profile's hardware mismatch reasons name these nodes. A GPU whose device ID the detector doesn't recognise counts as another model, since the device plugin still offers it.
 - **Upgrading restarts every GPU inference service once.** The new affinity term changes every GPU profile's node affinity, so every projected runtime and InferenceService pod template changes, and each GPU service rolls out once. Plan for spare GPU capacity: where there are no free GPUs for the replacement pods, a rollout waits with the old pods still serving. Services already running on a node with mixed GPU models keep running, but their replacement pods can't be scheduled there. If a model's only GPUs are on mixed-model nodes, its replacement pods stay Pending until an administrator changes the cluster; `kubectl get nodes -l feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU` lists those nodes. See the upgrade guide.
 
 ### Fixed
 - **An `AIMService` that no node can run reports `Pending`.** When `spec.resources` overrides a profile's resources and no node fits them, the service status was `NotAvailable`, which `status.status` doesn't allow. The API server refused the whole status update, so the service kept its previous status and conditions, for example `Running` with `Ready=True`. It now reports `Pending`, and the `Ready` condition keeps the reason.
+- **DRA nodes no longer count as device-plugin matches.** A node whose GPUs are published through DRA carries the AcceleratorDetector's labels but advertises no `amd.com/gpu`, and the profile matcher used to count it. Profiles then reported `Ready` while their pods could never be scheduled there.
+
+### Upgrade
+- **The operator reads DRA ResourceSlices and DeviceClasses.** On Kubernetes 1.34 or later, the operator's ClusterRole needs `get`, `list` and `watch` on `resource.k8s.io` `resourceslices` and `deviceclasses`. The Helm chart and `install.yaml` apply this. If you manage the operator's RBAC yourself, grant it before you upgrade: without it, the watches time out waiting for their cache to sync and the operator exits. The log lines `Failed to watch` with `forbidden` name the missing resource; the cache-sync timeouts and the final error that follow name other kinds. The operator checks once at startup whether the cluster serves `resource.k8s.io/v1`. If it doesn't, the operator skips these watches and matches nodes by their device-plugin GPUs only; restart the operator after you enable the API.
 
 ## [0.2.8] - 2026-12-03
 
