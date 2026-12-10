@@ -30,6 +30,7 @@ import (
 	"testing"
 
 	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/ext"
 	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/yaml"
@@ -92,7 +93,8 @@ func loadDRADriverSlices(t *testing.T) []resourcev1.ResourceSlice {
 		slices = append(slices, slice)
 	}
 	// Shapes the fixtures lack: a whole GPU in another memory mode, a
-	// partition profile published empty, and a domain-qualified attribute.
+	// partition profile published empty, a domain-qualified attribute,
+	// device IDs in other spellings, and missing attributes.
 	str := func(s string) resourcev1.DeviceAttribute { return resourcev1.DeviceAttribute{StringValue: ptr.To(s)} }
 	slices = append(slices, resourcev1.ResourceSlice{
 		Spec: resourcev1.ResourceSliceSpec{
@@ -111,6 +113,19 @@ func loadDRADriverSlices(t *testing.T) []resourcev1.ResourceSlice {
 					"type":             str(DRADeviceTypePartition),
 					"partitionProfile": str("dpx_nps2"),
 				}},
+				{Name: "upper-case-id", Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+					"deviceID": str("0X74A1"), "type": str(DRADeviceTypeGPU), "partitionProfile": str("spx_nps1"),
+				}},
+				{Name: "unprefixed-id", Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+					"deviceID": str("74a5"), "type": str(DRADeviceTypePartition), "partitionProfile": str("cpx_nps4"),
+				}},
+				{Name: "no-type", Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+					"deviceID": str("0x74a1"), "partitionProfile": str("spx_nps1"),
+				}},
+				{Name: "no-device-id", Attributes: map[resourcev1.QualifiedName]resourcev1.DeviceAttribute{
+					"type": str(DRADeviceTypeGPU),
+				}},
+				{Name: "no-attributes"},
 			},
 		},
 	})
@@ -121,7 +136,12 @@ func loadDRADriverSlices(t *testing.T) []resourcev1.ResourceSlice {
 // node matcher counts, or a profile reports matching DRA nodes that its
 // claims can't be allocated on.
 func TestDRAClaimSelectorAgreesWithNodeMatcher(t *testing.T) {
-	env, err := cel.NewEnv(cel.Variable("device", cel.MapType(cel.StringType, cel.DynType)))
+	// The scheduler's CEL environment includes the strings extension, as
+	// Kubernetes' base CEL environment does.
+	env, err := cel.NewEnv(
+		ext.Strings(ext.StringsVersion(2)),
+		cel.Variable("device", cel.MapType(cel.StringType, cel.DynType)),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

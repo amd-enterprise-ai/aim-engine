@@ -263,17 +263,18 @@ func TestNewDRAClaimRequest(t *testing.T) {
 	}{
 		{
 			name: "whole GPUs of one model", spec: gpu("MI355X", 8, ""), wantCount: 8,
-			want: `device.attributes["gpu.amd.com"].deviceID in ["0x75a3", "0x75b3"] && device.attributes["gpu.amd.com"].type == "amdgpu" && ` +
+			want: `has(device.attributes["gpu.amd.com"].deviceID) && device.attributes["gpu.amd.com"].deviceID.lowerAscii() in ["0x75a3", "0x75b3", "75a3", "75b3"] && ` +
+				`has(device.attributes["gpu.amd.com"].type) && device.attributes["gpu.amd.com"].type == "amdgpu" && ` +
 				`(!has(device.attributes["gpu.amd.com"].partitionProfile) || device.attributes["gpu.amd.com"].partitionProfile in ["", "spx_nps1"])`,
 		},
 		{
 			name: "a partition scheme", spec: gpu("MI300X", 4, "CPX-NPS4"), wantCount: 4,
-			want: `device.attributes["gpu.amd.com"].deviceID in ["0x74a1", "0x74a9", "0x74b5", "0x74bd"] && ` +
+			want: `has(device.attributes["gpu.amd.com"].deviceID) && device.attributes["gpu.amd.com"].deviceID.lowerAscii() in ["0x74a1", "0x74a9", "0x74b5", "0x74bd", "74a1", "74a9", "74b5", "74bd"] && ` +
 				`has(device.attributes["gpu.amd.com"].partitionProfile) && device.attributes["gpu.amd.com"].partitionProfile == "cpx_nps4"`,
 		},
 		{
 			name: "any partition of any model", spec: gpu("GPU", 2, "partitioned"), wantCount: 2,
-			want: `device.attributes["gpu.amd.com"].type == "amdgpu-partition"`,
+			want: `has(device.attributes["gpu.amd.com"].type) && device.attributes["gpu.amd.com"].type == "amdgpu-partition"`,
 		},
 	}
 	for _, tt := range tests {

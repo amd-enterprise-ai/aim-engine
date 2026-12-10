@@ -202,32 +202,36 @@ func NewDRAClaimRequest(spec aimv1alpha2.AIMProfileSpecCommon, resolvedResources
 	}, true
 }
 
-// celSelector expresses matchesDevice in CEL. Device IDs are published
-// lower-case with a 0x prefix. GPUs that cannot be partitioned publish no
-// partitionProfile, so reading it is guarded by has().
+// celSelector expresses matchesDevice in CEL. Reading a missing attribute is
+// an error that fails the claim's allocation rather than skipping the device,
+// so every read is guarded by has(). Like the node inventory, it accepts
+// device IDs in any case, with or without a 0x prefix.
 func (r *draRequirement) celSelector() string {
 	attr := func(name string) string {
 		return fmt.Sprintf("device.attributes[%q].%s", constants.AMDGPUDRADriverName, name)
 	}
+	equals := func(name, value string) string {
+		return fmt.Sprintf("has(%s) && %s == %q", attr(name), attr(name), value)
+	}
 	var terms []string
 	if r.deviceIDs != nil {
-		ids := make([]string, 0, len(r.deviceIDs))
+		ids := make([]string, 0, 2*len(r.deviceIDs))
 		for id := range r.deviceIDs {
-			ids = append(ids, strconv.Quote("0x"+id))
+			ids = append(ids, strconv.Quote(id), strconv.Quote("0x"+id))
 		}
 		sort.Strings(ids)
-		terms = append(terms, fmt.Sprintf("%s in [%s]", attr("deviceID"), strings.Join(ids, ", ")))
+		terms = append(terms, fmt.Sprintf("has(%s) && %s.lowerAscii() in [%s]",
+			attr("deviceID"), attr("deviceID"), strings.Join(ids, ", ")))
 	}
 	switch r.partitioning {
 	case "", PartitioningModeUnpartitioned:
-		terms = append(terms, fmt.Sprintf("%s == %q", attr("type"), DRADeviceTypeGPU),
+		terms = append(terms, equals("type", DRADeviceTypeGPU),
 			fmt.Sprintf("(!has(%s) || %s in [\"\", %q])",
 				attr("partitionProfile"), attr("partitionProfile"), DRAUnpartitionedProfile))
 	case PartitioningModePartitioned:
-		terms = append(terms, fmt.Sprintf("%s == %q", attr("type"), DRADeviceTypePartition))
+		terms = append(terms, equals("type", DRADeviceTypePartition))
 	default:
-		terms = append(terms, fmt.Sprintf("has(%s) && %s == %q",
-			attr("partitionProfile"), attr("partitionProfile"), draPartitionProfile(r.partitioning)))
+		terms = append(terms, equals("partitionProfile", draPartitionProfile(r.partitioning)))
 	}
 	return strings.Join(terms, " && ")
 }
