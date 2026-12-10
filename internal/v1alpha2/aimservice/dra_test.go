@@ -560,7 +560,7 @@ func TestAutoKeepsRunningDevicePluginServiceOnMappedDRANode(t *testing.T) {
 	profile := &aimv1alpha2.AIMClusterProfile{ObjectMeta: metav1.ObjectMeta{Name: testClusterProfileName}}
 	c, _ := newProfileRuntimePipelineFixture(t, service, profile, node, slice, class)
 
-	inventory, err := aimprofile.ListNodeInventory(context.Background(), c)
+	inventory, err := aimprofile.ListNodeInventory(context.Background(), c, true)
 	if err != nil {
 		t.Fatal(err)
 	}
