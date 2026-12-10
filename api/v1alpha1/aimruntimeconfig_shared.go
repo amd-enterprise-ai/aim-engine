@@ -173,6 +173,13 @@ type AIMServiceRuntimeConfig struct {
 	// +optional
 	PodMetricsCollector *AIMPodMetricsCollectorConfig `json:"podMetricsCollector,omitempty"`
 
+	// AcceleratorAllocation selects how inference pods request GPUs: as
+	// device-plugin resources such as amd.com/gpu, or through Dynamic Resource
+	// Allocation (DRA). Services served as an LLMInferenceService use the
+	// device plugin.
+	// +optional
+	AcceleratorAllocation *AIMAcceleratorAllocationConfig `json:"acceleratorAllocation,omitempty"`
+
 	// Tolerations for inference pods. Runtime config lists also apply to the
 	// model download and discovery Jobs. An AIMService's list replaces the
 	// runtime config's, a namespace config's replaces the cluster's, and an
@@ -252,6 +259,38 @@ type AIMPodMetricsCollectorConfig struct {
 	// LLMInferenceService-served services always use AIMEngine.
 	// +optional
 	Provider AIMPodMetricsCollectorProvider `json:"provider,omitempty"`
+}
+
+// AcceleratorAllocationMode is how inference pods request GPUs.
+// +kubebuilder:validation:Enum=Auto;DRA;DevicePlugin
+type AcceleratorAllocationMode string
+
+const (
+	// AcceleratorAllocationAuto uses the device plugin when a device-plugin
+	// node has the profile's GPUs, and DRA when only nodes with the AMD GPU
+	// DRA driver have them. A service that already runs keeps its mode while
+	// that mode has nodes, for two minutes after it has none, and while its
+	// pods hold GPUs through it. Services that request amd.com/gpu in
+	// spec.resources use the device plugin. Auto
+	// decides per profile: profile selection doesn't prefer profiles with
+	// device-plugin nodes.
+	AcceleratorAllocationAuto AcceleratorAllocationMode = "Auto"
+	// AcceleratorAllocationDRA requests GPUs through ResourceClaims for the
+	// AMD GPU DRA driver. Experimental. Only services with an AMD GPU profile
+	// that sets an accelerator vendor, model or count, served as an
+	// InferenceService and not requesting amd.com/gpu in spec.resources,
+	// support it; from a runtime config, other services use the device plugin.
+	AcceleratorAllocationDRA AcceleratorAllocationMode = "DRA"
+	// AcceleratorAllocationDevicePlugin requests GPUs as device-plugin
+	// resources such as amd.com/gpu.
+	AcceleratorAllocationDevicePlugin AcceleratorAllocationMode = "DevicePlugin"
+)
+
+// AIMAcceleratorAllocationConfig selects how inference pods request GPUs.
+type AIMAcceleratorAllocationConfig struct {
+	// Mode is Auto (the default), DRA or DevicePlugin.
+	// +optional
+	Mode AcceleratorAllocationMode `json:"mode,omitempty"`
 }
 
 type AIMModelConfig struct {
