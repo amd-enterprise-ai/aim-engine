@@ -116,13 +116,24 @@ type allocationInput struct {
 	now          time.Time
 }
 
-// switchAt is when Auto may move a service whose mode has no node: after
-// allocationSwitchDelay, counted from now if the service doesn't report it yet.
-func (in allocationInput) switchAt() time.Time {
-	if in.noNodesSince == nil {
-		return in.now.Add(allocationSwitchDelay)
+// switchAt is when Auto moves a service whose mode has no node to mode to:
+// allocationSwitchDelay after the service started reporting it, or nil when
+// the move is due. A service whose status already records mode to has
+// decided to move; it moves on without waiting again, although its
+// ProfileReady condition no longer reports NoNodesForAllocation once to has
+// nodes, until its InferenceService has rolled out with the new mode.
+func (in allocationInput) switchAt(to aimv1alpha1.AcceleratorAllocationMode) *metav1.Time {
+	if in.service != nil && in.service.Status.AcceleratorAllocation == to {
+		return nil
 	}
-	return in.noNodesSince.Add(allocationSwitchDelay)
+	since := in.now
+	if in.noNodesSince != nil {
+		since = in.noNodesSince.Time
+	}
+	if at := since.Add(allocationSwitchDelay); in.now.Before(at) {
+		return &metav1.Time{Time: at}
+	}
+	return nil
 }
 
 // decideAllocation resolves the allocation mode of a service with a GPU
@@ -139,7 +150,7 @@ func (in allocationInput) switchAt() time.Time {
 // and the DRA driver don't see each other's allocations, so the new pods
 // could get the GPUs the old pods still use. Without such pods, for example
 // when scaled to zero, it keeps its mode until the mode has had no node for
-// allocationSwitchDelay.
+// allocationSwitchDelay, and doesn't wait again while it moves.
 //
 // Services served as an LLMInferenceService use the device plugin: the
 // LLMInferenceServiceConfig projection requests amd.com/gpu. So do services
@@ -218,8 +229,8 @@ func decideAllocation(in allocationInput) allocationDecision {
 			keep.heldByPods = true
 			return keep
 		}
-		if switchAt := in.switchAt(); in.now.Before(switchAt) {
-			keep.switchAt = &metav1.Time{Time: switchAt}
+		if switchAt := in.switchAt(other.mode); switchAt != nil {
+			keep.switchAt = switchAt
 			return keep
 		}
 	}

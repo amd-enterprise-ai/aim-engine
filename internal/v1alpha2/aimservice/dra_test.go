@@ -120,8 +120,10 @@ func TestDecideAllocation(t *testing.T) {
 		// noNodesFor is how long the service has reported that its mode has
 		// no node; zero when it doesn't report that.
 		noNodesFor time.Duration
-		want       aimv1alpha1.AcceleratorAllocationMode
-		wantHeld   bool
+		// decided is the mode the service's status records.
+		decided  aimv1alpha1.AcceleratorAllocationMode
+		want     aimv1alpha1.AcceleratorAllocationMode
+		wantHeld bool
 		// wantSwitchIn is how long Auto keeps the mode before it moves the
 		// service; zero when it isn't waiting to move.
 		wantSwitchIn  time.Duration
@@ -208,6 +210,11 @@ func TestDecideAllocation(t *testing.T) {
 		{
 			name: "Auto moves a scaled-to-zero service once its mode has had no node for the delay", spec: amd,
 			status: profileStatusWith(0, 2), existing: devicePluginISVC, noNodesFor: allocationSwitchDelay,
+			want: aimv1alpha1.AcceleratorAllocationDRA,
+		},
+		{
+			name: "Auto doesn't wait again while a service that decided to move rolls out", spec: amd,
+			status: profileStatusWith(0, 2), existing: devicePluginISVC, decided: aimv1alpha1.AcceleratorAllocationDRA,
 			want: aimv1alpha1.AcceleratorAllocationDRA,
 		},
 		{
@@ -304,6 +311,7 @@ func TestDecideAllocation(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			service := &aimv1alpha2.AIMService{}
 			service.Spec.Resources = tt.resources
+			service.Status.AcceleratorAllocation = tt.decided
 			if tt.serviceMode != "" {
 				service.Spec.AcceleratorAllocation = withAllocationMode(tt.serviceMode)
 			}
@@ -1026,4 +1034,22 @@ func TestAutoKeepsTheModeWhileItsPodsHoldGPUs(t *testing.T) {
 	if obs := compose(); obs.allocation.mode != aimv1alpha1.AcceleratorAllocationDRA {
 		t.Errorf("allocation after the switch delay = %q, want DRA", obs.allocation.mode)
 	}
+
+	// The move takes more than one reconcile, and ProfileReady stops
+	// reporting NoNodesForAllocation once the service has decided on DRA,
+	// which has a node. The service must not wait again.
+	runProfileServicePipelineCycle(t, ctx, pipeline, getProfileServiceForTest(t, ctx, c, serviceKey))
+	service = getProfileServiceForTest(t, ctx, c, serviceKey)
+	if service.Status.AcceleratorAllocation != aimv1alpha1.AcceleratorAllocationDRA {
+		t.Fatalf("status.acceleratorAllocation = %q, want DRA", service.Status.AcceleratorAllocation)
+	}
+	meta.RemoveStatusCondition(&service.Status.Conditions, profileReadyCondition)
+	if err := c.Status().Update(ctx, service); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		runProfileServicePipelineCycle(t, ctx, pipeline, getProfileServiceForTest(t, ctx, c, serviceKey))
+	}
+	draRuntime := serving.DRARuntimeName(testClusterProfileName, profile.Spec.AIMProfileSpecCommon)
+	assertInferenceServiceRuntime(t, getObjectForTest(t, ctx, c, isvcKey, &servingv1beta1.InferenceService{}), draRuntime)
 }
