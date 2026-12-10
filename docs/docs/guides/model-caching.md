@@ -57,7 +57,7 @@ For HuggingFace models (`hf://` sources), AIM Engine tries download protocols in
 | Protocol | Description |
 |----------|-------------|
 | `XET` | XetHub protocol (fastest for large models) |
-| `HF_TRANSFER` | HuggingFace Transfer (optimized multi-part download) |
+| `HF_TRANSFER` | Accepted for compatibility; downloads over standard HTTP because `huggingface_hub` no longer uses `hf_transfer` |
 | `HTTP` | Standard HTTP download (slowest, most compatible) |
 
 The default order is `XET,HF_TRANSFER`. If a protocol fails, the downloader cleans up incomplete files and tries the next one.

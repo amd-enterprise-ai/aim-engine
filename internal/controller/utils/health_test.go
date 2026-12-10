@@ -401,6 +401,12 @@ func TestCategorizeErrorFromLogs(t *testing.T) {
 			expected: errorCategoryAuth,
 		},
 		{
+			name: "HF gated repo without token (huggingface_hub 2.x) -> auth",
+			logs: "Fetching 13 files: 0%\n\x1b[1m\x1b[31mError: Access denied. " +
+				"Model 'meta-llama/Llama-3.2-1B-Instruct' requires approval.\x1b[0m\n",
+			expected: errorCategoryAuth,
+		},
+		{
 			name:     "HF restricted model -> auth",
 			logs:     "Access to model meta-llama/Llama-3.2-1B is restricted. You must be authenticated.",
 			expected: errorCategoryAuth,
