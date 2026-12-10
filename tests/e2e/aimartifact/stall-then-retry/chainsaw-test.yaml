@@ -2,6 +2,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: stall-then-retry
+  labels:
+    real-pods: required
 spec:
   description: >
     Verify the progress monitor survives a stall-kill and continues to

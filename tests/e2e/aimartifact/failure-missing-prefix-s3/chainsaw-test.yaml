@@ -2,6 +2,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: failure-missing-prefix-s3
+  labels:
+    real-pods: required
 spec:
   description: >
     A valid, non-empty bucket but a prefix with no objects. Unlike a missing

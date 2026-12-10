@@ -2,6 +2,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: du-hang-warning
+  labels:
+    real-pods: required
 spec:
   description: >
     Verify the progress monitor's stuck-filesystem guard. The `du` size

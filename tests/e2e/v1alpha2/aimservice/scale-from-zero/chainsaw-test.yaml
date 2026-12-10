@@ -16,6 +16,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: v1alpha2-aimservice-scale-from-zero
+  labels:
+    real-pods: required
 spec:
   timeouts:
     # KEDA cooldown, HPA reconciliation and the gateway metrics pipeline make

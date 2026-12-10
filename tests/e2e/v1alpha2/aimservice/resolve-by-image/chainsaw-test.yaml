@@ -18,6 +18,7 @@ metadata:
   name: v1alpha2-aimservice-resolve-by-image
   labels:
     hf-access: live
+    real-pods: required
 spec:
   description: |
     Authors an AIMService with spec.model.image, then asserts the v1alpha2

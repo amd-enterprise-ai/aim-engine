@@ -1,0 +1,25 @@
+# Kind cluster for the KWOK workload lane: one real node for the platform
+# (operator, KServe, Envoy Gateway, cert-manager, Zot, NFS) and KWOK nodes for
+# the workloads of the tests (hack/fakegpu/kind-workers.yaml).
+#
+# The KWOK nodes stand in for the two labelled workers of hack/kind/config.yaml
+# and carry the same accelerator labels, so profile node matching behaves as on
+# the regular kind cluster. They are tainted kwok.x-k8s.io/node=fake:NoSchedule,
+# so platform pods stay on the real node.
+#
+# PodNodeSelector and PodTolerationRestriction apply the node selector and
+# toleration annotations that tests/chainsaw/config/kind-kwok.yaml puts on every
+# test namespace, so every pod of a test lands on a KWOK node without changes to
+# the test. ExtendedResourceToleration is kept from hack/kind/config.yaml.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+name: aim-engine-kwok
+kubeadmConfigPatches:
+  - |
+    apiVersion: kubeadm.k8s.io/v1beta3
+    kind: ClusterConfiguration
+    apiServer:
+      extraArgs:
+        enable-admission-plugins: NodeRestriction,ExtendedResourceToleration,PodNodeSelector,PodTolerationRestriction
+nodes:
+  - role: control-plane

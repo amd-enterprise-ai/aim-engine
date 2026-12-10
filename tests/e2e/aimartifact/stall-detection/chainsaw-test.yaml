@@ -2,6 +2,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: failure-stall-detection
+  labels:
+    real-pods: required
 spec:
   description: Test that download stall detection kills hung downloads
   timeouts:

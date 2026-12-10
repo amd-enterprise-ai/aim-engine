@@ -5,6 +5,7 @@ metadata:
   labels:
     requires: external-network
     hf-access: live
+    real-pods: required
 spec:
   description: >
     Verifies that downloadFilter.exclude skips subdirectory files in both
