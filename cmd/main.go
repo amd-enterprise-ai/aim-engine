@@ -523,6 +523,7 @@ func cacheOptions(draAPIServed bool) cache.Options {
 		byObject[&resourcev1.ResourceSlice{}] = cache.ByObject{
 			Field: fields.OneTermEqualSelector(resourcev1.ResourceSliceSelectorDriver, constants.AMDGPUDRADriverName),
 		}
+		byObject[&resourcev1.ResourceClaimTemplate{}] = cache.ByObject{Label: managedByAIM}
 	}
 	return cache.Options{ByObject: byObject}
 }
