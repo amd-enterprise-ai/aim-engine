@@ -631,9 +631,16 @@ func (obs ServiceObservation) getProfileRuntimeHealth() controllerutils.Componen
 	return health
 }
 
+const (
+	profileComponent = "Profile"
+	// profileReadyCondition is the condition the framework writes for
+	// profileComponent.
+	profileReadyCondition = profileComponent + controllerutils.ComponentConditionSuffix
+)
+
 func (obs ServiceObservation) getProfileHealth() controllerutils.ComponentHealth {
 	health := controllerutils.ComponentHealth{
-		Component:      "Profile",
+		Component:      profileComponent,
 		DependencyType: controllerutils.DependencyTypeUpstream,
 	}
 
@@ -1061,7 +1068,7 @@ func (r *ProfileServiceReconciler) ComposeState(
 		obs.profileCacheReady = fetch.profileCache.Value.Status.Status == constants.AIMStatusReady
 	}
 
-	decideServiceAllocation(&obs)
+	decideServiceAllocation(&obs, time.Now())
 	composeAllocation(&obs)
 	r.composeDerivedNames(ctx, &obs)
 	r.composeProfileRuntimeProjection(&obs)
@@ -1430,6 +1437,9 @@ func (r *ProfileServiceReconciler) PlanResources(
 		time.Now(),
 	); requeueAfter > 0 {
 		planResult.RequestRequeueAfter(requeueAfter)
+	}
+	if switchAt := obs.allocation.switchAt; switchAt != nil {
+		planResult.RequestRequeueAfter(time.Until(switchAt.Time))
 	}
 
 	if obs.configErr != nil {

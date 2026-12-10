@@ -269,8 +269,9 @@ const (
 	// AcceleratorAllocationAuto uses the device plugin when a device-plugin
 	// node has the profile's GPUs, and DRA when only nodes with the AMD GPU
 	// DRA driver have them. A service that already runs keeps its mode while
-	// that mode has nodes, and while its pods hold GPUs through it. Services
-	// that request amd.com/gpu in spec.resources use the device plugin. Auto
+	// that mode has nodes, for two minutes after it has none, and while its
+	// pods hold GPUs through it. Services that request amd.com/gpu in
+	// spec.resources use the device plugin. Auto
 	// decides per profile: profile selection doesn't prefer profiles with
 	// device-plugin nodes.
 	AcceleratorAllocationAuto AcceleratorAllocationMode = "Auto"

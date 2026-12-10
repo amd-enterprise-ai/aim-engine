@@ -26,6 +26,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	kservev1alpha1 "github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	servingv1beta1 "github.com/kserve/kserve/pkg/apis/serving/v1beta1"
@@ -49,6 +50,13 @@ import (
 // draClaimName names the GPU claim in the pod spec and its device request.
 const draClaimName = "gpus"
 
+// allocationSwitchDelay is how long Auto keeps a running service's mode after
+// that mode has no node left, before it moves the service to the other mode.
+// It rides out a device plugin or DRA driver restart, during which a node
+// briefly reports no GPUs: a move would stick, because a service keeps a mode
+// that has nodes.
+const allocationSwitchDelay = 2 * time.Minute
+
 // allocationDecision is how a service's inference pods request GPUs.
 type allocationDecision struct {
 	// mode is DRA or DevicePlugin; empty when the profile needs no GPUs.
@@ -58,6 +66,9 @@ type allocationDecision struct {
 	// heldByPods is set when Auto keeps a mode without nodes because pods of
 	// the service still hold GPUs through it.
 	heldByPods bool
+	// switchAt is set when Auto keeps a mode without nodes until
+	// allocationSwitchDelay has passed, and is when the service moves.
+	switchAt *metav1.Time
 	// draSupported is set when the service can use DRA allocation with this
 	// profile.
 	draSupported bool
@@ -99,6 +110,10 @@ type allocationInput struct {
 	// listed.
 	pods          *corev1.PodList
 	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon
+	// noNodesSince is when the service started reporting that its mode has
+	// no node; nil when it doesn't report that.
+	noNodesSince *metav1.Time
+	now          time.Time
 }
 
 // decideAllocation resolves the allocation mode of a service with a GPU
@@ -113,7 +128,9 @@ type allocationInput struct {
 // so adding DRA nodes never restarts a running service. It also keeps its
 // mode while one of its pods still holds GPUs through it: the device plugin
 // and the DRA driver don't see each other's allocations, so the new pods
-// could get the GPUs the old pods still use.
+// could get the GPUs the old pods still use. Without such pods, for example
+// when scaled to zero, it keeps its mode until the mode has had no node for
+// allocationSwitchDelay.
 //
 // Services served as an LLMInferenceService use the device plugin: the
 // LLMInferenceServiceConfig projection requests amd.com/gpu. So do services
@@ -190,6 +207,14 @@ func decideAllocation(in allocationInput) allocationDecision {
 		}
 		if in.pods == nil || podsHoldGPUs(in.pods, keep.dra()) {
 			keep.heldByPods = true
+			return keep
+		}
+		since := in.now
+		if in.noNodesSince != nil {
+			since = in.noNodesSince.Time
+		}
+		if switchAt := since.Add(allocationSwitchDelay); in.now.Before(switchAt) {
+			keep.switchAt = &metav1.Time{Time: switchAt}
 			return keep
 		}
 	}
@@ -281,14 +306,17 @@ func noNodesForAllocationMessage(
 	}
 	message := fmt.Sprintf("No node can serve profile %s with %s%s allocation (device-plugin nodes: %d, DRA nodes: %d)",
 		profileName, with, decision.mode, devicePlugin, dra)
+	other := aimv1alpha1.AcceleratorAllocationDRA
+	if decision.dra() {
+		other = aimv1alpha1.AcceleratorAllocationDevicePlugin
+	}
 	switch {
 	case decision.heldByPods:
-		other := aimv1alpha1.AcceleratorAllocationDRA
-		if decision.dra() {
-			other = aimv1alpha1.AcceleratorAllocationDevicePlugin
-		}
 		message += fmt.Sprintf("; the service moves to %s allocation once its %s pods have stopped, "+
 			"because the other allocator could hand out the GPUs they hold", other, decision.mode)
+	case decision.switchAt != nil:
+		message += fmt.Sprintf("; the service moves to %s allocation at %s unless a %s node can serve it by then",
+			other, decision.switchAt.UTC().Format(time.RFC3339), decision.mode)
 	case decision.dra() && devicePlugin > 0:
 		message += "; set acceleratorAllocation.mode to DevicePlugin to use the device-plugin nodes"
 	case !decision.dra() && dra > 0 && decision.draSupported:
@@ -373,10 +401,22 @@ func fetchProfileRuntime(ctx context.Context, c client.Client, namespace, name s
 	}
 }
 
+// noNodesForAllocationSince is when the service's ProfileReady condition
+// started reporting NoNodesForAllocation. The condition keeps its transition
+// time while status and reason stay the same.
+func noNodesForAllocationSince(service *aimv1alpha2.AIMService) *metav1.Time {
+	cond := meta.FindStatusCondition(service.Status.Conditions, profileReadyCondition)
+	if cond == nil || cond.Status != metav1.ConditionFalse ||
+		cond.Reason != aimv1alpha1.AIMServiceReasonNoNodesForAllocation {
+		return nil
+	}
+	return &cond.LastTransitionTime
+}
+
 // decideServiceAllocation decides the allocation mode for the profile the
 // service runs, after any profileOverrides overlay has been resolved. A DRA
 // service uses the profile's DRA ServingRuntime projection.
-func decideServiceAllocation(obs *ServiceObservation) {
+func decideServiceAllocation(obs *ServiceObservation, now time.Time) {
 	if obs.resolvedProfileSpec == nil {
 		return
 	}
@@ -404,6 +444,8 @@ func decideServiceAllocation(obs *ServiceObservation) {
 		existing:      existing,
 		pods:          pods,
 		runtimeConfig: obs.mergedRuntimeConfig.Value,
+		noNodesSince:  noNodesForAllocationSince(obs.service),
+		now:           now,
 	})
 
 	if obs.allocation.dra() && obs.allocation.err == nil {

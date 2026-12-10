@@ -1,7 +1,8 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
 #
 # An Auto-mode AIMService keeps its allocation mode while its pod holds GPUs
-# through it, and moves once the pod is gone. The device plugin and the DRA
+# through it, and moves once the pod is gone and its mode has had no node for
+# two minutes, which the earlier steps already count. The device plugin and the DRA
 # driver don't see each other's allocations, so a DRA claim made while the
 # device-plugin pod runs could get the GPU that pod holds.
 #

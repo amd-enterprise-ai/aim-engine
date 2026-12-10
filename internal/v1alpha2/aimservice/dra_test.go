@@ -27,12 +27,14 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	servingv1beta1 "github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -111,12 +113,18 @@ func TestDecideAllocation(t *testing.T) {
 		status      *aimv1alpha2.AIMProfileStatus
 		existing    *servingv1beta1.InferenceService
 		// pods default to an empty list; podsUnknown passes nil.
-		pods          *corev1.PodList
-		podsUnknown   bool
-		servesLLM     bool
-		resources     *corev1.ResourceRequirements
-		want          aimv1alpha1.AcceleratorAllocationMode
-		wantHeld      bool
+		pods        *corev1.PodList
+		podsUnknown bool
+		servesLLM   bool
+		resources   *corev1.ResourceRequirements
+		// noNodesFor is how long the service has reported that its mode has
+		// no node; zero when it doesn't report that.
+		noNodesFor time.Duration
+		want       aimv1alpha1.AcceleratorAllocationMode
+		wantHeld   bool
+		// wantSwitchIn is how long Auto keeps the mode before it moves the
+		// service; zero when it isn't waiting to move.
+		wantSwitchIn  time.Duration
 		wantErrSubstr string
 	}{
 		{name: "CPU profiles need no allocation", spec: cpu, status: profileStatusWith(1, 1), want: ""},
@@ -164,11 +172,13 @@ func TestDecideAllocation(t *testing.T) {
 		},
 		{
 			name: "Auto moves a DRA service whose DRA nodes are gone", spec: amd,
-			status: profileStatusWith(2, 0), existing: draISVC, want: aimv1alpha1.AcceleratorAllocationDevicePlugin,
+			status: profileStatusWith(2, 0), existing: draISVC, noNodesFor: allocationSwitchDelay,
+			want: aimv1alpha1.AcceleratorAllocationDevicePlugin,
 		},
 		{
 			name: "Auto moves a device-plugin service whose device-plugin nodes are gone", spec: amd,
-			status: profileStatusWith(0, 2), existing: devicePluginISVC, want: aimv1alpha1.AcceleratorAllocationDRA,
+			status: profileStatusWith(0, 2), existing: devicePluginISVC, noNodesFor: allocationSwitchDelay,
+			want: aimv1alpha1.AcceleratorAllocationDRA,
 		},
 		{
 			name: "Auto keeps the device plugin while a device-plugin pod holds GPUs", spec: amd,
@@ -181,6 +191,31 @@ func TestDecideAllocation(t *testing.T) {
 			want: aimv1alpha1.AcceleratorAllocationDRA, wantHeld: true,
 		},
 		{
+			name: "Auto waits before moving a scaled-to-zero device-plugin service", spec: amd,
+			status: profileStatusWith(0, 2), existing: devicePluginISVC,
+			want: aimv1alpha1.AcceleratorAllocationDevicePlugin, wantSwitchIn: allocationSwitchDelay,
+		},
+		{
+			name: "Auto waits before moving a scaled-to-zero DRA service", spec: amd,
+			status: profileStatusWith(2, 0), existing: draISVC,
+			want: aimv1alpha1.AcceleratorAllocationDRA, wantSwitchIn: allocationSwitchDelay,
+		},
+		{
+			name: "Auto counts the wait from when the service first had no node", spec: amd,
+			status: profileStatusWith(0, 2), existing: devicePluginISVC, noNodesFor: time.Minute,
+			want: aimv1alpha1.AcceleratorAllocationDevicePlugin, wantSwitchIn: allocationSwitchDelay - time.Minute,
+		},
+		{
+			name: "Auto moves a scaled-to-zero service once its mode has had no node for the delay", spec: amd,
+			status: profileStatusWith(0, 2), existing: devicePluginISVC, noNodesFor: allocationSwitchDelay,
+			want: aimv1alpha1.AcceleratorAllocationDRA,
+		},
+		{
+			name: "Auto keeps the device plugin while a pod holds GPUs, even after the delay", spec: amd,
+			status: profileStatusWith(0, 2), existing: devicePluginISVC, pods: pods("node-a", corev1.PodRunning, false),
+			noNodesFor: 2 * allocationSwitchDelay, want: aimv1alpha1.AcceleratorAllocationDevicePlugin, wantHeld: true,
+		},
+		{
 			name: "Auto keeps the running mode while its pods are unknown", spec: amd,
 			status: profileStatusWith(0, 2), existing: devicePluginISVC, podsUnknown: true,
 			want: aimv1alpha1.AcceleratorAllocationDevicePlugin, wantHeld: true,
@@ -188,17 +223,20 @@ func TestDecideAllocation(t *testing.T) {
 		{
 			name: "Auto moves past an unscheduled device-plugin pod", spec: amd,
 			status: profileStatusWith(0, 2), existing: devicePluginISVC, pods: pods("", corev1.PodPending, false),
-			want: aimv1alpha1.AcceleratorAllocationDRA,
+			noNodesFor: allocationSwitchDelay,
+			want:       aimv1alpha1.AcceleratorAllocationDRA,
 		},
 		{
 			name: "Auto moves past a failed device-plugin pod", spec: amd,
 			status: profileStatusWith(0, 2), existing: devicePluginISVC, pods: pods("node-a", corev1.PodFailed, false),
-			want: aimv1alpha1.AcceleratorAllocationDRA,
+			noNodesFor: allocationSwitchDelay,
+			want:       aimv1alpha1.AcceleratorAllocationDRA,
 		},
 		{
 			name: "Auto moves past pods of the other mode", spec: amd,
 			status: profileStatusWith(0, 2), existing: devicePluginISVC, pods: pods("node-a", corev1.PodRunning, true),
-			want: aimv1alpha1.AcceleratorAllocationDRA,
+			noNodesFor: allocationSwitchDelay,
+			want:       aimv1alpha1.AcceleratorAllocationDRA,
 		},
 		{
 			name: "Auto decides afresh for a service that moves to another profile", spec: amd,
@@ -278,6 +316,11 @@ func TestDecideAllocation(t *testing.T) {
 			if pods == nil && !tt.podsUnknown {
 				pods = &corev1.PodList{}
 			}
+			now := time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC)
+			var noNodesSince *metav1.Time
+			if tt.noNodesFor > 0 {
+				noNodesSince = &metav1.Time{Time: now.Add(-tt.noNodesFor)}
+			}
 			got := decideAllocation(allocationInput{
 				service:       service,
 				servesLLM:     tt.servesLLM,
@@ -287,6 +330,8 @@ func TestDecideAllocation(t *testing.T) {
 				existing:      tt.existing,
 				pods:          pods,
 				runtimeConfig: runtimeConfig,
+				noNodesSince:  noNodesSince,
+				now:           now,
 			})
 			if got.mode != tt.want {
 				t.Errorf("mode = %q, want %q", got.mode, tt.want)
@@ -294,10 +339,53 @@ func TestDecideAllocation(t *testing.T) {
 			if got.heldByPods != tt.wantHeld {
 				t.Errorf("heldByPods = %v, want %v", got.heldByPods, tt.wantHeld)
 			}
+			switch {
+			case tt.wantSwitchIn == 0 && got.switchAt != nil:
+				t.Errorf("switchAt = %v, want no pending move", got.switchAt)
+			case tt.wantSwitchIn > 0 && (got.switchAt == nil || !got.switchAt.Time.Equal(now.Add(tt.wantSwitchIn))):
+				t.Errorf("switchAt = %v, want %v", got.switchAt, now.Add(tt.wantSwitchIn))
+			}
 			if (got.err != nil) != (tt.wantErrSubstr != "") || (got.err != nil && !strings.Contains(got.err.Error(), tt.wantErrSubstr)) {
 				t.Errorf("err = %v, want one containing %q", got.err, tt.wantErrSubstr)
 			}
 		})
+	}
+}
+
+func TestNoNodesForAllocationSince(t *testing.T) {
+	since := metav1.NewTime(time.Date(2026, 12, 10, 9, 0, 0, 0, time.UTC))
+	withCondition := func(status metav1.ConditionStatus, reason string) *aimv1alpha2.AIMService {
+		service := &aimv1alpha2.AIMService{}
+		service.Status.Conditions = []metav1.Condition{{
+			Type: profileReadyCondition, Status: status, Reason: reason, LastTransitionTime: since,
+		}}
+		return service
+	}
+	if got := noNodesForAllocationSince(withCondition(metav1.ConditionFalse, aimv1alpha1.AIMServiceReasonNoNodesForAllocation)); got == nil || !got.Equal(&since) {
+		t.Errorf("NoNodesForAllocation: got %v, want %v", got, since)
+	}
+	for name, service := range map[string]*aimv1alpha2.AIMService{
+		"no condition":       {},
+		"profile ready":      withCondition(metav1.ConditionTrue, aimv1alpha1.AIMServiceReasonProfileResolved),
+		"another reason":     withCondition(metav1.ConditionFalse, aimv1alpha1.AIMServiceReasonProfileNotReady),
+		"unknown, same name": withCondition(metav1.ConditionUnknown, aimv1alpha1.AIMServiceReasonNoNodesForAllocation),
+	} {
+		if got := noNodesForAllocationSince(service); got != nil {
+			t.Errorf("%s: got %v, want nil", name, got)
+		}
+	}
+}
+
+func TestNoNodesForAllocationMessageNamesTheMove(t *testing.T) {
+	switchAt := metav1.NewTime(time.Date(2026, 12, 10, 9, 2, 0, 0, time.UTC))
+	decision := allocationDecision{mode: aimv1alpha1.AcceleratorAllocationDevicePlugin, draSupported: true, switchAt: &switchAt}
+	got := noNodesForAllocationMessage("profile", decision, &aimv1alpha2.AIMProfileMatchingNodes{DRA: 1}, false)
+	want := "the service moves to DRA allocation at 2026-12-10T09:02:00Z unless a DevicePlugin node can serve it by then"
+	if !strings.Contains(got, want) {
+		t.Errorf("message = %q, want it to contain %q", got, want)
+	}
+	if strings.Contains(got, "set acceleratorAllocation.mode") {
+		t.Errorf("message = %q, want no mode hint while the service is about to move", got)
 	}
 }
 
@@ -904,7 +992,38 @@ func TestAutoKeepsTheModeWhileItsPodsHoldGPUs(t *testing.T) {
 	if err := c.Delete(ctx, pod); err != nil {
 		t.Fatal(err)
 	}
+	obs = compose()
+	if obs.allocation.mode != aimv1alpha1.AcceleratorAllocationDevicePlugin || obs.allocation.switchAt == nil {
+		t.Fatalf("allocation after the pod stopped = %+v, want DevicePlugin until the switch delay has passed", obs.allocation)
+	}
+	if plan := pipeline.Reconciler.PlanResources(ctx, controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{}, obs); plan.RequeueAfter <= 0 ||
+		plan.RequeueAfter > allocationSwitchDelay {
+		t.Errorf("RequeueAfter = %v, want the rest of the %v switch delay", plan.RequeueAfter, allocationSwitchDelay)
+	}
+
+	// The wait counts from when ProfileReady first reported
+	// NoNodesForAllocation, here while the pod held its GPUs. This fixture
+	// doesn't write component conditions, so the test writes it.
+	reportNoNodesSince := func(since time.Time) {
+		t.Helper()
+		service := getProfileServiceForTest(t, ctx, c, serviceKey)
+		meta.RemoveStatusCondition(&service.Status.Conditions, profileReadyCondition)
+		meta.SetStatusCondition(&service.Status.Conditions, metav1.Condition{
+			Type:               profileReadyCondition,
+			Status:             metav1.ConditionFalse,
+			Reason:             aimv1alpha1.AIMServiceReasonNoNodesForAllocation,
+			LastTransitionTime: metav1.NewTime(since),
+		})
+		if err := c.Status().Update(ctx, service); err != nil {
+			t.Fatal(err)
+		}
+	}
+	reportNoNodesSince(time.Now().Add(-allocationSwitchDelay / 2))
+	if obs := compose(); obs.allocation.mode != aimv1alpha1.AcceleratorAllocationDevicePlugin {
+		t.Errorf("allocation within the switch delay = %q, want DevicePlugin", obs.allocation.mode)
+	}
+	reportNoNodesSince(time.Now().Add(-allocationSwitchDelay))
 	if obs := compose(); obs.allocation.mode != aimv1alpha1.AcceleratorAllocationDRA {
-		t.Errorf("allocation after the pod stopped = %q, want DRA", obs.allocation.mode)
+		t.Errorf("allocation after the switch delay = %q, want DRA", obs.allocation.mode)
 	}
 }
