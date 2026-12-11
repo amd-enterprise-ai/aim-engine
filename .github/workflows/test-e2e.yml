@@ -785,6 +785,25 @@ jobs:
           HF_TOKEN: ${{ secrets.HF_TOKEN }}
         run: mise exec -- make test-chainsaw-kind-kwok
 
+      # Request latency histograms of the API server and etcd over the whole run,
+      # to size chainsaw parallelism against how close the cluster gets to overload.
+      - name: Capture API server metrics
+        if: always()
+        run: |
+          mkdir -p .tmp/apiserver-metrics
+          kubectl get --raw /metrics 2>&1 \
+            | grep -E '^(apiserver_request_duration_seconds|apiserver_flowcontrol_(request_wait_duration_seconds|rejected_requests_total|current_inqueue_requests)|etcd_request_duration_seconds)' \
+            > .tmp/apiserver-metrics/apiserver.txt || true
+
+      - name: Upload API server metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apiserver-metrics-${{ github.run_id }}-${{ github.run_attempt }}-kwok-workloads
+          path: .tmp/apiserver-metrics/
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Upload Chainsaw report
         if: always()
         uses: actions/upload-artifact@v4

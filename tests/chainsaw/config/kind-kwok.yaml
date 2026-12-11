@@ -1,5 +1,7 @@
 # Chainsaw configuration for the KWOK workload lane (hack/kind/config-kwok.yaml).
-# Timeouts and the failure catch match kind-ci.yaml.
+# The failure catch matches kind-ci.yaml. The apply and exec timeouts are 30s
+# rather than 10s: with several tests in parallel on one real node, the API
+# server can stall for about 10s, and both only cost time when they fail.
 #
 # namespaceTemplate annotates every test namespace so that the PodNodeSelector
 # and PodTolerationRestriction admission plugins place all of its pods on the
@@ -12,13 +14,13 @@ metadata:
   name: kind-kwok
 spec:
   timeouts:
-    apply: 10s
+    apply: 30s
     assert: 60s
     cleanup: 180s
     delete: 120s
     error: 60s
-    exec: 10s
-  parallel: 8
+    exec: 30s
+  parallel: 6
   failFast: false
   skipDelete: false
   template: true
