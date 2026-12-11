@@ -18,7 +18,7 @@ spec:
     delete: 120s
     error: 60s
     exec: 10s
-  parallel: 4
+  parallel: 8
   failFast: false
   skipDelete: false
   template: true

@@ -592,11 +592,6 @@ jobs:
       OPERATOR_IMAGE: aim-engine:${{ github.run_id }}-${{ github.run_attempt }}-kwok-workloads
       AIM_DUMMY_TAG: "0.2.0"
     steps:
-      - name: Free up disk space
-        run: |
-          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
-          df -h /
-
       - name: Clone the code
         uses: actions/checkout@v4
 
@@ -623,6 +618,32 @@ jobs:
           key: go-v2-${{ runner.os }}-${{ hashFiles('go.sum') }}
           restore-keys: |
             go-v2-${{ runner.os }}-
+
+      # Builds the manager on the runner, where the restored Go build cache
+      # applies, and wraps it in the same distroless base as the Dockerfile's
+      # prod stage. Runs in the background while the cluster and its
+      # dependencies come up; "Wait for the operator image" collects it.
+      - name: Start the operator image build
+        run: |
+          out="${RUNNER_TEMP}/operator-image"
+          mkdir -p "${out}"
+          cat > "${out}/Dockerfile" <<'EOF'
+          FROM gcr.io/distroless/static:nonroot
+          COPY manager /manager
+          USER 65532:65532
+          ENTRYPOINT ["/manager"]
+          EOF
+          {
+            set +e
+            (
+              set -euo pipefail
+              CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
+                -ldflags "-X 'github.com/amd-enterprise-ai/aim-engine/api/v1alpha1.DefaultDownloadImage=${ARTIFACT_DOWNLOADER_IMAGE}'" \
+                -o "${out}/manager" ./cmd/main.go
+              docker build --load -t "${OPERATOR_IMAGE}" "${out}"
+            ) > "${out}/build.log" 2>&1
+            echo $? > "${out}/build.exit"
+          } < /dev/null > /dev/null 2>&1 &
 
       - name: Set per-run kubeconfig path
         run: echo "KUBECONFIG=${RUNNER_TEMP}/kubeconfig-kwok-workloads-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "${GITHUB_ENV}"
@@ -694,17 +715,15 @@ jobs:
           cache-from: type=gha,scope=artifact-downloader
           cache-to: type=gha,scope=artifact-downloader,mode=max
 
-      - name: Build operator image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          load: true
-          tags: ${{ env.OPERATOR_IMAGE }}
-          build-args: |
-            VERSION=${{ env.OPERATOR_IMAGE_TAG }}
-            ARTIFACT_DOWNLOADER_IMG=${{ env.ARTIFACT_DOWNLOADER_IMAGE }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Wait for the operator image
+        run: |
+          out="${RUNNER_TEMP}/operator-image"
+          for _ in $(seq 1 600); do
+            [ -f "${out}/build.exit" ] && break
+            sleep 1
+          done
+          cat "${out}/build.log"
+          test "$(cat "${out}/build.exit" 2>/dev/null)" = 0
 
       - name: Load images into Kind
         run: |
@@ -792,6 +811,12 @@ jobs:
           kubectl logs -n kube-system deployment/kwok-controller --tail=200 || true
           kubectl get pods -A -o wide --field-selector 'status.phase!=Running,status.phase!=Succeeded' || true
           kubectl get events -A --field-selector type=Warning --sort-by='.lastTimestamp' || true
+
+      # The job skips the disk cleanup of the test-e2e legs; this shows the
+      # headroom left after a full run.
+      - name: Show disk usage
+        if: always()
+        run: df -h /
 
       - name: Delete Kind cluster
         if: always()
