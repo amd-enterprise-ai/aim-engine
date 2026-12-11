@@ -213,6 +213,11 @@ jobs:
           restore-keys: |
             go-v2-${{ runner.os }}-
 
+      # Runs while the cluster and its dependencies come up; "Wait for the
+      # operator image" collects it.
+      - name: Start the operator image build
+        run: hack/ci/operator-image.sh start
+
       - name: Set per-run kubeconfig path
         run: echo "KUBECONFIG=${RUNNER_TEMP}/kubeconfig-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.slug }}" >> "${GITHUB_ENV}"
 
@@ -314,22 +319,13 @@ jobs:
           cache-from: type=gha,scope=artifact-downloader
           cache-to: type=gha,scope=artifact-downloader,mode=max
 
-      - name: Build operator image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          load: true
-          tags: ${{ env.OPERATOR_IMAGE }}
-          # Override the Dockerfile's public-mirror default so the operator
-          # binary's compiled-in DefaultDownloadImage matches the bare local
-          # tag we just built and will kind-load. With IfNotPresent pull policy,
-          # the spawned artifact-downloader pods find the local image and never
-          # contact any registry during chainsaw tests.
-          build-args: |
-            VERSION=${{ env.OPERATOR_IMAGE_TAG }}
-            ARTIFACT_DOWNLOADER_IMG=${{ env.ARTIFACT_DOWNLOADER_IMAGE }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      # The operator binary compiles in ARTIFACT_DOWNLOADER_IMAGE as its
+      # DefaultDownloadImage, the bare local tag built above and kind-loaded
+      # below. With IfNotPresent pull policy, the spawned artifact-downloader
+      # pods find the local image and never contact any registry during
+      # chainsaw tests.
+      - name: Wait for the operator image
+        run: hack/ci/operator-image.sh wait
 
       # NOTE: aim-dummy is built, pushed to Zot, and kind-loaded by the
       # `make test-chainsaw-kind-zot` step below. AIMModel discovery reads the
@@ -619,31 +615,10 @@ jobs:
           restore-keys: |
             go-v2-${{ runner.os }}-
 
-      # Builds the manager on the runner, where the restored Go build cache
-      # applies, and wraps it in the same distroless base as the Dockerfile's
-      # prod stage. Runs in the background while the cluster and its
-      # dependencies come up; "Wait for the operator image" collects it.
+      # Runs while the cluster and its dependencies come up; "Wait for the
+      # operator image" collects it.
       - name: Start the operator image build
-        run: |
-          out="${RUNNER_TEMP}/operator-image"
-          mkdir -p "${out}"
-          cat > "${out}/Dockerfile" <<'EOF'
-          FROM gcr.io/distroless/static:nonroot
-          COPY manager /manager
-          USER 65532:65532
-          ENTRYPOINT ["/manager"]
-          EOF
-          {
-            set +e
-            (
-              set -euo pipefail
-              CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build \
-                -ldflags "-X 'github.com/amd-enterprise-ai/aim-engine/api/v1alpha1.DefaultDownloadImage=${ARTIFACT_DOWNLOADER_IMAGE}'" \
-                -o "${out}/manager" ./cmd/main.go
-              docker build --load -t "${OPERATOR_IMAGE}" "${out}"
-            ) > "${out}/build.log" 2>&1
-            echo $? > "${out}/build.exit"
-          } < /dev/null > /dev/null 2>&1 &
+        run: hack/ci/operator-image.sh start
 
       - name: Set per-run kubeconfig path
         run: echo "KUBECONFIG=${RUNNER_TEMP}/kubeconfig-kwok-workloads-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "${GITHUB_ENV}"
@@ -716,14 +691,7 @@ jobs:
           cache-to: type=gha,scope=artifact-downloader,mode=max
 
       - name: Wait for the operator image
-        run: |
-          out="${RUNNER_TEMP}/operator-image"
-          for _ in $(seq 1 600); do
-            [ -f "${out}/build.exit" ] && break
-            sleep 1
-          done
-          cat "${out}/build.log"
-          test "$(cat "${out}/build.exit" 2>/dev/null)" = 0
+        run: hack/ci/operator-image.sh wait
 
       - name: Load images into Kind
         run: |
