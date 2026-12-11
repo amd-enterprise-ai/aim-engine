@@ -2,6 +2,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: v1alpha2-aimmodel-image-discovery-pull-failure
+  labels:
+    real-pods: required
 spec:
   description: |
     The image of this AIMModel is a repository that doesn't exist on Docker

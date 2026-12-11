@@ -213,6 +213,11 @@ jobs:
           restore-keys: |
             go-v2-${{ runner.os }}-
 
+      # Runs while the cluster and its dependencies come up; "Wait for the
+      # operator image" collects it.
+      - name: Start the operator image build
+        run: hack/ci/operator-image.sh start
+
       - name: Set per-run kubeconfig path
         run: echo "KUBECONFIG=${RUNNER_TEMP}/kubeconfig-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}-${{ matrix.slug }}" >> "${GITHUB_ENV}"
 
@@ -314,22 +319,13 @@ jobs:
           cache-from: type=gha,scope=artifact-downloader
           cache-to: type=gha,scope=artifact-downloader,mode=max
 
-      - name: Build operator image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          load: true
-          tags: ${{ env.OPERATOR_IMAGE }}
-          # Override the Dockerfile's public-mirror default so the operator
-          # binary's compiled-in DefaultDownloadImage matches the bare local
-          # tag we just built and will kind-load. With IfNotPresent pull policy,
-          # the spawned artifact-downloader pods find the local image and never
-          # contact any registry during chainsaw tests.
-          build-args: |
-            VERSION=${{ env.OPERATOR_IMAGE_TAG }}
-            ARTIFACT_DOWNLOADER_IMG=${{ env.ARTIFACT_DOWNLOADER_IMAGE }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      # The operator binary compiles in ARTIFACT_DOWNLOADER_IMAGE as its
+      # DefaultDownloadImage, the bare local tag built above and kind-loaded
+      # below. With IfNotPresent pull policy, the spawned artifact-downloader
+      # pods find the local image and never contact any registry during
+      # chainsaw tests.
+      - name: Wait for the operator image
+        run: hack/ci/operator-image.sh wait
 
       # NOTE: aim-dummy is built, pushed to Zot, and kind-loaded by the
       # `make test-chainsaw-kind-zot` step below. AIMModel discovery reads the
@@ -564,6 +560,250 @@ jobs:
             echo "--- ${ns}/${name} ---"
             kubectl describe pvc -n "${ns}" "${name}" || true
           done
+
+      - name: Delete Kind cluster
+        if: always()
+        run: kind delete cluster --name "${KIND_CLUSTER}" || true
+
+      - name: Delete kubeconfig
+        if: always()
+        run: rm -f "${KUBECONFIG}"
+
+  # The Kind suite with every test pod on KWOK nodes (hack/kind/config-kwok.yaml).
+  # The platform runs on the one real node; KWOK marks test pods Ready at once
+  # and deletes them without a grace period. Tests labelled real-pods=required
+  # stay in the test-e2e (Both) leg only.
+  test-e2e-kwok-workloads:
+    name: test-e2e-kwok-workloads
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    concurrency:
+      group: test-e2e-kwok-workloads-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
+    env:
+      KIND_CLUSTER: aim-kwok-workloads-${{ github.run_id }}-${{ github.run_attempt }}
+      ARTIFACT_DOWNLOADER_IMAGE: aim-artifact-downloader:${{ github.run_id }}-${{ github.run_attempt }}-kwok-workloads
+      OPERATOR_IMAGE_REPOSITORY: aim-engine
+      OPERATOR_IMAGE_TAG: ${{ github.run_id }}-${{ github.run_attempt }}-kwok-workloads
+      OPERATOR_IMAGE: aim-engine:${{ github.run_id }}-${{ github.run_attempt }}-kwok-workloads
+      AIM_DUMMY_TAG: "0.2.0"
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v4
+
+      - name: Isolate mise state
+        run: |
+          echo "MISE_DATA_DIR=${RUNNER_TEMP}/mise/data" >> "$GITHUB_ENV"
+          echo "MISE_CACHE_DIR=${RUNNER_TEMP}/mise/cache" >> "$GITHUB_ENV"
+          echo "MISE_CONFIG_DIR=${RUNNER_TEMP}/mise/config" >> "$GITHUB_ENV"
+
+      - name: Setup mise
+        uses: jdx/mise-action@v2
+        with:
+          cache_key_prefix: mise-isolated-v1
+        env:
+          TMPDIR: ${{ runner.temp }}
+          MISE_OVERRIDE_CONFIG_FILENAMES: "mise.toml"
+
+      - name: Cache Go modules and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/go-build
+            ~/go/pkg/mod
+          key: go-v2-${{ runner.os }}-${{ hashFiles('go.sum') }}
+          restore-keys: |
+            go-v2-${{ runner.os }}-
+
+      # Runs while the cluster and its dependencies come up; "Wait for the
+      # operator image" collects it.
+      - name: Start the operator image build
+        run: hack/ci/operator-image.sh start
+
+      - name: Set per-run kubeconfig path
+        run: echo "KUBECONFIG=${RUNNER_TEMP}/kubeconfig-kwok-workloads-${GITHUB_RUN_ID}-${GITHUB_RUN_ATTEMPT}" >> "${GITHUB_ENV}"
+
+      - name: Set per-run isolated Helm and Helmfile config
+        run: |
+          HELM_BASE="${RUNNER_TEMP}/helm"
+          HELMFILE_BASE="${RUNNER_TEMP}/helmfile"
+          {
+            echo "HELM_CACHE_HOME=${HELM_BASE}/cache"
+            echo "HELM_CONFIG_HOME=${HELM_BASE}/config"
+            echo "HELM_DATA_HOME=${HELM_BASE}/data"
+            echo "HELM_REGISTRY_CONFIG=${HELM_BASE}/registry/config.json"
+            echo "HELMFILE_CACHE_HOME=${HELMFILE_BASE}/cache"
+          } >> "${GITHUB_ENV}"
+          mkdir -p "${HELM_BASE}/cache" "${HELM_BASE}/config" "${HELM_BASE}/data" "${HELM_BASE}/registry"
+          mkdir -p "${HELMFILE_BASE}/cache"
+          echo '{}' > "${HELM_BASE}/registry/config.json"
+
+      - name: Create Kind cluster
+        run: kind create cluster --name "${KIND_CLUSTER}" --config hack/kind/config-kwok.yaml
+
+      - name: Check the API server enables the namespace scheduling plugins
+        run: |
+          args=$(kubectl -n kube-system get pod -l component=kube-apiserver -o jsonpath='{.items[0].spec.containers[0].command}')
+          for plugin in PodNodeSelector PodTolerationRestriction ExtendedResourceToleration; do
+            if ! echo "$args" | grep -q "$plugin"; then
+              echo "::error::kind did not apply the kubeadm patch in hack/kind/config-kwok.yaml ($plugin missing)"
+              exit 1
+            fi
+          done
+
+      - name: Install Kind dependencies (NFS provisioner)
+        run: helmfile sync -f hack/kind/helmfile.yaml.gotmpl
+
+      - name: Verify NFS server and CSI driver readiness
+        run: |
+          kubectl wait --for=condition=Ready --timeout=180s pod -l app=nfs-server -n nfs-system
+          kubectl rollout status deployment/csi-nfs-controller -n kube-system --timeout=180s
+          kubectl rollout status daemonset/csi-nfs-node -n kube-system --timeout=180s
+
+      - name: Login to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | helm registry login ghcr.io -u "${{ github.actor }}" --password-stdin
+
+      - name: Install core dependencies
+        run: helmfile sync -f hack/dependencies/helmfile.yaml.gotmpl
+
+      - name: Verify Envoy Gateway platform integration
+        run: |
+          mise exec -- make verify-gateway
+          kubectl wait \
+            --for=jsonpath='{.status.ancestors[0].conditions[?(@.type=="Accepted")].status}'=True \
+            envoyextensionpolicy/route-activation-metrics \
+            --namespace envoy-gateway-system \
+            --timeout=180s
+
+      - name: Install Kind-local Zot registry
+        run: make kind-zot-install
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build artifact-downloader image
+        uses: docker/build-push-action@v6
+        with:
+          context: images/artifact-downloader
+          load: true
+          tags: ${{ env.ARTIFACT_DOWNLOADER_IMAGE }}
+          cache-from: type=gha,scope=artifact-downloader
+          cache-to: type=gha,scope=artifact-downloader,mode=max
+
+      - name: Wait for the operator image
+        run: hack/ci/operator-image.sh wait
+
+      - name: Load images into Kind
+        run: |
+          set -euo pipefail
+          kind load docker-image "${ARTIFACT_DOWNLOADER_IMAGE}" --name "${KIND_CLUSTER}"
+          kind load docker-image "${OPERATOR_IMAGE}" --name "${KIND_CLUSTER}"
+
+      - name: Generate CRDs and Helm chart
+        run: make crds helm
+
+      - name: Install CRDs and SeaweedFS bucket
+        run: |
+          kubectl create namespace aim-system --dry-run=client -o yaml | kubectl apply -f -
+          make seaweedfs-init-bucket
+          kubectl apply --server-side -f dist/crds.yaml
+
+      - name: Install operator via Helm
+        run: helm install aim-engine dist/chart --namespace aim-system --create-namespace -f hack/kind/operator-values.yaml --set manager.image.repository="${OPERATOR_IMAGE_REPOSITORY}" --set manager.image.tag="${OPERATOR_IMAGE_TAG}" --set manager.runtimeProjectionMode=Both --set acceleratorDetector.enable=false --set scaleFromZero.gatewayProvider=envoyGateway --set scaleFromZero.gatewayMetricsCollector.management=helm
+
+      - name: Wait for operator to be ready
+        run: kubectl wait --for=condition=Available --timeout=120s deployment/aim-engine-controller-manager -n aim-system
+
+      - name: Wait for Envoy Gateway metrics collector to be ready
+        run: |
+          set -euo pipefail
+          COLLECTOR_DEPLOY=aim-engine-envoy-gateway-metrics-collector
+          for i in $(seq 1 24); do
+            if kubectl -n aim-system get deploy "${COLLECTOR_DEPLOY}" >/dev/null 2>&1; then
+              kubectl -n aim-system rollout status "deploy/${COLLECTOR_DEPLOY}" --timeout=120s
+              RECEIVER_PORT="$(
+                kubectl -n aim-system get service "${COLLECTOR_DEPLOY}" \
+                  -o jsonpath='{.spec.ports[?(@.port==4317)].port}' 2>/dev/null || true
+              )"
+              if [ "${RECEIVER_PORT}" = "4317" ]; then
+                exit 0
+              fi
+            fi
+            echo "Waiting for OTel Operator to create ${COLLECTOR_DEPLOY} ($i/24)..."
+            sleep 5
+          done
+          echo "scale-from-zero collector deployment never appeared" >&2
+          exit 1
+
+      - name: Point Envoy Gateway at the Helm-managed OTLP collector
+        run: >
+          COLLECTOR_HOST=aim-engine-envoy-gateway-metrics-collector.aim-system.svc.cluster.local
+          bash hack/configure-envoy-collector-sink.sh
+
+      # Last, so platform pods with blanket tolerations are already placed on
+      # the real node before the KWOK nodes exist.
+      - name: Install KWOK and the KWOK worker nodes
+        run: |
+          make kwok-install
+          make fake-gpu-fleet FAKE_GPU_FLEET=hack/fakegpu/kind-workers.yaml
+
+      - name: Run Chainsaw tests on KWOK workers
+        env:
+          MISE_OVERRIDE_CONFIG_FILENAMES: "mise.toml"
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: mise exec -- make test-chainsaw-kind-kwok
+
+      # Request latency histograms of the API server and etcd over the whole run,
+      # to size chainsaw parallelism against how close the cluster gets to overload.
+      - name: Capture API server metrics
+        if: always()
+        run: |
+          mkdir -p .tmp/apiserver-metrics
+          kubectl get --raw /metrics 2>&1 \
+            | grep -E '^(apiserver_request_duration_seconds|apiserver_flowcontrol_(request_wait_duration_seconds|rejected_requests_total|current_inqueue_requests)|etcd_request_duration_seconds)' \
+            > .tmp/apiserver-metrics/apiserver.txt || true
+
+      - name: Upload API server metrics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: apiserver-metrics-${{ github.run_id }}-${{ github.run_attempt }}-kwok-workloads
+          path: .tmp/apiserver-metrics/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload Chainsaw report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chainsaw-report-${{ github.run_id }}-${{ github.run_attempt }}-kwok-workloads
+          path: .tmp/chainsaw-reports/
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload Chainsaw failure debug bundle
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chainsaw-debug-${{ github.run_id }}-${{ github.run_attempt }}-kwok-workloads
+          path: .tmp/chainsaw-debug/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Debug on failure
+        if: failure()
+        run: |
+          kubectl get nodes -o wide || true
+          kubectl logs -n aim-system -l control-plane=controller-manager --tail=200 || true
+          kubectl logs -n kube-system deployment/kwok-controller --tail=200 || true
+          kubectl get pods -A -o wide --field-selector 'status.phase!=Running,status.phase!=Succeeded' || true
+          kubectl get events -A --field-selector type=Warning --sort-by='.lastTimestamp' || true
+
+      # The job skips the disk cleanup of the test-e2e legs; this shows the
+      # headroom left after a full run.
+      - name: Show disk usage
+        if: always()
+        run: df -h /
 
       - name: Delete Kind cluster
         if: always()

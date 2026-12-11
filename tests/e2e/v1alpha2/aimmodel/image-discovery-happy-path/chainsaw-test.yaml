@@ -2,6 +2,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: v1alpha2-aimmodel-image-discovery-happy-path
+  labels:
+    real-pods: required
 spec:
   description: |
     Verifies the end-to-end Job-based image discovery path for v1alpha2 native-mode

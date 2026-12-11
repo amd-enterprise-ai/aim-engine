@@ -2,6 +2,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: anonymous-s3
+  labels:
+    real-pods: required
 spec:
   description: >
     Verifies anonymous (UNSIGNED) S3 access: a public SeaweedFS bucket is read

@@ -1,0 +1,23 @@
+# KWOK stand-ins for the two labelled workers of hack/kind/config.yaml, for the
+# KWOK workload lane (hack/kind/config-kwok.yaml). They carry the same labels
+# and, like those workers, advertise no amd.com/gpu. Without GPUs the generator
+# taints them kwok.x-k8s.io/node=fake:NoSchedule.
+groups:
+  - name: kind-worker-mi300x
+    count: 1
+    labels:
+      amd.com/gpu.device-id: "74a1"
+      amd.com/gpu.vram: "192G"
+      feature.node.kubernetes.io/aim-accelerator.MI300X: "8"
+      feature.node.kubernetes.io/aim-accelerator.vendor.GPU.AMD: "8"
+      feature.node.kubernetes.io/aim-accelerator.EPYC_ZEN5: "128"
+      feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default: "8"
+  - name: kind-worker-mi350x
+    count: 1
+    labels:
+      amd.com/gpu.device-id: "75a0"
+      amd.com/gpu.vram: "288G"
+      feature.node.kubernetes.io/aim-accelerator.MI350X: "8"
+      feature.node.kubernetes.io/aim-accelerator.vendor.GPU.AMD: "8"
+      feature.node.kubernetes.io/aim-accelerator.EPYC_ZEN5: "128"
+      feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default: "8"

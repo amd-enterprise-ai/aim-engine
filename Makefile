@@ -505,6 +505,21 @@ test-chainsaw-kwok: ## Run ONLY the fake GPU node tests (requires=kwok) against 
 		CHAINSAW_TEST_DIR=$(CHAINSAW_KWOK_DIR) \
 		CHAINSAW_ENV_SELECTOR="--selector \"requires in ($(CHAINSAW_KWOK_EXCLUDE))\""
 
+# The KWOK workload lane: the Kind suite with every test pod on KWOK nodes.
+# Needs a cluster from hack/kind/config-kwok.yaml with
+# `make kwok-install fake-gpu-fleet FAKE_GPU_FLEET=$(KWOK_WORKERS_FLEET)`.
+# KWOK pods run no containers, so tests that need a pod's logs, files, exit
+# code, or HTTP traffic carry `real-pods: required` and run only on the
+# regular Kind cluster.
+KWOK_WORKERS_FLEET := hack/fakegpu/kind-workers.yaml
+CHAINSAW_SELECTOR_KIND_KWOK := $(CHAINSAW_SELECTOR_KIND),real-pods notin (required)
+
+.PHONY: test-chainsaw-kind-kwok
+test-chainsaw-kind-kwok: ## Run the Kind suite with every test pod on KWOK nodes (cluster from hack/kind/config-kwok.yaml).
+	$(MAKE) test-chainsaw-kind-zot \
+		CHAINSAW_ENV_CONFIG=$(CHAINSAW_CONFIG_DIR)/kind-kwok.yaml \
+		CHAINSAW_ENV_SELECTOR="--selector \"$(CHAINSAW_SELECTOR_KIND_KWOK)\""
+
 .PHONY: test-chainsaw-kind-zot
 test-chainsaw-kind-zot: aim-dummy-zot-push ## Run Kind e2e against the ephemeral in-cluster Zot registry.
 	@set -euo pipefail; \
