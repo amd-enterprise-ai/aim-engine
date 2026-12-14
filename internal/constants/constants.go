@@ -628,6 +628,13 @@ const (
 	PredictorServiceSuffix = "-predictor"
 )
 
+// FieldManagerRuntimeProjection is the Server-Side Apply field manager of the
+// lazily materialized namespace ServingRuntime, its ConfigMap and its
+// LLMInferenceServiceConfig. The runtime projection controller applies them
+// under it, and so does the AIMService controller when it creates a missing
+// one, so the projection's next apply removes what it no longer sets.
+const FieldManagerRuntimeProjection = "aim-runtime-projection-controller"
+
 // FieldManagerSuffixAdapterDisk names the dedicated Server-Side Apply field
 // manager (see PlanResult.ApplyFields) with which an adapter-enabled AIMService
 // adds spec.adapterDisk to its base model AIMArtifact.

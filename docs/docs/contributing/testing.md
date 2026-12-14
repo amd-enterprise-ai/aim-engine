@@ -64,7 +64,7 @@ host with `make watch`.
 
 ### Environment Selectors
 
-Tests are filtered by environment. When `ENV=kind` (default), tests tagged with `requires=longhorn` or other infrastructure requirements are excluded automatically. Tests tagged `requires=kwok` are excluded in every environment; they run only in the [KWOK lane](#fake-gpu-nodes-kwok).
+Tests are filtered by environment. When `ENV=kind` (default), tests tagged with `requires=longhorn` or other infrastructure requirements are excluded automatically. Tests tagged `requires=kwok` are excluded in every environment; they run only in the [KWOK lane](#fake-gpu-nodes-kwok). The same goes for `requires=gpu-amd-dra` and the [DRA lane](#real-gpus-through-dra).
 
 ### Credentials for opt-in tests
 
@@ -210,10 +210,11 @@ CI exercises both shapes: `.github/workflows/test-e2e.yml` runs the e2e job as a
 
 Kind has no GPUs, and the labelled worker nodes in `hack/kind/config.yaml` advertise no `amd.com/gpu`, so pods that request GPUs never schedule there. The KWOK lane adds fake AMD GPU nodes that exist only in the API, run by [KWOK](https://kwok.sigs.k8s.io). The scheduler places pods on them as on real GPU nodes, and KWOK reports the pods as running. This tests where GPU workloads are scheduled, not the workloads themselves.
 
-`hack/fakegpu` generates the nodes from a fleet file, by default `hack/fakegpu/fleet.yaml`. Each group of identical nodes presents its GPUs in one of two ways:
+`hack/fakegpu` generates the nodes from a fleet file, by default `hack/fakegpu/fleet.yaml`. Each group of identical nodes presents its GPUs in one of three ways:
 
 - **`device-plugin`**: allocatable `amd.com/gpu`, one per GPU or per compute partition, as the AMD device plugin advertises it with `resource_naming_strategy: single`.
 - **`dra`**: a `gpu.amd.com` ResourceSlice in the AMD GPU DRA driver's format: one device per GPU or partition, with the driver's `type`, `deviceID`, `productName`, `partitionProfile`, `numaNode` and PCI attributes and its `memory`, `computeUnits` and `simdUnits` capacities.
+- **`both`**: both of the above, as on a node that moves from the device plugin to the DRA driver. Each allocator hands out every GPU.
 
 The default fleet has both kinds of node with whole GPUs and with CPX partitions, and with two GPU models on one node (AMD Instinct MI350P and Radeon AI PRO R9700). It also has a DRA node whose GPUs are in different partition modes. Device-plugin nodes can't have that shape with `resource_naming_strategy: single`, so the generator rejects it for them.
 
@@ -228,9 +229,17 @@ make fake-gpu-fleet-delete   # remove the fleet
 
 `make kwok-install`, `make fake-gpu-fleet` and `make fake-gpu-fleet-delete` act on the current kubectl context and refuse to run unless it is a kind cluster (a `kind-*` context), so that a terminal pointed at a shared GPU cluster can't add fake nodes to it. To use another cluster deliberately, name its context: `make fake-gpu-fleet FAKE_GPU_CONTEXT=<context>`.
 
-CI runs this lane on its own kind cluster as the `test-e2e-kwok` job in `.github/workflows/test-e2e.yml`, with the operator installed, because some of the tests check how AIM Engine sees the fake nodes. Locally, run the operator against the cluster as usual (for example `make watch`). `make fake-gpu-fleet` also creates the `gpu.amd.com` DeviceClass if the cluster has none. The fleet's GPU-labelled nodes change the node counts other tests assert on, so `requires=kwok` tests are excluded from every other selector and run only in this lane. Tests should pin their pods to a fleet group with the `aim.eai.amd.com/fake-gpu-group` node label, so that other GPU nodes in the cluster can't satisfy them. Clusters running HAMi's scheduler hand every `amd.com/gpu` pod to HAMi, which rejects nodes its device plugin didn't register; label test namespaces `hami.io/webhook=ignore` there.
+CI runs this lane on its own kind cluster as the `test-e2e-kwok` job in `.github/workflows/test-e2e.yml`, with the operator installed, because some of the tests check how AIM Engine sees the fake nodes. Locally, run the operator against the cluster as usual (for example `make watch`). `make fake-gpu-fleet` also creates the `gpu.amd.com` DeviceClass if the cluster has none. The fleet's GPU-labelled nodes change the node counts other tests assert on, so `requires=kwok` tests are excluded from every other selector and run only in this lane. Tests should pin their pods to a fleet group with the `aim.eai.amd.com/fake-gpu-group` node label, so that other GPU nodes in the cluster can't satisfy them. A test that changes nodes, or needs GPUs no other test claims, creates its own: a fleet file next to the test, a GPU model no fleet node has, and a cleanup step that deletes the group's nodes and ResourceSlices by that label. `tests/e2e/kwok/dra-auto-keeps-mode` is an example. Clusters running HAMi's scheduler hand every `amd.com/gpu` pod to HAMi, which rejects nodes its device plugin didn't register; label test namespaces `hami.io/webhook=ignore` there.
 
 The generator's unit tests compare its devices with ResourceSlices that the AMD GPU DRA driver's v1.0.1 discovery code computes (`hack/fakegpu/testdata`). That code ran on sysfs trees written for each node shape from the GPU models' specifications, not on real nodes. So the fixtures show that the generator publishes what the driver would publish for those trees, not that the trees match real hardware. Device names and PCI addresses follow the trees, and the test compares the PCI addresses. A slice from a real node (`kubectl get resourceslice -o yaml --field-selector spec.nodeName=<node>`) has that machine's PCI addresses, so comparing against one needs the test to skip them. Add GPU models in `hack/fakegpu/models.go`.
+
+### Real GPUs through DRA
+
+The tests in `tests/e2e/dra-gpu` run inference on real AMD GPUs that AIM Engine allocates through DRA, and check what the KWOK lane can't: that the container sees exactly the claimed GPUs and that vLLM starts with the matching tensor parallel size. They need a node running the [AMD GPU DRA driver](https://github.com/ROCm/k8s-gpu-dra-driver) with at least eight whole GPUs, and the AcceleratorDetector, whose model label they use to write the test profile. The cluster's API server must serve the driver's `gpu.amd.com` DeviceClass and ResourceSlices, because node matching and the test setup read them. A vCluster from `make vcluster-create` serves `resource.k8s.io/v1` but syncs no ResourceSlices from the host, so its profiles count no DRA nodes; run the lane against the host cluster instead. Most GPU clusters use the device plugin, so `requires=gpu-amd-dra` tests are excluded from every other selector and run only in this lane:
+
+```bash
+make test-chainsaw-dra       # tests labelled requires=gpu-amd-dra, in tests/e2e/dra-gpu
+```
 
 ### Test Reports
 
@@ -314,6 +323,7 @@ Key e2e test areas:
 | `tests/e2e/aimservice/` | Full service lifecycle including frozen models and GPU tests |
 | `tests/e2e/aimartifact/` | Model artifact downloads, quotas, and protocols |
 | `tests/e2e/kwok/` | Scheduling onto fake GPU nodes, device plugin and DRA (KWOK lane only) |
+| `tests/e2e/dra-gpu/` | Inference on real AMD GPUs allocated through DRA (DRA lane only) |
 
 Run a specific test area:
 

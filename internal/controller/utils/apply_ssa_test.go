@@ -472,3 +472,57 @@ func TestApplyDesiredState_ReassertsOwnField(t *testing.T) {
 		t.Fatalf("contended field = %q after cooperative re-apply, want %q", got, ssaAimFieldData)
 	}
 }
+
+// TestReleaseFieldManager_RemovesFieldsOnlyItOwned covers an object two
+// managers applied: a field the other manager stopped setting stays while the
+// released manager still owns it, and goes once that manager is released.
+func TestReleaseFieldManager_RemovesFieldsOnlyItOwned(t *testing.T) {
+	ctx := context.Background()
+	scheme := ssaTestScheme(t)
+	cl := fake.NewClientBuilder().WithScheme(scheme).WithReturnManagedFields().Build()
+	configMap := func(data map[string]string) []client.Object {
+		return []client.Object{&corev1.ConfigMap{
+			ObjectMeta: metav1.ObjectMeta{Namespace: ssaTestNamespace, Name: ssaTestConfigMap},
+			Data:       data,
+		}}
+	}
+	get := func() *corev1.ConfigMap {
+		got := &corev1.ConfigMap{}
+		if err := cl.Get(ctx, client.ObjectKey{Namespace: ssaTestNamespace, Name: ssaTestConfigMap}, got); err != nil {
+			t.Fatalf("get configmap: %v", err)
+		}
+		return got
+	}
+
+	if err := ApplyDesiredState(ctx, cl, ssaForeignManager, scheme, configMap(map[string]string{"old": "1"}), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyDesiredStateWithForce(ctx, cl, ssaAimFieldManager, scheme, configMap(map[string]string{"old": "1"}), nil); err != nil {
+		t.Fatal(err)
+	}
+	applied := configMap(map[string]string{"new": "1"})
+	if err := ApplyDesiredStateWithForce(ctx, cl, ssaAimFieldManager, scheme, applied, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := get().Data; got["old"] != "1" {
+		t.Fatalf("data = %v, want the key the foreign manager still owns", got)
+	}
+
+	if err := ReleaseFieldManager(ctx, cl, scheme, ssaForeignManager, applied); err != nil {
+		t.Fatalf("ReleaseFieldManager() error = %v", err)
+	}
+	got := get()
+	if _, ok := got.Data["old"]; ok || got.Data["new"] != "1" {
+		t.Errorf("data = %v, want only the key %s sets", got.Data, ssaAimFieldManager)
+	}
+	for _, entry := range got.ManagedFields {
+		if entry.Manager == ssaForeignManager {
+			t.Errorf("managed fields still list %s: %+v", ssaForeignManager, entry)
+		}
+	}
+
+	// Released managers are skipped: the object no longer lists them.
+	if err := ReleaseFieldManager(ctx, cl, scheme, ssaForeignManager, []client.Object{got}); err != nil {
+		t.Fatalf("second ReleaseFieldManager() error = %v", err)
+	}
+}

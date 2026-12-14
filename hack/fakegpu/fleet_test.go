@@ -249,6 +249,31 @@ func TestDRANodes(t *testing.T) {
 	}
 }
 
+func TestBothModeNodes(t *testing.T) {
+	fleet := &Fleet{Groups: []Group{
+		{Name: "moving", Count: 1, Mode: ModeBoth, GPUs: []GPU{{Model: "mi210", Count: 2}}},
+	}}
+	nodes, slices := nodesByName(t, fleet)
+	node, slice := nodes["fake-gpu-moving-0"], slices["fake-gpu-moving-0"]
+	if node == nil || slice == nil {
+		t.Fatalf("got nodes %v and slices %v, want fake-gpu-moving-0 with a slice", nodes, slices)
+	}
+	if gpus := node.Status.Allocatable[ResourceGPU]; gpus.Value() != 2 {
+		t.Errorf("allocatable %s = %s, want 2", ResourceGPU, gpus.String())
+	}
+	if len(slice.Spec.Devices) != 2 {
+		t.Errorf("slice has %d devices, want 2", len(slice.Spec.Devices))
+	}
+	if slice.Labels[LabelFakeGPUGroup] != "moving" {
+		t.Errorf("slice labels = %v, want the group label", slice.Labels)
+	}
+
+	partitions := []GPU{{Model: "mi300x", Count: 1}, {Model: "mi300x", Count: 1, Partition: "cpx-nps1"}}
+	if err := (&Fleet{Groups: []Group{{Name: "mixed", Count: 1, Mode: ModeBoth, GPUs: partitions}}}).validate(); err == nil {
+		t.Error("a node that advertises amd.com/gpu accepted GPUs in two partition modes")
+	}
+}
+
 func TestMixedModelNode(t *testing.T) {
 	fleet := &Fleet{Groups: []Group{
 		{Name: "mixed", Count: 1, GPUs: []GPU{{Model: "mi350p", Count: 4}, {Model: "r9700", Count: 2}}},

@@ -45,7 +45,8 @@ import (
 )
 
 // The golden file holds what profiles reported for noDRAParityNodes before
-// AIM Engine read DRA devices. A cluster where no node uses the AMD GPU DRA
+// AIM Engine read DRA devices, except that the mixed-model reason of AMD nodes
+// now points to DRA allocation. A cluster where no node uses the AMD GPU DRA
 // driver must still report exactly that.
 const noDRAGoldenFile = "testdata/no_dra_matching.golden.json"
 

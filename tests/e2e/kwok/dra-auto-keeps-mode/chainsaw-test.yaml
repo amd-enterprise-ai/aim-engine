@@ -1,0 +1,302 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+#
+# An Auto-mode AIMService keeps its allocation mode while its pod holds GPUs
+# through it, and moves once the pod is gone and its mode has had no node for
+# two minutes, which the earlier steps already count. The device plugin and the DRA
+# driver don't see each other's allocations, so a DRA claim made while the
+# device-plugin pod runs could get the GPU that pod holds.
+#
+# The test runs on its own fake node, which both allocators serve. Labelling
+# it with the AcceleratorDetector's mixed-models marker takes it out of the
+# device-plugin count, as on a node that gains a second GPU model: device-
+# plugin pods can't tell the models apart, so their node affinity excludes
+# such nodes. The service then has DRA nodes only, but its running pod still
+# holds a device-plugin GPU.
+#
+# Needs the KWOK lane with the operator and KServe installed, and Go to run
+# hack/fakegpu. KWOK only reports pods as running, so the model never serves.
+# As in dra-inference-service, the profile cache is paused and patched Ready.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: kwok-dra-auto-keeps-mode
+  labels:
+    requires: kwok
+spec:
+  description: An Auto-mode AIMService waits for its device-plugin pod to stop before it moves to DRA.
+  timeouts:
+    assert: 180s
+  steps:
+    # Created first so that it is deleted last, after the predictor pods that mount it.
+    - name: model volume for the frozen profile cache
+      try:
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: PersistentVolume
+              metadata:
+                name: (join('-', ['kwok-hold-weights', $namespace]))
+              spec:
+                capacity:
+                  storage: 1Gi
+                accessModes: [ReadWriteMany]
+                storageClassName: ""
+                persistentVolumeReclaimPolicy: Retain
+                hostPath:
+                  path: /tmp/kwok-hold-weights
+                claimRef:
+                  namespace: ($namespace)
+                  name: kwok-hold-weights
+        - apply:
+            resource:
+              apiVersion: v1
+              kind: PersistentVolumeClaim
+              metadata:
+                name: kwok-hold-weights
+              spec:
+                accessModes: [ReadWriteMany]
+                storageClassName: ""
+                volumeName: (join('-', ['kwok-hold-weights', $namespace]))
+                resources:
+                  requests:
+                    storage: 1Gi
+
+    - name: a node that both allocators serve
+      try:
+        - script:
+            timeout: 180s
+            content: |
+              set -eu
+              ROOT=$(git rev-parse --show-toplevel)
+              go -C "$ROOT" run ./hack/fakegpu -f "$PWD/nodes.yaml" | kubectl create -f -
+              kubectl wait --for=condition=Ready node/fake-gpu-kwok-hold-mi210-0 --timeout=120s
+      cleanup:
+        # Pods bound to a deleted node would wait for the pod garbage collector.
+        - script:
+            timeout: 180s
+            content: |
+              kubectl delete aimservice -n "$NAMESPACE" --all --ignore-not-found --wait=true
+              kubectl wait --for=delete pod -n "$NAMESPACE" --all --timeout=120s || true
+              kubectl delete nodes,resourceslices -l aim.eai.amd.com/fake-gpu-group=kwok-hold-mi210 --ignore-not-found
+
+    - name: MI210 profile, available through both allocators
+      try:
+        - apply:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: kwok-hold-mi210
+              spec:
+                aimId: test/kwok-hold-model
+                modelId: test/kwok-hold-model
+                image: registry.example.com/test-image:1.0.0
+                modelSources:
+                  - modelId: test/kwok-hold-model
+                    sourceUri: hf://test/kwok-hold-model
+                acceleratorVendor: amd
+                acceleratorModel: MI210
+                acceleratorType: gpu
+                acceleratorCount: 1
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: kwok-hold-mi210
+              status:
+                status: Ready
+                matchingNodesByAllocation:
+                  devicePlugin: 1
+                  dra: 1
+
+    - name: the service runs on the device plugin
+      try:
+        - apply:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: kwok-hold-service
+              spec:
+                profile:
+                  name: kwok-hold-mi210
+                replicas: 1
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: kwok-hold-service
+              status:
+                acceleratorAllocation: DevicePlugin
+        - script:
+            timeout: 120s
+            content: |
+              set -eu
+              for i in $(seq 1 60); do
+                PC=$(kubectl get aimprofilecache -n "$NAMESPACE" -l aim.eai.amd.com/service=kwok-hold-service \
+                  -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+                ART=$(kubectl get aimartifact -n "$NAMESPACE" -l aim.eai.amd.com/profile.name=kwok-hold-mi210 \
+                  -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+                [ -n "$PC" ] && [ -n "$ART" ] && break
+                if [ "$i" -eq 60 ]; then
+                  echo "ERROR: no profile cache or artifact for kwok-hold-service"
+                  exit 1
+                fi
+                sleep 2
+              done
+              ART_UID=$(kubectl get aimartifact -n "$NAMESPACE" "$ART" -o jsonpath='{.metadata.uid}')
+              kubectl annotate aimprofilecache -n "$NAMESPACE" "$PC" aim.eai.amd.com/reconciliation-paused=true --overwrite
+              kubectl patch aimprofilecache -n "$NAMESPACE" "$PC" --type=merge --subresource=status -p "{
+                \"status\": {
+                  \"status\": \"Ready\",
+                  \"conditions\": [
+                    {\"type\": \"ProfileFound\", \"status\": \"True\", \"reason\": \"ProfileResolved\", \"message\": \"Profile resolved\", \"lastTransitionTime\": \"2025-01-01T00:00:00Z\"},
+                    {\"type\": \"ArtifactsReady\", \"status\": \"True\", \"reason\": \"AllCachesReady\", \"message\": \"All artifacts are ready\", \"lastTransitionTime\": \"2025-01-01T00:00:00Z\"}
+                  ],
+                  \"artifacts\": {
+                    \"$ART\": {
+                      \"name\": \"$ART\",
+                      \"uid\": \"$ART_UID\",
+                      \"model\": \"test/kwok-hold-model\",
+                      \"status\": \"Ready\",
+                      \"persistentVolumeClaim\": \"kwok-hold-weights\",
+                      \"mountPoint\": \"/workspace/cache/test/kwok-hold-model\"
+                    }
+                  }
+                }
+              }"
+        - script:
+            timeout: 180s
+            content: |
+              set -eu
+              for i in $(seq 1 90); do
+                ISVC=$(kubectl get inferenceservice -n "$NAMESPACE" -l aim.eai.amd.com/service=kwok-hold-service \
+                  -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)
+                RUNNING=""
+                if [ -n "$ISVC" ]; then
+                  RUNNING=$(kubectl get pods -n "$NAMESPACE" -l "serving.kserve.io/inferenceservice=$ISVC" \
+                    --field-selector status.phase=Running,spec.nodeName=fake-gpu-kwok-hold-mi210-0 \
+                    -o jsonpath='{range .items[*]}{.metadata.name}{" claims:"}{.spec.resourceClaims}{"\n"}{end}')
+                fi
+                case "$RUNNING" in
+                  *"claims:"*gpus*) echo "ERROR: the device-plugin pod has a GPU claim: $RUNNING"; exit 1 ;;
+                  *"claims:"*) echo "$RUNNING"; break ;;
+                esac
+                if [ "$i" -eq 90 ]; then
+                  echo "ERROR: no running predictor pod of kwok-hold-service on fake-gpu-kwok-hold-mi210-0"
+                  kubectl get inferenceservices,pods -n "$NAMESPACE" -o wide
+                  exit 1
+                fi
+                sleep 2
+              done
+
+    - name: with DRA nodes only, the service keeps the device plugin while its pod runs
+      try:
+        - script:
+            content: |
+              kubectl label node fake-gpu-kwok-hold-mi210-0 feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU=2
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: kwok-hold-mi210
+              status:
+                matchingNodesByAllocation:
+                  devicePlugin: 0
+                  dra: 1
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: kwok-hold-service
+              status:
+                acceleratorAllocation: DevicePlugin
+                (conditions[?type == 'ProfileReady']):
+                  - status: "False"
+                    reason: NoNodesForAllocation
+                    (contains(message, 'moves to DRA allocation once its DevicePlugin pods have stopped')): true
+        - assert:
+            resource:
+              apiVersion: serving.kserve.io/v1beta1
+              kind: InferenceService
+              metadata:
+                labels:
+                  aim.eai.amd.com/service: kwok-hold-service
+              spec:
+                predictor:
+                  (resourceClaims || `[]` | length(@)): 0
+        - error:
+            resource:
+              apiVersion: resource.k8s.io/v1
+              kind: ResourceClaimTemplate
+              metadata:
+                labels:
+                  aim.eai.amd.com/service: kwok-hold-service
+
+    - name: once the pod is gone, the service moves to DRA
+      try:
+        - script:
+            timeout: 60s
+            content: |
+              set -eu
+              ISVC=$(kubectl get inferenceservice -n "$NAMESPACE" -l aim.eai.amd.com/service=kwok-hold-service \
+                -o jsonpath='{.items[0].metadata.name}')
+              kubectl delete pod -n "$NAMESPACE" -l "serving.kserve.io/inferenceservice=$ISVC" --wait=true
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: kwok-hold-service
+              status:
+                acceleratorAllocation: DRA
+        - assert:
+            resource:
+              apiVersion: serving.kserve.io/v1beta1
+              kind: InferenceService
+              metadata:
+                labels:
+                  aim.eai.amd.com/service: kwok-hold-service
+              spec:
+                predictor:
+                  (resourceClaims[?name == 'gpus'] | length(@)): 1
+        - assert:
+            resource:
+              apiVersion: resource.k8s.io/v1
+              kind: ResourceClaimTemplate
+              metadata:
+                labels:
+                  aim.eai.amd.com/service: kwok-hold-service
+              spec:
+                spec:
+                  devices:
+                    (requests[0].exactly.count): 1
+        - script:
+            timeout: 180s
+            content: |
+              set -eu
+              ISVC=$(kubectl get inferenceservice -n "$NAMESPACE" -l aim.eai.amd.com/service=kwok-hold-service \
+                -o jsonpath='{.items[0].metadata.name}')
+              for i in $(seq 1 90); do
+                RUNNING=$(kubectl get pods -n "$NAMESPACE" -l "serving.kserve.io/inferenceservice=$ISVC" \
+                  --field-selector status.phase=Running,spec.nodeName=fake-gpu-kwok-hold-mi210-0 \
+                  -o jsonpath='{range .items[*]}{.spec.resourceClaims[*].name}{"\n"}{end}')
+                case "$RUNNING" in
+                  *gpus*) break ;;
+                esac
+                if [ "$i" -eq 90 ]; then
+                  echo "ERROR: no running DRA predictor pod of $ISVC on fake-gpu-kwok-hold-mi210-0"
+                  kubectl get pods,resourceclaims -n "$NAMESPACE" -o wide
+                  exit 1
+                fi
+                sleep 2
+              done
+              DEVICES=$(kubectl get resourceclaims -n "$NAMESPACE" -o jsonpath='{.items[*].status.allocation.devices.results[*].device}' | wc -w)
+              if [ "$DEVICES" -ne 1 ]; then
+                echo "ERROR: $DEVICES devices allocated to the service's claims, want 1"
+                exit 1
+              fi
