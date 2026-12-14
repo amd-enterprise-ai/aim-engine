@@ -347,7 +347,7 @@ func TestDecorateProfileStatus(t *testing.T) {
 
 			decorateProfileStatus(
 				status, cm, tt.spec,
-				resolvedResources, tt.nodeErr, tt.matchResult,
+				resolvedResources, tt.nodeErr, nil, tt.matchResult,
 				IsProfileDeployable(tt.spec), nil, "", "",
 			)
 
@@ -443,7 +443,7 @@ func TestDecorateProfileStatus_SetsDeployableAndOriginAndCondition(t *testing.T)
 			decorateProfileStatus(
 				status, cm, tc.spec,
 				ResolveResources(tc.spec.AcceleratorType, tc.spec.AcceleratorCount, tc.spec.Resources, tc.spec.AcceleratorModel, tc.spec.EngineEnv),
-				nil, NodeMatchResult{},
+				nil, nil, NodeMatchResult{},
 				tc.deployable, tc.source, tc.origin, "",
 			)
 			if status.Deployable != tc.deployable {

@@ -1,0 +1,904 @@
+{
+  "AMD vendor-only x4": {
+    "MatchingNodes": 3,
+    "OmittedMismatches": 0,
+    "NodeMismatches": [
+      {
+        "NodeName": "cpu",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.vendor.GPU.AMD\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-cpx",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-small",
+        "Reasons": [
+          "resource cpu requested 16, allocatable 2"
+        ]
+      },
+      {
+        "NodeName": "mixed",
+        "Reasons": [
+          "node carries more than one GPU model (label \"feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU\"): device-plugin scheduling cannot choose which model a pod receives, so GPU workloads are not scheduled onto this node"
+        ]
+      }
+    ],
+    "ResolvedNodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.vendor.GPU.AMD",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                "operator": "DoesNotExist"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Conditions": [
+      {
+        "Type": "Deployable",
+        "Status": "True",
+        "Reason": "Deployable",
+        "Message": "Profile has aimId and modelSources populated"
+      },
+      {
+        "Type": "HardwareAvailable",
+        "Status": "True",
+        "Reason": "HardwareAvailable",
+        "Message": "Matching nodes found in cluster"
+      }
+    ],
+    "ComponentHealth": [
+      {
+        "Component": "Hardware",
+        "State": "Ready",
+        "Reason": "HardwareAvailable",
+        "Message": ""
+      }
+    ]
+  },
+  "EPYC CPU": {
+    "MatchingNodes": 1,
+    "OmittedMismatches": 1,
+    "NodeMismatches": [
+      {
+        "NodeName": "mi300x",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.EPYC_9965\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-cpx",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.EPYC_9965\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-no-gpu-resource",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.EPYC_9965\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-small",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.EPYC_9965\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi355x",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.EPYC_9965\" is missing"
+        ]
+      }
+    ],
+    "ResolvedNodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.EPYC_9965",
+                "operator": "Exists"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Conditions": [
+      {
+        "Type": "Deployable",
+        "Status": "True",
+        "Reason": "Deployable",
+        "Message": "Profile has aimId and modelSources populated"
+      },
+      {
+        "Type": "HardwareAvailable",
+        "Status": "True",
+        "Reason": "HardwareAvailable",
+        "Message": "Matching nodes found in cluster"
+      }
+    ],
+    "ComponentHealth": [
+      {
+        "Component": "Hardware",
+        "State": "Ready",
+        "Reason": "HardwareAvailable",
+        "Message": ""
+      }
+    ]
+  },
+  "GPU family x8": {
+    "MatchingNodes": 0,
+    "OmittedMismatches": 2,
+    "NodeMismatches": [
+      {
+        "NodeName": "cpu",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.GPU\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.GPU\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-cpx",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.GPU\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-no-gpu-resource",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.GPU\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-small",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.GPU\" is missing",
+          "resource cpu requested 32, allocatable 2"
+        ]
+      }
+    ],
+    "ResolvedNodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.GPU",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                "operator": "DoesNotExist"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Conditions": [
+      {
+        "Type": "Deployable",
+        "Status": "True",
+        "Reason": "Deployable",
+        "Message": "Profile has aimId and modelSources populated"
+      },
+      {
+        "Type": "HardwareAvailable",
+        "Status": "False",
+        "Reason": "HardwareNotAvailable",
+        "Message": "No cluster nodes match accelerator labels and resource requests"
+      }
+    ],
+    "ComponentHealth": [
+      {
+        "Component": "Hardware",
+        "State": "NotAvailable",
+        "Reason": "HardwareNotAvailable",
+        "Message": "No cluster nodes match accelerator labels and resource requests"
+      }
+    ]
+  },
+  "MI300X CPX-NPS4 x4": {
+    "MatchingNodes": 1,
+    "OmittedMismatches": 1,
+    "NodeMismatches": [
+      {
+        "NodeName": "cpu",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI300X\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.CPX-NPS4\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.CPX-NPS4\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-no-gpu-resource",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.CPX-NPS4\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-small",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.CPX-NPS4\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi355x",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI300X\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.CPX-NPS4\" is missing"
+        ]
+      }
+    ],
+    "ResolvedNodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.MI300X",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.CPX-NPS4",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                "operator": "DoesNotExist"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Conditions": [
+      {
+        "Type": "Deployable",
+        "Status": "True",
+        "Reason": "Deployable",
+        "Message": "Profile has aimId and modelSources populated"
+      },
+      {
+        "Type": "HardwareAvailable",
+        "Status": "True",
+        "Reason": "HardwareAvailable",
+        "Message": "Matching nodes found in cluster"
+      }
+    ],
+    "ComponentHealth": [
+      {
+        "Component": "Hardware",
+        "State": "Ready",
+        "Reason": "HardwareAvailable",
+        "Message": ""
+      }
+    ]
+  },
+  "MI300X partitioned x8": {
+    "MatchingNodes": 1,
+    "OmittedMismatches": 1,
+    "NodeMismatches": [
+      {
+        "NodeName": "cpu",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI300X\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x",
+        "Reasons": [
+          "node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" must be absent"
+        ]
+      },
+      {
+        "NodeName": "mi300x-no-gpu-resource",
+        "Reasons": [
+          "node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" must be absent"
+        ]
+      },
+      {
+        "NodeName": "mi300x-small",
+        "Reasons": [
+          "node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" must be absent"
+        ]
+      },
+      {
+        "NodeName": "mi355x",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI300X\" is missing",
+          "node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" must be absent"
+        ]
+      }
+    ],
+    "ResolvedNodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.MI300X",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default",
+                "operator": "DoesNotExist"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                "operator": "DoesNotExist"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Conditions": [
+      {
+        "Type": "Deployable",
+        "Status": "True",
+        "Reason": "Deployable",
+        "Message": "Profile has aimId and modelSources populated"
+      },
+      {
+        "Type": "HardwareAvailable",
+        "Status": "True",
+        "Reason": "HardwareAvailable",
+        "Message": "Matching nodes found in cluster"
+      }
+    ],
+    "ComponentHealth": [
+      {
+        "Component": "Hardware",
+        "State": "Ready",
+        "Reason": "HardwareAvailable",
+        "Message": ""
+      }
+    ]
+  },
+  "MI300X x1": {
+    "MatchingNodes": 2,
+    "OmittedMismatches": 0,
+    "NodeMismatches": [
+      {
+        "NodeName": "cpu",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI300X\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-cpx",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-small",
+        "Reasons": [
+          "resource cpu requested 4, allocatable 2"
+        ]
+      },
+      {
+        "NodeName": "mi355x",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI300X\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mixed",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI300X\" is missing"
+        ]
+      }
+    ],
+    "ResolvedNodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.MI300X",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                "operator": "DoesNotExist"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Conditions": [
+      {
+        "Type": "Deployable",
+        "Status": "True",
+        "Reason": "Deployable",
+        "Message": "Profile has aimId and modelSources populated"
+      },
+      {
+        "Type": "HardwareAvailable",
+        "Status": "True",
+        "Reason": "HardwareAvailable",
+        "Message": "Matching nodes found in cluster"
+      }
+    ],
+    "ComponentHealth": [
+      {
+        "Component": "Hardware",
+        "State": "Ready",
+        "Reason": "HardwareAvailable",
+        "Message": ""
+      }
+    ]
+  },
+  "MI300X x8": {
+    "MatchingNodes": 2,
+    "OmittedMismatches": 0,
+    "NodeMismatches": [
+      {
+        "NodeName": "cpu",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI300X\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-cpx",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-small",
+        "Reasons": [
+          "resource cpu requested 32, allocatable 2"
+        ]
+      },
+      {
+        "NodeName": "mi355x",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI300X\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mixed",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI300X\" is missing",
+          "resource amd.com/gpu requested 8, allocatable 6"
+        ]
+      }
+    ],
+    "ResolvedNodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.MI300X",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                "operator": "DoesNotExist"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Conditions": [
+      {
+        "Type": "Deployable",
+        "Status": "True",
+        "Reason": "Deployable",
+        "Message": "Profile has aimId and modelSources populated"
+      },
+      {
+        "Type": "HardwareAvailable",
+        "Status": "True",
+        "Reason": "HardwareAvailable",
+        "Message": "Matching nodes found in cluster"
+      }
+    ],
+    "ComponentHealth": [
+      {
+        "Component": "Hardware",
+        "State": "Ready",
+        "Reason": "HardwareAvailable",
+        "Message": ""
+      }
+    ]
+  },
+  "MI300X x9": {
+    "MatchingNodes": 1,
+    "OmittedMismatches": 1,
+    "NodeMismatches": [
+      {
+        "NodeName": "cpu",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI300X\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x",
+        "Reasons": [
+          "resource amd.com/gpu requested 9, allocatable 8"
+        ]
+      },
+      {
+        "NodeName": "mi300x-cpx",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-small",
+        "Reasons": [
+          "resource amd.com/gpu requested 9, allocatable 8",
+          "resource cpu requested 36, allocatable 2"
+        ]
+      },
+      {
+        "NodeName": "mi355x",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI300X\" is missing",
+          "resource amd.com/gpu requested 9, allocatable 8"
+        ]
+      }
+    ],
+    "ResolvedNodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.MI300X",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                "operator": "DoesNotExist"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Conditions": [
+      {
+        "Type": "Deployable",
+        "Status": "True",
+        "Reason": "Deployable",
+        "Message": "Profile has aimId and modelSources populated"
+      },
+      {
+        "Type": "HardwareAvailable",
+        "Status": "True",
+        "Reason": "HardwareAvailable",
+        "Message": "Matching nodes found in cluster"
+      }
+    ],
+    "ComponentHealth": [
+      {
+        "Component": "Hardware",
+        "State": "Ready",
+        "Reason": "HardwareAvailable",
+        "Message": ""
+      }
+    ]
+  },
+  "MI355X x8": {
+    "MatchingNodes": 1,
+    "OmittedMismatches": 1,
+    "NodeMismatches": [
+      {
+        "NodeName": "cpu",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.vendor.GPU.AMD\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI355X\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI355X\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-cpx",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI355X\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-no-gpu-resource",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI355X\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-small",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.MI355X\" is missing",
+          "resource cpu requested 32, allocatable 2"
+        ]
+      }
+    ],
+    "ResolvedNodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.vendor.GPU.AMD",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.MI355X",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                "operator": "DoesNotExist"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Conditions": [
+      {
+        "Type": "Deployable",
+        "Status": "True",
+        "Reason": "Deployable",
+        "Message": "Profile has aimId and modelSources populated"
+      },
+      {
+        "Type": "HardwareAvailable",
+        "Status": "True",
+        "Reason": "HardwareAvailable",
+        "Message": "Matching nodes found in cluster"
+      }
+    ],
+    "ComponentHealth": [
+      {
+        "Component": "Hardware",
+        "State": "Ready",
+        "Reason": "HardwareAvailable",
+        "Message": ""
+      }
+    ]
+  },
+  "NVIDIA H100 x1": {
+    "MatchingNodes": 0,
+    "OmittedMismatches": 2,
+    "NodeMismatches": [
+      {
+        "NodeName": "cpu",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.vendor.GPU.NVIDIA\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.H100\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.vendor.GPU.NVIDIA\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.H100\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-cpx",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.vendor.GPU.NVIDIA\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.H100\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-no-gpu-resource",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.vendor.GPU.NVIDIA\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.H100\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-small",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.vendor.GPU.NVIDIA\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.H100\" is missing",
+          "resource cpu requested 4, allocatable 2"
+        ]
+      }
+    ],
+    "ResolvedNodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.vendor.GPU.NVIDIA",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.H100",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                "operator": "DoesNotExist"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Conditions": [
+      {
+        "Type": "Deployable",
+        "Status": "True",
+        "Reason": "Deployable",
+        "Message": "Profile has aimId and modelSources populated"
+      },
+      {
+        "Type": "HardwareAvailable",
+        "Status": "False",
+        "Reason": "HardwareNotAvailable",
+        "Message": "No cluster nodes match accelerator labels and resource requests"
+      }
+    ],
+    "ComponentHealth": [
+      {
+        "Component": "Hardware",
+        "State": "NotAvailable",
+        "Reason": "HardwareNotAvailable",
+        "Message": "No cluster nodes match accelerator labels and resource requests"
+      }
+    ]
+  },
+  "R9700 x2 on the mixed node": {
+    "MatchingNodes": 0,
+    "OmittedMismatches": 2,
+    "NodeMismatches": [
+      {
+        "NodeName": "cpu",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.R9700\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.R9700\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-cpx",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.R9700\" is missing",
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-no-gpu-resource",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.R9700\" is missing"
+        ]
+      },
+      {
+        "NodeName": "mi300x-small",
+        "Reasons": [
+          "required node label \"feature.node.kubernetes.io/aim-accelerator.R9700\" is missing",
+          "resource cpu requested 8, allocatable 2"
+        ]
+      }
+    ],
+    "ResolvedNodeAffinity": {
+      "requiredDuringSchedulingIgnoredDuringExecution": {
+        "nodeSelectorTerms": [
+          {
+            "matchExpressions": [
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.R9700",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default",
+                "operator": "Exists"
+              },
+              {
+                "key": "feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU",
+                "operator": "DoesNotExist"
+              }
+            ]
+          }
+        ]
+      }
+    },
+    "Conditions": [
+      {
+        "Type": "Deployable",
+        "Status": "True",
+        "Reason": "Deployable",
+        "Message": "Profile has aimId and modelSources populated"
+      },
+      {
+        "Type": "HardwareAvailable",
+        "Status": "False",
+        "Reason": "HardwareNotAvailable",
+        "Message": "No cluster nodes match accelerator labels and resource requests"
+      }
+    ],
+    "ComponentHealth": [
+      {
+        "Component": "Hardware",
+        "State": "NotAvailable",
+        "Reason": "HardwareNotAvailable",
+        "Message": "No cluster nodes match accelerator labels and resource requests"
+      }
+    ]
+  }
+}

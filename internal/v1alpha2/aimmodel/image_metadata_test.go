@@ -83,7 +83,7 @@ func TestImageModelWithoutLegacyFetch_SetsStatusAndPrimaryProfile(t *testing.T) 
 				ModelFetchResult{
 					model:         model,
 					discovery:     recommendedCatalogDecision(),
-					nodes:         controllerutils.FetchResult[[]corev1.Node]{Value: []corev1.Node{testMI300XNode()}},
+					nodes:         controllerutils.FetchResult[aimprofile.NodeInventory]{Value: aimprofile.NodesOnly([]corev1.Node{testMI300XNode()})},
 					imageMetadata: reconcile.imageMetadata,
 				},
 			)
@@ -110,7 +110,7 @@ func TestImageModelWithoutLegacyFetch_SetsStatusAndPrimaryProfile(t *testing.T) 
 				ClusterModelFetchResult{
 					model:         model,
 					discovery:     recommendedCatalogDecision(),
-					nodes:         controllerutils.FetchResult[[]corev1.Node]{Value: []corev1.Node{testMI300XNode()}},
+					nodes:         controllerutils.FetchResult[aimprofile.NodeInventory]{Value: aimprofile.NodesOnly([]corev1.Node{testMI300XNode()})},
 					imageMetadata: reconcile.imageMetadata,
 				},
 			)
