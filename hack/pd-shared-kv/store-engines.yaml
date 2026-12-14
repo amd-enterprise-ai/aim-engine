@@ -1,0 +1,182 @@
+# Shared KV cache, part 2 of 3: two vLLM engines that share the Mooncake Store,
+# as KServe LLMInferenceServices running the AIM image unchanged. engine-a uses
+# rail 0 and engine-b rail 3, one GPU each, both on fabric-10.
+#
+# KServe merges its own template, then baseRefs in order, then the service's
+# spec. The baseRefs split the settings: the AIM runtime, the store connector,
+# and the rail. One service per rail, because replicas share one pod template
+# and so would all ask for the same rail.
+#
+# Changing a running service makes KServe v0.20.0 start a new pod first, which
+# waits forever for the rail and GPU the old pod holds. Delete and apply again.
+# No value may contain two opening braces in a row: KServe renders the merged
+# spec as a Go template.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: mooncake-config
+  namespace: kv-cache
+data:
+  # cluster: device_name is the rail's RDMA device inside the pod
+  rail0.json: |
+    {"mode": "standalone-store", "metadata_server": "P2PHANDSHAKE",
+     "master_server_address": "mooncake-master:50051", "global_segment_size": 0,
+     "local_buffer_size": "4GB", "protocol": "rdma", "device_name": "mlx5_0",
+     "enable_offload": false}
+  rail3.json: |
+    {"mode": "standalone-store", "metadata_server": "P2PHANDSHAKE",
+     "master_server_address": "mooncake-master:50051", "global_segment_size": 0,
+     "local_buffer_size": "4GB", "protocol": "rdma", "device_name": "mlx5_3",
+     "enable_offload": false}
+---
+# The AIM image in place of KServe's vLLM command. AIM picks its profile for the
+# GPU and downloads the model itself, so KServe's storage initializer is off.
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceServiceConfig
+metadata:
+  name: aim-qwen3-0-6b
+  namespace: kv-cache
+spec:
+  storageInitializer:
+    enabled: false
+  template:
+    containers:
+      - name: main
+        image: amdenterpriseai/aim-base:2026.42
+        command: ["./entrypoint.py"]
+        workingDir: /workspace
+        env:
+          - { name: AIM_MODEL_ID, value: Qwen/Qwen3-0.6B }
+          - { name: AIM_CACHE_PATH, value: /models/aim }
+          - { name: HF_HOME, value: /models/hf }
+          - { name: HF_HUB_CACHE, value: /models/hf/hub }   # the template's /models would win over HF_HOME
+          - { name: DO_NOT_TRACK, value: "1" }
+        securityContext:
+          runAsNonRoot: false                   # AIM images run as root
+        startupProbe:
+          periodSeconds: 10
+          timeoutSeconds: 5
+          failureThreshold: 360
+        livenessProbe:
+          periodSeconds: 10
+          timeoutSeconds: 10
+          failureThreshold: 6
+        readinessProbe:
+          periodSeconds: 5
+          timeoutSeconds: 5
+          failureThreshold: 3
+        resources:
+          requests:
+            cpu: "8"
+            memory: 64Gi
+          limits:
+            memory: 64Gi
+            amd.com/gpu: "1"
+    volumes:
+      - name: dshm
+        emptyDir: { medium: Memory, sizeLimit: 8Gi }
+---
+# vLLM's MooncakeStoreConnector: save every prompt's KV to the store, load it
+# from there when another engine computed it. AIM turns AIM_ENGINE_ARGS keys into
+# vLLM flags.
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceServiceConfig
+metadata:
+  name: mooncake-store-connector
+  namespace: kv-cache
+spec:
+  template:
+    containers:
+      - name: main
+        env:
+          - name: AIM_ENGINE_ARGS               # "recompute": a failed store read doesn't fail the request
+            value: '{"kv-transfer-config": {"kv_connector": "MooncakeStoreConnector", "kv_role": "kv_both", "kv_load_failure_policy": "recompute"}}'
+          - { name: PYTHONHASHSEED, value: "0" }                   # the same on every engine: blocks are keyed by hash
+          - { name: MC_ENABLE_DEST_DEVICE_AFFINITY, value: "1" }   # use the store's NIC on this engine's rail
+        securityContext:
+          capabilities:
+            add: ["IPC_LOCK"]
+        volumeMounts:
+          - { name: mooncake-config, mountPath: /etc/mooncake, readOnly: true }
+    volumes:
+      - name: mooncake-config
+        configMap:
+          name: mooncake-config
+---
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceServiceConfig
+metadata:
+  name: rdma-rail0
+  namespace: kv-cache
+spec:
+  annotations:
+    k8s.v1.cni.cncf.io/networks: rdma-bench/rdma-rail0       # cluster
+  template:
+    containers:
+      - name: main
+        env:
+          - { name: MOONCAKE_CONFIG_PATH, value: /etc/mooncake/rail0.json }
+        resources:
+          limits:
+            rdma/rail0: "1"
+---
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceServiceConfig
+metadata:
+  name: rdma-rail3
+  namespace: kv-cache
+spec:
+  annotations:
+    k8s.v1.cni.cncf.io/networks: aim-wilanzen-dev/kv-rail3   # cluster
+  template:
+    containers:
+      - name: main
+        env:
+          - { name: MOONCAKE_CONFIG_PATH, value: /etc/mooncake/rail3.json }
+        resources:
+          limits:
+            rdma/rail3: "1"
+---
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: engine-a
+  namespace: kv-cache
+spec:
+  model:
+    uri: hf://Qwen/Qwen3-0.6B
+    name: Qwen/Qwen3-0.6B
+  replicas: 1
+  labels:
+    kv-cache/pool: shared-kv                    # store-picker.yaml's pool selects on this
+  baseRefs:
+    - name: aim-qwen3-0-6b
+    - name: mooncake-store-connector
+    - name: rdma-rail0
+  template:
+    nodeSelector:
+      kubernetes.io/hostname: ml-ai-ubuntu-gpu-mi325x8-2048gb-fabric-10   # cluster
+    containers:
+      - name: main
+---
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: engine-b
+  namespace: kv-cache
+spec:
+  model:
+    uri: hf://Qwen/Qwen3-0.6B
+    name: Qwen/Qwen3-0.6B
+  replicas: 1
+  labels:
+    kv-cache/pool: shared-kv
+  baseRefs:
+    - name: aim-qwen3-0-6b
+    - name: mooncake-store-connector
+    - name: rdma-rail3
+  template:
+    nodeSelector:
+      kubernetes.io/hostname: ml-ai-ubuntu-gpu-mi325x8-2048gb-fabric-10   # cluster
+    containers:
+      - name: main
