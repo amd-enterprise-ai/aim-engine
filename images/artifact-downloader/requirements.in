@@ -1,0 +1,21 @@
+# Direct Python dependencies of the artifact downloader. The image installs
+# requirements.txt, which pins these and everything they pull in, with hashes.
+# `make downloader-lock` re-resolves it to the newest versions allowed here;
+# `make release-prep` runs it for every release.
+
+huggingface_hub>=2.6.0,<3
+hf_xet>=1.8.0,<2
+
+# botocore trusts certifi when importable and otherwise falls back to its own
+# vendored cacert.pem; nothing else pulls certifi in.
+certifi
+
+# Held at the last boto3 before 1.36, which computes and validates S3
+# checksums by default; some S3-compatible servers reject those requests.
+boto3==1.35.99
+botocore==1.35.99
+cloudpathlib[s3]==0.20.0
+tenacity>=9.0.0,<10
+
+# Listed so the image installs a current pip; the Dockerfile removes it again.
+pip

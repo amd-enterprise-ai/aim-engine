@@ -180,6 +180,22 @@ test-artifact-downloader: ## Run dependency-free artifact-downloader script test
 	PYTHONPATH=images/artifact-downloader python3 -m unittest discover \
 		-s images/artifact-downloader/tests -p 'test_combine_ca.py'
 
+# --python-version must match the base image in images/artifact-downloader/Dockerfile.
+DOWNLOADER_LOCK_FLAGS = --python-platform linux --python-version 3.12 --generate-hashes \
+	--custom-compile-command "make downloader-lock" --quiet
+
+.PHONY: downloader-lock
+downloader-lock: ## Re-resolve the artifact-downloader Python lock (requirements.txt) to the newest allowed versions.
+	cd images/artifact-downloader && uv pip compile requirements.in $(DOWNLOADER_LOCK_FLAGS) --upgrade -o requirements.txt
+
+.PHONY: downloader-lock-check
+downloader-lock-check: ## Fail if the artifact-downloader lock is out of date with requirements.in.
+	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT \
+	&& cp images/artifact-downloader/requirements.txt "$$tmp/requirements.txt" \
+	&& (cd images/artifact-downloader && uv pip compile requirements.in $(DOWNLOADER_LOCK_FLAGS) -o "$$tmp/requirements.txt") \
+	&& { diff -u images/artifact-downloader/requirements.txt "$$tmp/requirements.txt" \
+		|| { echo "images/artifact-downloader/requirements.txt is out of date; run 'make downloader-lock'."; exit 1; }; }
+
 .PHONY: test-upgrade-preflight
 test-upgrade-preflight: ## Run the upgrade preflight script tests against a fake kubectl.
 	python3 -B hack/test_upgrade_preflight.py

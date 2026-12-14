@@ -46,7 +46,7 @@ Run:
 make release-prep VERSION=vX.Y.Z
 ```
 
-This creates branch `release/vX.Y.Z` and generates `.tmp/release-context/`.
+This creates branch `release/vX.Y.Z` and generates `.tmp/release-context/`. It also runs `make downloader-lock`, which re-resolves the artifact downloader's Python dependencies (`images/artifact-downloader/requirements.txt`) to the newest versions `requirements.in` allows. The refreshed lock stays uncommitted so it ships in the release PR, where CI builds and tests the image with it. The release candidates and the final release are then built from the same lock. `uv` comes from `mise install`.
 
 Check the `Base:` line in `release-context.md`: it should be the previous release. The script picks the most recent tag reachable from `main`, which can be a release candidate. If it is, rerun with the base explicitly:
 ```bash
@@ -66,6 +66,7 @@ Read `.tmp/release-context/release-context.md`. Note the version, commit log, an
 - If `internal/` files appear → read `internal.diff` (full diff of controller/domain logic)
 - If `config/crd/` files appear → read `crds.diff` (full diff -- often large, skim for field changes)
 - If `config/helm/` files appear → read `helm.diff` (full diff)
+- If `downloader-lock.diff` has changes → add one **Changed** entry naming the notable artifact downloader upgrades (for example `huggingface_hub` or `hf_xet`), not every transitive package
 - `docs.diff` and `tests.diff` contain only a diffstat (file list with line counts), not full diffs. Use them to note scope of doc/test changes.
 - Skip files marked as empty in the summary table.
 
@@ -112,7 +113,7 @@ The user should review the changelog, then commit and push the release branch.
 
 If asked, help with:
 ```bash
-git add CHANGELOG.md
+git add CHANGELOG.md images/artifact-downloader/requirements.txt
 git commit -m "Release notes for vX.Y.Z"
 git push -u origin release/vX.Y.Z
 ```

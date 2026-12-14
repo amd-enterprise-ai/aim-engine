@@ -5,24 +5,18 @@ FROM python:3.12-slim
 # Optional build secret id=pip_ca: a CA bundle used only to let pip validate TLS
 # behind an intercepting proxy. Never copied into the image; absent on clean
 # networks, where pip's default bundle is used.
+# requirements.txt is generated from requirements.in by `make downloader-lock`
+# and pins every package with hashes, so rebuilding the same commit installs
+# the same Python packages.
 RUN --mount=type=secret,id=pip_ca \
+    --mount=type=bind,source=requirements.txt,target=/tmp/requirements.txt \
     apt-get update && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends \
     kubectl \
     procps \
     && rm -rf /var/lib/apt/lists/* \
     && if [ -f /run/secrets/pip_ca ]; then export PIP_CERT=/run/secrets/pip_ca; fi \
-    && pip install --no-cache-dir -U "pip==26.3.1" \
-    && pip install --no-cache-dir "huggingface_hub==2.6.0" "hf_xet==1.8.2" \
-    # Pin boto3/botocore (not just transitively) for reproducible signing.
-    # botocore trusts certifi when importable and otherwise falls back to its
-    # own vendored cacert.pem; nothing else pulls certifi in, so install it.
-    && pip install --no-cache-dir \
-        "cloudpathlib[s3]==0.20.0" \
-        "boto3==1.35.99" \
-        "botocore==1.35.99" \
-        "certifi==2026.11.20" \
-        "tenacity==9.0.0" \
+    && pip install --no-cache-dir --require-hashes -r /tmp/requirements.txt \
     # Nothing runs pip at runtime, so the image doesn't ship it.
     && pip uninstall -y pip
 
