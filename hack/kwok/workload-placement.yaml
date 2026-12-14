@@ -1,0 +1,54 @@
+# Places the pods of the KWOK workload lane (hack/kind/config-kwok.yaml) on the
+# KWOK nodes: every pod created in a namespace labelled
+# aim.eai.amd.com/kwok-workloads=true gets the KWOK nodes' label as a node
+# selector and a toleration for their taint. tests/chainsaw/config/kind-kwok.yaml
+# labels every test namespace.
+#
+# Job pods are left alone and run on the real node. The operator reads the logs
+# of its discovery and check-size Jobs and its download Jobs write the model
+# files, none of which a KWOK pod produces. The Job controller labels every pod
+# it creates with batch.kubernetes.io/job-name.
+#
+# Needs the MutatingAdmissionPolicy feature gate and the
+# admissionregistration.k8s.io/v1beta1 API, which config-kwok.yaml enables.
+apiVersion: admissionregistration.k8s.io/v1beta1
+kind: MutatingAdmissionPolicy
+metadata:
+  name: kwok-workload-placement
+spec:
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE"]
+        resources: ["pods"]
+    namespaceSelector:
+      matchLabels:
+        aim.eai.amd.com/kwok-workloads: "true"
+  matchConditions:
+    - name: not-a-job-pod
+      expression: >-
+        !has(object.metadata.labels) ||
+        !('batch.kubernetes.io/job-name' in object.metadata.labels)
+  failurePolicy: Fail
+  reinvocationPolicy: Never
+  mutations:
+    - patchType: JSONPatch
+      jsonPatch:
+        expression: >-
+          (has(object.spec.nodeSelector)
+            ? [JSONPatch{op: "add", path: "/spec/nodeSelector/type", value: "kwok"}]
+            : [JSONPatch{op: "add", path: "/spec/nodeSelector", value: {"type": "kwok"}}])
+          +
+          (has(object.spec.tolerations)
+            ? [JSONPatch{op: "add", path: "/spec/tolerations/-",
+                value: Object.spec.tolerations{key: "kwok.x-k8s.io/node", operator: "Exists", effect: "NoSchedule"}}]
+            : [JSONPatch{op: "add", path: "/spec/tolerations",
+                value: [Object.spec.tolerations{key: "kwok.x-k8s.io/node", operator: "Exists", effect: "NoSchedule"}]}])
+---
+apiVersion: admissionregistration.k8s.io/v1beta1
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: kwok-workload-placement
+spec:
+  policyName: kwok-workload-placement

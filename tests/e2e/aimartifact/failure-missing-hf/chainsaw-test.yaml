@@ -6,7 +6,6 @@ metadata:
   labels:
     requires: external-network
     hf-access: live
-    real-pods: required
 spec:
   steps:
     - use:

@@ -19,8 +19,6 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: v1alpha2-aimservice-model-only-shapes
-  labels:
-    real-pods: required
 spec:
   timeouts:
     assert: 180s

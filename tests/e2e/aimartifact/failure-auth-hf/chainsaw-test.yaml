@@ -6,7 +6,6 @@ metadata:
   labels:
     requires: external-network
     hf-access: anonymous
-    real-pods: required
 spec:
   steps:
     - name: Create artifact

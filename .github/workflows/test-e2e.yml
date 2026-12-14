@@ -569,10 +569,10 @@ jobs:
         if: always()
         run: rm -f "${KUBECONFIG}"
 
-  # The Kind suite with every test pod on KWOK nodes (hack/kind/config-kwok.yaml).
-  # The platform runs on the one real node; KWOK marks test pods Ready at once
-  # and deletes them without a grace period. Tests labelled real-pods=required
-  # stay in the test-e2e (Both) leg only.
+  # The Kind suite with test pods on KWOK nodes (hack/kind/config-kwok.yaml).
+  # The platform and the operator's Job pods run on the one real node; KWOK
+  # marks the other test pods Ready at once and deletes them without a grace
+  # period. Tests labelled real-pods=required stay in the test-e2e (Both) leg only.
   test-e2e-kwok-workloads:
     name: test-e2e-kwok-workloads
     runs-on: ubuntu-latest
@@ -641,15 +641,17 @@ jobs:
       - name: Create Kind cluster
         run: kind create cluster --name "${KIND_CLUSTER}" --config hack/kind/config-kwok.yaml
 
-      - name: Check the API server enables the namespace scheduling plugins
+      - name: Check the API server serves MutatingAdmissionPolicy and ExtendedResourceToleration
         run: |
           args=$(kubectl -n kube-system get pod -l component=kube-apiserver -o jsonpath='{.items[0].spec.containers[0].command}')
-          for plugin in PodNodeSelector PodTolerationRestriction ExtendedResourceToleration; do
-            if ! echo "$args" | grep -q "$plugin"; then
-              echo "::error::kind did not apply the kubeadm patch in hack/kind/config-kwok.yaml ($plugin missing)"
-              exit 1
-            fi
-          done
+          if ! echo "$args" | grep -q ExtendedResourceToleration; then
+            echo "::error::kind did not apply the kubeadm patch in hack/kind/config-kwok.yaml"
+            exit 1
+          fi
+          if ! kubectl api-resources --api-group=admissionregistration.k8s.io | grep -q mutatingadmissionpolicies; then
+            echo "::error::kind did not enable MutatingAdmissionPolicy (featureGates and runtimeConfig in hack/kind/config-kwok.yaml)"
+            exit 1
+          fi
 
       - name: Install Kind dependencies (NFS provisioner)
         run: helmfile sync -f hack/kind/helmfile.yaml.gotmpl
@@ -746,6 +748,7 @@ jobs:
         run: |
           make kwok-install
           make fake-gpu-fleet FAKE_GPU_FLEET=hack/fakegpu/kind-workers.yaml
+          kubectl apply -f hack/kwok/workload-placement.yaml
 
       - name: Run Chainsaw tests on KWOK workers
         env:
