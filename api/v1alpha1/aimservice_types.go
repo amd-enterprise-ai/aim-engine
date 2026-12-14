@@ -803,12 +803,17 @@ func (s *AIMServiceStatus) SetObservedGeneration(generation int64) {
 func (s *AIMServiceStatus) SetStatus(status string) {
 	// Map framework statuses to AIMService-specific statuses.
 	// AIMService uses: Pending, Starting, Running, Failed, Degraded
-	// Framework uses: Pending, Progressing, Ready, Failed, Degraded
+	// Framework uses: Pending, Progressing, Ready, Failed, Degraded, NotAvailable
+	// The status enum rejects any other value, and the API server then drops
+	// the whole status update, conditions included.
 	switch constants.AIMStatus(status) {
 	case constants.AIMStatusProgressing:
 		s.Status = constants.AIMStatusStarting
 	case constants.AIMStatusReady:
 		s.Status = constants.AIMStatusRunning
+	case constants.AIMStatusNotAvailable:
+		// No node can run the service yet; it starts once one appears.
+		s.Status = constants.AIMStatusPending
 	default:
 		s.Status = constants.AIMStatus(status)
 	}
