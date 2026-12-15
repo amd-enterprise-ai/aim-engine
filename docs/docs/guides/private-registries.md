@@ -121,6 +121,11 @@ spec:
     - "my-org/private-model:1.2.3"
 ```
 
+The operator inspects images with the credentials in these pull secrets. It
+does not use cloud provider credential helpers or the operator pod's cloud
+identity, so discovery from Amazon ECR, Azure Container Registry or Google
+Artifact Registry also needs a pull secret that holds a registry credential.
+
 ## HuggingFace Authentication
 
 For models sourced from private HuggingFace repositories (`hf://` URLs), provide a token to the download Jobs through the runtime config `spec.caching.env`:
