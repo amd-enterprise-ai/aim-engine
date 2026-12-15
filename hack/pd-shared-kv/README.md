@@ -200,8 +200,9 @@ loads (see below):
   the same bf16 tie.
 - For this small model the store helps only for long prompts: at 32k loading
   beats computing, at 8k it's slower (as in setup 1).
-- A new pod's first two or three store loads took 0.7 to 1 s, even after warm-up
-  prompts. We haven't found out why.
+- A new pod's first two or three store loads took 0.7 to 1 s. The store isn't the
+  cause: each of those requests compiled a new variant of the attention kernel
+  (see "Things that bite").
 
 ## How to run it
 
@@ -332,6 +333,17 @@ The counter shows the prompt's tokens up to its last full 64-token block.
   attention, about 20 % faster on long prompts here). Compare with and without a
   connector using the same `--attention-backend`, or the KV cache looks better
   than it is.
+- **A new pod compiles that attention kernel on first use, about 0.7 s per
+  variant.** A store hit or a local prefix hit leaves a short tail over a long
+  context, which needs AITER's split-KV kernel with 16 to 128 segments; each
+  segment count is a separate Triton compile, and startup compiles none of them.
+  Triton's cache is in `$HOME`, an `emptyDir`, so every new pod starts cold. vLLM
+  reports only the first compile per kernel; add `"jit-monitor-verbose": true` to
+  `AIM_ENGINE_ARGS` to see them all. Sending prompts of about 0.6k, 1.1k, 2.1k
+  and 4.2k tokens twice each before traffic compiles the single-request variants
+  (avoid lengths of 64n+1 tokens, whose second send takes another path). Batched
+  requests need more variants, so `TRITON_CACHE_DIR` on a volume that outlives
+  the pod should be the better fix; we haven't tried it.
 - **On AI Gateway 1.0 the picker fails closed.** While it's down, every request
   for its model gets HTTP 500.
 - **Adding or removing an AIGatewayRoute restarts ai-gateway's Envoy pod**, which
@@ -353,4 +365,5 @@ The counter shows the prompt's tokens up to its last full 64-token block.
 - **The store is a single pod.** Mooncake replication across store pods is
   untested.
 - **Still to test:** a larger model under load, where these setups should pay off;
-  more than one replica per role; why a new pod's first store loads are slow.
+  more than one replica per role; a Triton cache on a volume, so new pods skip
+  the attention compiles.
