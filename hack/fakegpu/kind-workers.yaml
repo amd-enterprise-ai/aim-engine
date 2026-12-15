@@ -2,9 +2,17 @@
 # KWOK workload lane (hack/kind/config-kwok.yaml). They carry the same labels
 # and, like those workers, advertise no amd.com/gpu. Without GPUs the generator
 # taints them kwok.x-k8s.io/node=fake:NoSchedule.
+#
+# Kind workers report the host's cpu and memory, which on a GitHub-hosted
+# ubuntu-latest runner is 4 CPUs and 16Gi. Without amd.com/gpu, the operator's
+# node matching checks only cpu and memory, so the stand-ins report the same
+# capacity: larger nodes would fit GPU profiles that the Kind lane rejects.
 groups:
   - name: kind-worker-mi300x
     count: 1
+    capacity:
+      cpu: "4"
+      memory: 16Gi
     labels:
       amd.com/gpu.device-id: "74a1"
       amd.com/gpu.vram: "192G"
@@ -14,6 +22,9 @@ groups:
       feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default: "8"
   - name: kind-worker-mi350x
     count: 1
+    capacity:
+      cpu: "4"
+      memory: 16Gi
     labels:
       amd.com/gpu.device-id: "75a0"
       amd.com/gpu.vram: "288G"
