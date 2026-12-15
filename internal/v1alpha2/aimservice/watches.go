@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -46,6 +47,7 @@ import (
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
+	"github.com/amd-enterprise-ai/aim-engine/internal/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/aimprofile"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/profilecache"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/profileyaml"
@@ -121,18 +123,35 @@ const (
 //
 // Watch sources:
 //   - Node -> services whose merged service resources need node matching
-//   - AIMProfile  -> namespace profile events (name + source-model label + spec.aimId)
+//   - AIMProfile  -> namespace profile events (name + source-model label and
+//     its image + spec.aimId)
 //   - AIMClusterProfile -> cluster profile events fan out across all namespaces
 //   - AIMProfileCache -> downstream cache state
 //   - AIMModel / AIMClusterModel -> upstream model state for model-driven
 //     services (status.managedProfiles drives downstream profile readiness).
 //   - AIMRuntimeConfig / AIMClusterRuntimeConfig -> services that read the
 //     merged runtime config (routing, label propagation).
-func RegisterWatches(ctx context.Context, mgr manager.Manager, b *builder.Builder, c client.Client) (*builder.Builder, error) {
+//   - ResourceClaimTemplate -> the owning DRA service, when the cluster
+//     serves resource.k8s.io/v1.
+func RegisterWatches(
+	ctx context.Context,
+	mgr manager.Manager,
+	b *builder.Builder,
+	c client.Client,
+	draAPIServed bool,
+) (*builder.Builder, error) {
 	if err := registerServiceIndexes(ctx, mgr); err != nil {
 		return nil, err
 	}
 
+	// Services with resource overrides match nodes themselves, so the DRA
+	// inventory changes which nodes match, like node changes.
+	b = utils.WatchAMDGPUDRAInventory(b, draAPIServed, handler.EnqueueRequestsFromMapFunc(findServicesForResourceNodeChange(c)))
+	// The ResourceClaimTemplates DRA services claim GPUs from. Reconcile lists
+	// them through the cache, so the informer must be started here.
+	if draAPIServed {
+		b = b.Owns(&resourcev1.ResourceClaimTemplate{})
+	}
 	return b.
 		Watches(
 			&corev1.Node{},
@@ -339,7 +358,9 @@ func acceleratorNodeLabelsChanged(oldLabels, newLabels map[string]string) bool {
 // matching rather than to every AIMService in the cluster.
 func findServicesForResourceNodeChange(c client.Client) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
-		if _, ok := obj.(*corev1.Node); !ok {
+		switch obj.(type) {
+		case *corev1.Node, *resourcev1.ResourceSlice, *resourcev1.DeviceClass:
+		default:
 			return nil
 		}
 		requests := map[types.NamespacedName]struct{}{}
@@ -392,6 +413,11 @@ func profileRelevantChangePredicate() predicate.Predicate {
 				return true
 			}
 			if !equality.Semantic.DeepEqual(oldAff, newAff) {
+				return true
+			}
+			oldCount, oldByAllocation := profileNodeCounts(e.ObjectOld)
+			newCount, newByAllocation := profileNodeCounts(e.ObjectNew)
+			if oldCount != newCount || !equality.Semantic.DeepEqual(oldByAllocation, newByAllocation) {
 				return true
 			}
 			return provenanceLabelsChanged(e.ObjectOld.GetLabels(), e.ObjectNew.GetLabels())
@@ -494,6 +520,21 @@ func profileRelevantFields(obj client.Object) (
 	}
 }
 
+// profileNodeCounts extracts the profile's matching-node counts. They can
+// change while the profile stays Ready, for example when DRA nodes join a
+// profile that already has device-plugin nodes, and services read them to
+// check that nodes exist for their GPU allocation mode.
+func profileNodeCounts(obj client.Object) (int32, *aimv1alpha2.AIMProfileMatchingNodes) {
+	switch p := obj.(type) {
+	case *aimv1alpha2.AIMProfile:
+		return p.Status.MatchingNodes, p.Status.MatchingNodesByAllocation
+	case *aimv1alpha2.AIMClusterProfile:
+		return p.Status.MatchingNodes, p.Status.MatchingNodesByAllocation
+	default:
+		return 0, nil
+	}
+}
+
 // modelRelevantFields extracts the model status fields the predicate cares
 // about (status, observedGeneration, the managedProfiles summary and the
 // ProfilesAvailable condition).
@@ -558,11 +599,51 @@ func findServicesForProfile(c client.Client) handler.MapFunc {
 			collectServicesByField(ctx, c, requests, ServiceModelNameIndex, sourceModel, profile.Namespace)
 			collectServicesByField(ctx, c, requests, ServiceSelectorModelRefIndex, sourceModel, profile.Namespace)
 		}
+		addSourceModelImageRequests(ctx, c, requests, profile.Labels, profile.Namespace, profile.Namespace)
 		if profile.Spec.AimId != "" {
 			collectServicesByField(ctx, c, requests, ServiceSelectorAimIdIndex, profile.Spec.AimId, profile.Namespace)
 		}
 		return requestsFromSet(requests)
 	}
+}
+
+// addSourceModelImageRequests adds the services whose spec.model.image is
+// the image of the profile's source model. A service without a resolved
+// profile, for example one waiting for nodes for its allocation mode, is
+// found only this way when the profile's node counts change, because its
+// model does not change.
+//
+// profileNamespace is the namespace of a namespaced profile's source model;
+// namespace == "" widens the service lookup to all namespaces.
+func addSourceModelImageRequests(
+	ctx context.Context,
+	c client.Client,
+	requests map[types.NamespacedName]struct{},
+	profileLabels map[string]string,
+	profileNamespace, namespace string,
+) {
+	name := profileLabels[constants.LabelKeySourceModel]
+	if name == "" {
+		return
+	}
+	var (
+		model client.Object
+		image *string
+	)
+	if profileLabels[constants.LabelKeySourceModelScope] == constants.LabelValueSourceModelScopeCluster || profileNamespace == "" {
+		m := &aimv1alpha2.AIMClusterModel{}
+		model, image = m, &m.Spec.Image
+	} else {
+		m := &aimv1alpha2.AIMModel{}
+		model, image = m, &m.Spec.Image
+	}
+	if err := c.Get(ctx, types.NamespacedName{Name: name, Namespace: profileNamespace}, model); err != nil {
+		if !isNotFoundLike(err) {
+			log.FromContext(ctx).Error(err, "failed to fetch the source model for profile watch", "model", name)
+		}
+		return
+	}
+	collectServicesByField(ctx, c, requests, ServiceModelImageIndex, *image, namespace)
 }
 
 func findServicesForClusterProfile(c client.Client) handler.MapFunc {
@@ -581,6 +662,7 @@ func findServicesForClusterProfile(c client.Client) handler.MapFunc {
 			collectServicesByField(ctx, c, requests, ServiceModelNameIndex, sourceModel, "")
 			collectServicesByField(ctx, c, requests, ServiceSelectorModelRefIndex, sourceModel, "")
 		}
+		addSourceModelImageRequests(ctx, c, requests, profile.Labels, "", "")
 		if profile.Spec.AimId != "" {
 			collectServicesByField(ctx, c, requests, ServiceSelectorAimIdIndex, profile.Spec.AimId, "")
 		}
