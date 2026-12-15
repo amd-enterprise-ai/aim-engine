@@ -70,6 +70,8 @@ kubectl get aimservice <name> -n <namespace> \
 
 For a service with `servingAPI: LLMInferenceService`, the refusing Deployment is the workload Deployment `<llminferenceservice>-kserve`, and the condition is `LLMInferenceServiceReady`.
 
+For a service that allocates GPUs through DRA, the pod exists, but its ResourceClaim can't be created. The condition is `InferenceServicePodsReady`, and its message gives the text of the pod's `FailedResourceClaimCreation` event, for example a quota on `gpu.amd.com.deviceclass.resource.k8s.io/devices`.
+
 Common causes:
 
 - **LimitRange**: The service sets a CPU or memory request but no limit, and the namespace LimitRange adds a default limit that is lower than the request. Set `spec.resources.limits` on the service, or change the LimitRange.

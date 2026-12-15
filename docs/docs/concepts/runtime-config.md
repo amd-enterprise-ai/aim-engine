@@ -428,6 +428,58 @@ with the query's expected names and labels and must emit delta values rather
 than cumulative counter totals, because the activation trigger uses a fixed
 `operationOverTime=avg`.
 
+## Accelerator allocation
+
+:::{admonition} Experimental
+:class: note
+
+GPU allocation through DRA is experimental. The ServingRuntime that DRA services get may change in later releases, and such a change restarts the pods of DRA services once when the operator is upgraded. A change to the device selector of their ResourceClaimTemplate applies only to services created after the upgrade, and to services whose device request changes. Other services keep their template, also for new and replacement pods. Services that use the device plugin are not affected.
+:::
+
+`spec.acceleratorAllocation.mode` selects how the inference pods of AIMServices request GPUs:
+
+- **`Auto`** (the default) uses the device plugin when a device-plugin node has the profile's GPUs, and DRA when only nodes with the AMD GPU DRA driver have them, such as nodes with more than one GPU model. With a `spec.resources` override, the nodes that fit the service's resources decide. A service that already runs keeps its mode while that mode has nodes, so adding DRA nodes never moves it. It moves to the other mode only when its own mode has had no node for two minutes, none of its pods still holds GPUs through its own mode, and the other mode has a node; or when it moves to another profile. The two minutes ride out a device plugin or DRA driver restart, during which a node briefly reports no GPUs, so a service scaled to zero doesn't move for good. While its own mode has no node, the service shows `status: Pending` with `Ready=False` and reason `NoNodesForAllocation`; pods that still hold GPUs keep serving, and the message says when the service moves. Spec changes such as `replicas` wait until the service moves, because new pods would have no node or could get the GPUs the old pods hold. `Auto` decides per profile. A service that selects its profile through `spec.model` or `spec.profile.selector` gets the best-ranked profile that has nodes for the mode it would get with that profile. A profile that only DRA nodes have can therefore win over a lower-ranked one with device-plugin nodes, and then the service uses DRA. To keep such a service on the device plugin, set the mode to `DevicePlugin`.
+- **`DRA`** requests the GPUs through a ResourceClaim for the AMD GPU DRA driver. It needs a service served as an InferenceService, with an AMD GPU profile that sets an accelerator vendor, model or count.
+- **`DevicePlugin`** requests them as `amd.com/gpu` (or `nvidia.com/gpu`).
+
+A GPU profile that sets no accelerator vendor, model or count gets no mode: its pods request what its `resources` say, as on a cluster without DRA.
+
+```yaml
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMClusterRuntimeConfig
+metadata:
+  name: default
+spec:
+  acceleratorAllocation:
+    mode: Auto
+```
+
+The mode follows the normal hierarchy:
+
+```
+AIMService.spec.acceleratorAllocation  >  namespace AIMRuntimeConfig  >  cluster AIMClusterRuntimeConfig  >  Auto
+```
+
+`status.acceleratorAllocation` on the AIMService reports the mode decided for it. Pods of the previous mode can still run while the InferenceService rolls out, or while no node has the decided mode. A service that selects its profile through `spec.model` or `spec.profile.selector` skips profiles that are Ready but have no node for the mode it would get with them, unless no candidate has one. With `Auto`, a service that can't use DRA, such as an LLMInferenceService, skips profiles that only DRA nodes have. When the mode has no matching node, the service reports `NoNodesForAllocation` and names the mode that has nodes, if the service can use it.
+
+A DRA service gets a ResourceClaimTemplate in its namespace, owned by the service. It requests `acceleratorCount` devices of one GPU model from the `gpu.amd.com` DeviceClass that the AMD GPU DRA driver installs. The devices are selected by the profile's model, by PCI device ID, and by its partitioning mode, the same way profiles match DRA nodes (see [Profiles](profiles.md#nodes-with-dra-gpus)). Its InferenceService references a variant of the profile's ServingRuntime without the `amd.com/gpu` request and node affinity, because the claim decides where the pod runs. When the device request changes, for example with the profile's `acceleratorCount`, the service gets a new template and a new variant of the ServingRuntime, and its pods roll out once onto both. The old template is deleted once the rollout has finished; the variant of the earlier request stays until the profile is deleted.
+
+:::{admonition} One allocator per GPU
+:class: warning
+
+The device plugin and the AMD GPU DRA driver don't see the GPUs the other has handed out. On a node where both run, a DRA pod can get a GPU that a device-plugin pod still uses, and its model server then fails to start for lack of GPU memory. Before the DRA driver takes over a node's GPUs, move the GPU pods off the node, for example with `kubectl drain`, and stop the device plugin there. When `Auto` moves a service between modes, AIM Engine waits only for that service's own pods. A service with an explicit `DRA` mode, an added replica, or a service whose own pods have stopped can still get a GPU that another service's pod uses, so drain the node even when every service uses `Auto`.
+:::
+
+DRA pods don't request `amd.com/gpu`, so the `ExtendedResourceToleration` admission plugin doesn't add its toleration to them. AIM Engine adds the same toleration (`amd.com/gpu`, `Exists`, `NoSchedule`) to DRA pods itself. Set any other taints they need to tolerate in `spec.tolerations`.
+
+:::{admonition} Quotas and dashboards
+:class: warning
+
+GPUs allocated through DRA are not `amd.com/gpu` requests, so dashboards or chargeback built on `amd.com/gpu` requests do not see them. Kubernetes charges DRA claims to quota on the DeviceClass (`gpu.amd.com.deviceclass.resource.k8s.io/devices`), and to a namespace `ResourceQuota` on `requests.amd.com/gpu` only while the DeviceClass maps `amd.com/gpu` (`extendedResourceName: amd.com/gpu`). Without the mapping, quota on the DeviceClass is the only way to limit DRA devices. The allocation mode is not a limit: a namespace `AIMRuntimeConfig` takes precedence over the cluster runtime config, and an AIMService's own mode over both, so `DevicePlugin` in the cluster runtime config doesn't stop a namespace from using DRA. See [Security](../admin/security.md).
+:::
+
+AIMServices served as an LLMInferenceService (`spec.servingAPI: LLMInferenceService`), services with NVIDIA profiles, and services that request `amd.com/gpu` in `spec.resources` request GPUs through the device plugin in `Auto` mode, and also when a runtime config sets `DRA`, because a runtime config's mode applies to many services. Setting `DRA` on such a service itself makes it `Failed`, with `ProfileConfigReady=False` and reason `AcceleratorAllocationUnsupported`.
+
 ## Tolerations
 
 `spec.tolerations` adds tolerations to the pods of AIMService inference workloads and to the Jobs that prepare a model, so they can be scheduled onto tainted nodes, such as GPU nodes reserved for inference:

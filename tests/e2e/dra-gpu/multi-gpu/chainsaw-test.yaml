@@ -1,0 +1,98 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+#
+# A DRA service on eight whole GPUs of one node. Its claim requires one
+# deviceID across the devices, and vLLM only starts with tensor parallel size
+# eight if the container really sees the eight GPUs.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: dra-gpu-multi-gpu
+  labels:
+    requires: gpu-amd-dra
+    hf-access: anonymous
+spec:
+  description: A DRA service on eight GPUs claims them with one deviceID, runs vLLM with tensor parallel size eight, and serves chat completions.
+  # Takes a whole node, which the other DRA tests share.
+  concurrent: false
+  bindings:
+    - name: gpus
+      value: 8
+  timeouts:
+    assert: 600s
+    cleanup: 600s
+  steps:
+    - name: An eight-GPU profile for the DRA nodes' GPU model
+      try:
+        - apply:
+            file: ../_shared/runtime-config.yaml
+        - script:
+            env:
+              - name: GPUS
+                value: (to_string($gpus))
+            content: bash ../_shared/accelerator-model.sh
+            outputs:
+              - name: model
+                value: ($stdout)
+        - apply:
+            file: ../_shared/profile.yaml
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: qwen3
+              status:
+                status: Ready
+                (matchingNodesByAllocation.dra > `0`): true
+
+    - name: The DRA service runs on eight GPUs and serves
+      try:
+        - apply:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: qwen3
+              spec:
+                runtimeConfigName: dra-gpu
+                profile:
+                  name: qwen3
+                replicas: 1
+        - assert:
+            timeout: 45m
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: qwen3
+              status:
+                status: Running
+                acceleratorAllocation: DRA
+        - assert:
+            resource:
+              apiVersion: resource.k8s.io/v1
+              kind: ResourceClaimTemplate
+              metadata:
+                labels:
+                  aim.eai.amd.com/service: qwen3
+              spec:
+                spec:
+                  devices:
+                    (requests[0].exactly.count): ($gpus)
+                    (constraints[0].matchAttribute): gpu.amd.com/deviceID
+        - script:
+            timeout: 12m
+            env:
+              - name: SERVICE
+                value: qwen3
+              - name: GPUS
+                value: (to_string($gpus))
+            content: bash ../_shared/assert-dra-pod.sh
+        - script:
+            timeout: 6m
+            env:
+              - name: HTTP_BASE_PATH
+                value: (join('', ['/integration/dra-gpu/', $namespace, '/qwen3/v1']))
+              - name: HTTP_ALLOW_REASONING_ONLY
+                value: "true"
+            content: bash ../../aimservice/gpu/_shared/validate-http.sh

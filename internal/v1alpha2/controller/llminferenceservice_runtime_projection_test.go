@@ -32,6 +32,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -118,6 +119,50 @@ func reconcileProjectionKey(t *testing.T, r *RuntimeProjectionReconciler, name s
 		NamespacedName: client.ObjectKey{Namespace: llmTestNamespace, Name: name},
 	}); err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
+	}
+}
+
+// The AIMService controller's field manager can own a key of a lazy ConfigMap
+// the projection no longer sets, such as the key of an earlier profile
+// version. The projection releases that manager's fields, so the key goes.
+func TestReconcile_releasesServiceFieldsOfLazyObjects(t *testing.T) {
+	profile := deployableClusterProfile()
+	name := serving.RuntimeName(profile.Name)
+	c := newLLMProjectionClient(t,
+		profile,
+		managedClusterServingRuntime(name, profile.Name),
+		makeConsumerISVC(llmTestConsumerName, llmTestNamespace, name),
+	)
+	r := &RuntimeProjectionReconciler{Client: c, Scheme: llmProjectionScheme(t)}
+	reconcileProjectionKey(t, r, name)
+
+	ctx := context.Background()
+	key := client.ObjectKey{Namespace: llmTestNamespace, Name: name}
+	stale := &unstructured.Unstructured{}
+	stale.SetAPIVersion("v1")
+	stale.SetKind("ConfigMap")
+	stale.SetNamespace(llmTestNamespace)
+	stale.SetName(name)
+	if err := unstructured.SetNestedStringMap(stale.Object, map[string]string{"stale.yaml": "old profile"}, "data"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Patch(ctx, stale, client.Apply, client.FieldOwner(serviceFieldOwner)); err != nil {
+		t.Fatalf("apply the stale key as the AIMService controller: %v", err)
+	}
+
+	reconcileProjectionKey(t, r, name)
+
+	var cm corev1.ConfigMap
+	if err := c.Get(ctx, key, &cm); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cm.Data["stale.yaml"]; ok || len(cm.Data) == 0 {
+		t.Errorf("ConfigMap data = %v, want only the projection's keys", cm.Data)
+	}
+	for _, entry := range cm.ManagedFields {
+		if entry.Manager == serviceFieldOwner {
+			t.Errorf("ConfigMap still lists field manager %s", serviceFieldOwner)
+		}
 	}
 }
 

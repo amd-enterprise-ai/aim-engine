@@ -95,6 +95,10 @@ type AIMServiceReconciler struct {
 	// cannot start against a missing API.
 	OpenTelemetryCollectorServed bool
 
+	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1,
+	// detected once at startup. The DRA watches and lists run only when it does.
+	DRAAPIServed bool
+
 	profileReconciler controllerutils.DomainReconciler[*aimv1alpha2.AIMService, *aimv1alpha1.AIMServiceStatus, profileservice.ServiceFetchResult, profileservice.ServiceObservation]
 	profilePipeline   *controllerutils.Pipeline[*aimv1alpha2.AIMService, *aimv1alpha1.AIMServiceStatus, profileservice.ServiceFetchResult, profileservice.ServiceObservation]
 }
@@ -120,6 +124,8 @@ type AIMServiceReconciler struct {
 // +kubebuilder:rbac:groups=opentelemetry.io,resources=opentelemetrycollectors,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=resource.k8s.io,resources=resourceslices;deviceclasses,verbs=get;list;watch
+// +kubebuilder:rbac:groups=resource.k8s.io,resources=resourceclaimtemplates,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=events,verbs=get;list;watch
@@ -228,6 +234,7 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	recorder := mgr.GetEventRecorderFor("aim-" + serviceName + "-controller")
 
 	r.profileReconciler = &profileservice.ProfileServiceReconciler{
+		DRAAPIServed:                 r.DRAAPIServed,
 		Scheme:                       r.Scheme,
 		Recorder:                     recorder,
 		APIReader:                    mgr.GetAPIReader(),
@@ -291,7 +298,7 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			)
 	}
 
-	b, err := profileservice.RegisterWatches(ctx, mgr, b, c)
+	b, err := profileservice.RegisterWatches(ctx, mgr, b, c, r.DRAAPIServed)
 	if err != nil {
 		return err
 	}
@@ -459,6 +466,18 @@ func (r *AIMServiceReconciler) findServicesForInferenceServiceEvent(ctx context.
 	evt, ok := obj.(*corev1.Event)
 	if !ok {
 		return nil
+	}
+
+	// The pod itself doesn't change when its ResourceClaim is refused.
+	if evt.InvolvedObject.Kind == "Pod" && evt.Reason == aimservice.PodEventReasonFailedResourceClaimCreation {
+		pod := &corev1.Pod{}
+		if err := r.Get(ctx, client.ObjectKey{
+			Namespace: evt.InvolvedObject.Namespace,
+			Name:      evt.InvolvedObject.Name,
+		}, pod); err != nil {
+			return nil
+		}
+		return r.findServicesForPredictorObject(ctx, pod)
 	}
 
 	if evt.InvolvedObject.Kind != "InferenceService" || evt.Type != corev1.EventTypeWarning {

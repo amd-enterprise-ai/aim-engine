@@ -61,6 +61,7 @@ const (
 	labelAMDGPU         = "feature.node.kubernetes.io/amd-gpu"
 	aimLabelPrefix      = "feature.node.kubernetes.io/aim-accelerator"
 	aimPartitionPrefix  = aimLabelPrefix + ".partitioning-scheme"
+	aimMixedModelsLabel = aimLabelPrefix + ".mixed-models.GPU"
 	canonicalSPXScheme  = "SPX-NPS1"
 	productNameMaxLen   = validation.LabelValueMaxLength - len("gpu.product-name.")
 	defaultNodeCPU      = "192"
@@ -84,7 +85,14 @@ const (
 	ModeDevicePlugin Mode = "device-plugin"
 	// ModeDRA publishes a ResourceSlice in the AMD GPU DRA driver's format.
 	ModeDRA Mode = "dra"
+	// ModeBoth does both, as a node does while it moves from the device
+	// plugin to the DRA driver. Each allocator hands out every GPU.
+	ModeBoth Mode = "both"
 )
+
+func (m Mode) advertisesGPUs() bool { return m != ModeDRA }
+
+func (m Mode) publishesSlices() bool { return m == ModeDRA || m == ModeBoth }
 
 // Fleet is the generator's input: groups of identical fake nodes.
 type Fleet struct {
@@ -190,8 +198,8 @@ func (f *Fleet) validate() error {
 		if g.Count < 1 {
 			return fmt.Errorf("group %s: count must be at least 1", g.Name)
 		}
-		if g.Mode != "" && g.Mode != ModeDevicePlugin && g.Mode != ModeDRA {
-			return fmt.Errorf("group %s: mode %q, want %q or %q", g.Name, g.Mode, ModeDevicePlugin, ModeDRA)
+		if g.Mode != "" && g.Mode != ModeDevicePlugin && g.Mode != ModeDRA && g.Mode != ModeBoth {
+			return fmt.Errorf("group %s: mode %q, want %q, %q or %q", g.Name, g.Mode, ModeDevicePlugin, ModeDRA, ModeBoth)
 		}
 		if len(g.GPUs) > 0 && g.CPU != nil {
 			return fmt.Errorf("group %s: cpu labels only apply to nodes without GPUs", g.Name)
@@ -200,7 +208,7 @@ func (f *Fleet) validate() error {
 		if err != nil {
 			return fmt.Errorf("group %s: %w", g.Name, err)
 		}
-		if g.Mode != ModeDRA && len(partitionModes(devices)) > 1 {
+		if g.Mode.advertisesGPUs() && len(partitionModes(devices)) > 1 {
 			return fmt.Errorf("group %s: GPUs in partition modes %v on one device-plugin node need the "+
 				"device plugin's mixed resource naming, which is not modelled; use mode: dra",
 				g.Name, partitionModes(devices))
@@ -319,8 +327,8 @@ func (f *Fleet) Objects() ([]runtime.Object, error) {
 		for i := range g.Count {
 			node := buildNode(f, g, i, devices)
 			objects = append(objects, node)
-			if g.Mode == ModeDRA && len(devices) > 0 {
-				objects = append(objects, buildResourceSlice(node.Name, devices, f.DriverVersion))
+			if g.Mode.publishesSlices() && len(devices) > 0 {
+				objects = append(objects, buildResourceSlice(node.Name, g.Name, devices, f.DriverVersion))
 			}
 		}
 	}
@@ -363,7 +371,7 @@ func buildNode(f *Fleet, g Group, i int, devices []device) *corev1.Node {
 	for k, v := range g.Capacity {
 		capacity[k] = v
 	}
-	if g.Mode != ModeDRA && len(devices) > 0 {
+	if g.Mode.advertisesGPUs() && len(devices) > 0 {
 		capacity[ResourceGPU] = *resource.NewQuantity(int64(devicePluginGPUs(devices)), resource.DecimalSI)
 	}
 
@@ -404,12 +412,12 @@ func devicePluginGPUs(devices []device) int {
 	return n
 }
 
-func buildResourceSlice(nodeName string, devices []device, driverVersion string) *resourcev1.ResourceSlice {
+func buildResourceSlice(nodeName, group string, devices []device, driverVersion string) *resourcev1.ResourceSlice {
 	return &resourcev1.ResourceSlice{
 		TypeMeta: metav1.TypeMeta{APIVersion: resourcev1.SchemeGroupVersion.String(), Kind: "ResourceSlice"},
 		ObjectMeta: metav1.ObjectMeta{
 			Name:   nodeName + "-" + DriverName,
-			Labels: map[string]string{LabelFakeGPU: "true"},
+			Labels: map[string]string{LabelFakeGPU: "true", LabelFakeGPUGroup: group},
 		},
 		Spec: resourcev1.ResourceSliceSpec{
 			Driver:   DriverName,
@@ -578,8 +586,9 @@ func gpuFamily(gfx int) string {
 
 // aimLabels returns the labels AIM Engine's AcceleratorDetector publishes. A
 // GPU node gets each model, the GPU family and the AMD vendor with their GPU
-// counts, and the partition schemes with their schedulable units; a node
-// without GPUs gets the CPU detector's labels, if a CPU is given.
+// counts, the partition schemes with their schedulable units, and with more
+// than one GPU model the mixed-models marker; a node without GPUs gets the CPU
+// detector's labels, if a CPU is given.
 func aimLabels(devices []device, cpu *CPU) map[string]string {
 	labels := map[string]string{}
 	if len(devices) == 0 {
@@ -598,6 +607,9 @@ func aimLabels(devices []device, cpu *CPU) map[string]string {
 	}
 	for model, n := range models {
 		labels[aimLabelPrefix+"."+model] = strconv.Itoa(n)
+	}
+	if len(models) > 1 {
+		labels[aimMixedModelsLabel] = strconv.Itoa(len(models))
 	}
 	total := strconv.Itoa(len(devices))
 	labels[aimLabelPrefix+".GPU"] = total

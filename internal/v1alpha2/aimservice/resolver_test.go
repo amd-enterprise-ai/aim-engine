@@ -28,6 +28,7 @@ import (
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -184,7 +185,7 @@ func TestResolveByName_NamespaceWins(t *testing.T) {
 		},
 	}
 
-	ns, cluster, res := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, cluster, res := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if !ns.OK() || ns.Value == nil || ns.Value.Name != "my-profile" {
 		t.Fatalf("resolver did not return the namespace profile: %+v", ns)
 	}
@@ -220,7 +221,7 @@ func TestResolveByName_ClusterFallback(t *testing.T) {
 		},
 	}
 
-	ns, clusterRes, _ := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, clusterRes, _ := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if ns.Value != nil {
 		t.Fatalf("namespace profile must be empty when only cluster profile exists")
 	}
@@ -242,7 +243,7 @@ func TestResolveByName_NotFound(t *testing.T) {
 		},
 	}
 
-	_, _, res := resolveProfileCandidates(context.Background(), c, nil, service)
+	_, _, res := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if res.notFoundReason != aimv1alpha1.AIMServiceReasonProfileNotFound {
 		t.Errorf("notFoundReason = %q, want %q", res.notFoundReason, aimv1alpha1.AIMServiceReasonProfileNotFound)
 	}
@@ -323,7 +324,7 @@ func TestResolveByModel_ModelWithoutProfiles(t *testing.T) {
 				},
 			}
 
-			_, _, res := resolveProfileCandidates(context.Background(), c, nil, service)
+			_, _, res := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 			health := ServiceObservation{ServiceFetchResult: ServiceFetchResult{resolution: res}}.getProfileHealth()
 
 			if health.State != constants.AIMStatusFailed || !health.UserFixable ||
@@ -363,7 +364,7 @@ func TestResolveBySelector_NamespaceListErrorIsInfra(t *testing.T) {
 		},
 	}
 
-	ns, _, res := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, _, res := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if ns.Error == nil {
 		t.Fatalf("namespace FetchResult.Error must be set on List failure, got nil")
 	}
@@ -411,7 +412,7 @@ func TestResolveBySelector_ClusterListErrorIsInfra(t *testing.T) {
 		},
 	}
 
-	_, cluster, res := resolveProfileCandidates(context.Background(), c, nil, service)
+	_, cluster, res := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if cluster.Error == nil {
 		t.Fatalf("cluster FetchResult.Error must be set on List failure, got nil")
 	}
@@ -443,7 +444,7 @@ func TestResolveByModel_DesugarsToModelRefLabel(t *testing.T) {
 		},
 	}
 
-	ns, _, res := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, _, res := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if !ns.OK() || ns.Value == nil {
 		t.Fatalf("resolver did not pick the model-derived profile: %+v / res=%+v", ns, res)
 	}
@@ -479,7 +480,7 @@ func TestResolveByModelAndSelector_PrecisionNarrowing(t *testing.T) {
 		},
 	}
 
-	ns, _, res := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, _, res := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if !ns.OK() || ns.Value == nil || ns.Value.Name != "derived-fp8" {
 		t.Fatalf("expected derived-fp8 winner, got %+v / res=%+v", ns, res)
 	}
@@ -509,7 +510,7 @@ func TestResolveByGlobalSelector_AimIdNarrowing(t *testing.T) {
 		},
 	}
 
-	ns, _, res := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, _, res := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if !ns.OK() || ns.Value == nil || ns.Value.Name != "aim-one-profile" {
 		t.Fatalf("expected aim-one-profile winner, got %+v / res=%+v", ns, res)
 	}
@@ -539,7 +540,7 @@ func TestResolveBySelector_BaseProfilesExcluded(t *testing.T) {
 		},
 	}
 
-	ns, _, _ := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, _, _ := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != "deployable" {
 		t.Fatalf("expected deployable winner, got %+v", ns)
 	}
@@ -567,7 +568,7 @@ func TestResolveBySelector_OverlaysFromOtherServicesSkipped(t *testing.T) {
 		},
 	}
 
-	ns, _, _ := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, _, _ := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != "regular-profile" {
 		t.Fatalf("expected regular-profile, got %+v", ns)
 	}
@@ -597,7 +598,7 @@ func TestResolveBySelector_AmbiguousEmitsEvent(t *testing.T) {
 		},
 	}
 
-	ns, _, res := resolveProfileCandidates(context.Background(), cli, recorder, service)
+	ns, _, res := resolveProfileCandidates(context.Background(), cli, recorder, service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != "aaa" {
 		t.Fatalf("expected alphabetical winner aaa, got %+v", ns)
 	}
@@ -641,7 +642,7 @@ func TestResolveBySelector_AmbiguousEventNamesActualWinner(t *testing.T) {
 		},
 	}
 
-	ns, _, res := resolveProfileCandidates(context.Background(), cli, recorder, service)
+	ns, _, res := resolveProfileCandidates(context.Background(), cli, recorder, service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != "bbb" {
 		t.Fatalf("expected status-promoted winner bbb, got %+v", ns.Value)
 	}
@@ -691,7 +692,7 @@ func TestResolveBySelector_CleanTiebreakDoesNotEmitAmbiguous(t *testing.T) {
 		},
 	}
 
-	ns, _, res := resolveProfileCandidates(context.Background(), cli, recorder, service)
+	ns, _, res := resolveProfileCandidates(context.Background(), cli, recorder, service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != "aaa-latency" {
 		t.Fatalf("expected ranker to pick latency profile, got %+v", ns.Value)
 	}
@@ -702,6 +703,99 @@ func TestResolveBySelector_CleanTiebreakDoesNotEmitAmbiguous(t *testing.T) {
 	case ev := <-recorder.Events:
 		t.Errorf("no ProfileSelectorAmbiguous event expected on clean tiebreak; got: %q", ev)
 	default:
+	}
+}
+
+// A selector skips Ready profiles without nodes for the allocation mode the
+// service would get with them; Auto decides that mode per profile.
+func TestResolveBySelector_SkipsProfilesWithoutNodesForTheAllocationMode(t *testing.T) {
+	scheme := newResolverTestScheme(t)
+	labels := map[string]string{constants.LabelKeyProfileRole: constants.LabelValueProfileRoleDeployable}
+	withNodes := func(name, model string, devicePlugin, dra int32) *aimv1alpha2.AIMProfile {
+		p := resolverProfileBuilder(name, "ns", "aim/one", "fp8", labels)
+		p.Spec.AcceleratorModel = model
+		p.Status.MatchingNodes = devicePlugin + dra
+		p.Status.MatchingNodesByAllocation = &aimv1alpha2.AIMProfileMatchingNodes{DevicePlugin: devicePlugin, DRA: dra}
+		return p
+	}
+
+	tests := []struct {
+		name        string
+		serviceMode aimv1alpha1.AcceleratorAllocationMode
+		runtimeMode aimv1alpha1.AcceleratorAllocationMode
+		servesLLM   bool
+		resources   *corev1.ResourceRequirements
+		profiles    []*aimv1alpha2.AIMProfile
+		want        string
+	}{
+		{
+			name: "DevicePlugin", serviceMode: aimv1alpha1.AcceleratorAllocationDevicePlugin,
+			profiles: []*aimv1alpha2.AIMProfile{withNodes("mi300x", "MI300X", 0, 1), withNodes("mi355x", "MI355X", 1, 0)},
+			want:     "mi355x",
+		},
+		{
+			name: "DRA", serviceMode: aimv1alpha1.AcceleratorAllocationDRA,
+			profiles: []*aimv1alpha2.AIMProfile{withNodes("mi300x", "MI300X", 0, 1), withNodes("mi355x", "MI355X", 1, 0)},
+			want:     "mi300x",
+		},
+		{
+			name: "DevicePlugin from the runtime config", runtimeMode: aimv1alpha1.AcceleratorAllocationDevicePlugin,
+			profiles: []*aimv1alpha2.AIMProfile{withNodes("mi300x", "MI300X", 0, 1), withNodes("mi355x", "MI355X", 1, 0)},
+			want:     "mi355x",
+		},
+		{
+			name: "DevicePlugin without any device-plugin node", serviceMode: aimv1alpha1.AcceleratorAllocationDevicePlugin,
+			profiles: []*aimv1alpha2.AIMProfile{withNodes("mi300x", "MI300X", 0, 1)},
+			want:     "mi300x",
+		},
+		{
+			name:     "Auto keeps the ranking when the service can use DRA",
+			profiles: []*aimv1alpha2.AIMProfile{withNodes("mi300x", "MI300X", 1, 0), withNodes("mi325x", "MI325X", 0, 1)},
+			want:     "mi325x",
+		},
+		{
+			name: "Auto skips DRA-only profiles for an LLMInferenceService", servesLLM: true,
+			profiles: []*aimv1alpha2.AIMProfile{withNodes("mi300x", "MI300X", 1, 0), withNodes("mi325x", "MI325X", 0, 1)},
+			want:     "mi300x",
+		},
+		{
+			name: "Auto skips DRA-only profiles for a service that requests amd.com/gpu",
+			resources: &corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{corev1.ResourceName(constants.AMDGPUResourceName): resource.MustParse("1")},
+			},
+			profiles: []*aimv1alpha2.AIMProfile{withNodes("mi300x", "MI300X", 1, 0), withNodes("mi325x", "MI325X", 0, 1)},
+			want:     "mi300x",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			objs := make([]client.Object, 0, len(tt.profiles))
+			for _, p := range tt.profiles {
+				objs = append(objs, p)
+			}
+			c := newResolverClient(t, scheme, objs...)
+			service := &aimv1alpha2.AIMService{
+				ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns"},
+				Spec: aimv1alpha1.AIMServiceSpec{
+					Profile: &aimv1alpha1.AIMServiceProfileConfig{Selector: &aimv1alpha1.ProfileSelector{AimId: "aim/one"}},
+				},
+			}
+			if tt.serviceMode != "" {
+				service.Spec.AcceleratorAllocation = withAllocationMode(tt.serviceMode)
+			}
+			service.Spec.Resources = tt.resources
+			var runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon
+			if tt.runtimeMode != "" {
+				runtimeConfig = &aimv1alpha1.AIMRuntimeConfigCommon{}
+				runtimeConfig.AcceleratorAllocation = withAllocationMode(tt.runtimeMode)
+			}
+
+			ns, _, _ := resolveProfileCandidates(context.Background(), c, nil, service,
+				allocationInput{service: service, servesLLM: tt.servesLLM, runtimeConfig: runtimeConfig})
+			if ns.Value == nil || ns.Value.Name != tt.want {
+				t.Errorf("winner = %v, want %s", ns.Value, tt.want)
+			}
+		})
 	}
 }
 
@@ -731,7 +825,7 @@ func TestResolveBySelector_NamespaceWinsOverCluster(t *testing.T) {
 		},
 	}
 
-	ns, cluster, _ := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, cluster, _ := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != "ns-profile" {
 		t.Fatalf("expected ns-profile winner, got %+v", ns)
 	}
@@ -799,7 +893,7 @@ func TestResolveByImage_NoMatchSignalsAutoCreate(t *testing.T) {
 		},
 	}
 
-	ns, cluster, res := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, cluster, res := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if ns.Value != nil || cluster.Value != nil {
 		t.Fatalf("no model should resolve; got ns=%+v cluster=%+v", ns, cluster)
 	}
@@ -843,7 +937,7 @@ func TestResolveByImage_SingleMatchDesugarsToModelRef(t *testing.T) {
 		},
 	}
 
-	ns, _, res := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, _, res := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if !ns.OK() || ns.Value == nil || ns.Value.Name != "derived-profile" {
 		t.Fatalf("expected derived-profile winner, got %+v / res=%+v", ns, res)
 	}
@@ -883,7 +977,7 @@ func TestResolveByImage_ClusterMatchDesugars(t *testing.T) {
 		},
 	}
 
-	ns, cluster, res := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, cluster, res := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if ns.Value != nil {
 		t.Fatalf("namespace result should be empty for cluster-only match; got %+v", ns)
 	}
@@ -921,7 +1015,7 @@ func TestResolveByImage_NamespaceWinsOverCluster(t *testing.T) {
 		},
 	}
 
-	ns, cluster, res := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, cluster, res := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if cluster.Value != nil {
 		t.Fatalf("cluster profile must not win when namespace model exists; got %+v", cluster)
 	}
@@ -957,7 +1051,7 @@ func TestResolveByImage_MultipleMatchesAmbiguous(t *testing.T) {
 		},
 	}
 
-	ns, cluster, res := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, cluster, res := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if ns.Value != nil || cluster.Value != nil {
 		t.Fatalf("ambiguous image must not resolve; got ns=%+v cluster=%+v", ns, cluster)
 	}
@@ -1005,7 +1099,7 @@ func TestResolveByImage_WithSelectorOverlayNarrows(t *testing.T) {
 		},
 	}
 
-	ns, _, res := resolveProfileCandidates(context.Background(), c, nil, service)
+	ns, _, res := resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if !ns.OK() || ns.Value == nil || ns.Value.Name != "derived-fp8" {
 		t.Fatalf("expected derived-fp8 winner via image+selector, got %+v / res=%+v", ns, res)
 	}
@@ -1037,7 +1131,7 @@ func TestResolveByImage_ImageOnlyServiceWithoutMatch_OriginalServiceUnchanged(t 
 		},
 	}
 
-	_, _, _ = resolveProfileCandidates(context.Background(), c, nil, service)
+	_, _, _ = resolveProfileCandidates(context.Background(), c, nil, service, allocationInput{})
 	if service.Spec.Model == nil || service.Spec.Model.Image == nil {
 		t.Fatalf("original service.Spec.Model.Image must be preserved; got %+v", service.Spec.Model)
 	}
@@ -1508,7 +1602,7 @@ func TestStickyBinding_KeepsBoundProfileWhenHigherRankedAppears(t *testing.T) {
 		&aimv1alpha1.ProfileSelector{AimId: "aim/one"},
 		"bound-fp16")
 
-	ns, _, _ := resolveProfileCandidates(context.Background(), c, recorder, service)
+	ns, _, _ := resolveProfileCandidates(context.Background(), c, recorder, service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != "bound-fp16" {
 		t.Fatalf("sticky binding should keep bound-fp16 even when contender-fp8 outranks it; got %+v", ns.Value)
 	}
@@ -1538,7 +1632,7 @@ func TestStickyBinding_RebindsWhenBoundProfileDeleted(t *testing.T) {
 		&aimv1alpha1.ProfileSelector{AimId: "aim/one"},
 		"bound-fp16")
 
-	ns, _, _ := resolveProfileCandidates(context.Background(), c, recorder, service)
+	ns, _, _ := resolveProfileCandidates(context.Background(), c, recorder, service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != stickyContenderProfile {
 		t.Fatalf("expected rebind to %s after bound profile deleted; got %+v", stickyContenderProfile, ns.Value)
 	}
@@ -1567,7 +1661,7 @@ func TestStickyBinding_RebindsWhenSelectorNoLongerMatches(t *testing.T) {
 		&aimv1alpha1.ProfileSelector{AimId: "aim/one", Precision: "fp8"},
 		"bound-fp16")
 
-	ns, _, _ := resolveProfileCandidates(context.Background(), c, recorder, service)
+	ns, _, _ := resolveProfileCandidates(context.Background(), c, recorder, service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != stickyContenderProfile {
 		t.Fatalf("expected rebind to %s after selector mismatch; got %+v", stickyContenderProfile, ns.Value)
 	}
@@ -1594,7 +1688,7 @@ func TestStickyBinding_ForceRebindAnnotationOverrides(t *testing.T) {
 		"bound-fp16")
 	service.Annotations = map[string]string{constants.AnnotationForceRebind: "now"}
 
-	ns, _, _ := resolveProfileCandidates(context.Background(), c, recorder, service)
+	ns, _, _ := resolveProfileCandidates(context.Background(), c, recorder, service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != stickyContenderProfile {
 		t.Fatalf("expected rebind to %s with force-rebind annotation; got %+v", stickyContenderProfile, ns.Value)
 	}
@@ -1631,7 +1725,7 @@ func TestStickyBinding_NoEventOnFirstBinding(t *testing.T) {
 		// No Status.ResolvedProfile → first binding.
 	}
 
-	ns, _, _ := resolveProfileCandidates(context.Background(), c, recorder, service)
+	ns, _, _ := resolveProfileCandidates(context.Background(), c, recorder, service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != "only" {
 		t.Fatalf("expected first-bind to pick 'only'; got %+v", ns.Value)
 	}
@@ -1660,7 +1754,7 @@ func TestStickyBinding_NoEventWhenForceRebindLandsOnSameWinner(t *testing.T) {
 		"only")
 	service.Annotations = map[string]string{constants.AnnotationForceRebind: "now"}
 
-	ns, _, _ := resolveProfileCandidates(context.Background(), c, recorder, service)
+	ns, _, _ := resolveProfileCandidates(context.Background(), c, recorder, service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != "only" {
 		t.Fatalf("expected ranker to re-pick 'only'; got %+v", ns.Value)
 	}
@@ -1692,7 +1786,7 @@ func TestStickyBinding_BoundProfileBelowMinimumTypeTriggersRebind(t *testing.T) 
 		&aimv1alpha1.ProfileSelector{AimId: "aim/one"},
 		"bound")
 
-	ns, _, _ := resolveProfileCandidates(context.Background(), c, recorder, service)
+	ns, _, _ := resolveProfileCandidates(context.Background(), c, recorder, service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != "other" {
 		t.Fatalf("expected rebind to 'other' when bound is below the minimumType floor; got %+v", ns.Value)
 	}
@@ -1758,7 +1852,7 @@ func TestStickyBinding_ClusterScopedBoundProfile(t *testing.T) {
 		},
 	}
 
-	_, cluster, _ := resolveProfileCandidates(context.Background(), c, recorder, service)
+	_, cluster, _ := resolveProfileCandidates(context.Background(), c, recorder, service, allocationInput{})
 	if cluster.Value == nil || cluster.Value.Name != "cluster-bound" {
 		t.Fatalf("sticky cluster binding should keep cluster-bound; got %+v", cluster.Value)
 	}
@@ -1788,7 +1882,7 @@ func TestResolveBySelector_AnyAutoSelectionPolicySelectedAfterOptimizedPassIsEmp
 	}
 
 	ns, cluster, resolution := resolveProfileCandidates(
-		context.Background(), c, record.NewFakeRecorder(10), service)
+		context.Background(), c, record.NewFakeRecorder(10), service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != fallback.Name {
 		t.Fatalf("namespace winner = %+v, want fallback profile %q", ns.Value, fallback.Name)
 	}
@@ -1826,7 +1920,7 @@ func TestResolveBySelector_ClusterAnyAutoSelectionPolicySelected(t *testing.T) {
 	}
 
 	ns, cluster, _ := resolveProfileCandidates(
-		context.Background(), c, record.NewFakeRecorder(10), service)
+		context.Background(), c, record.NewFakeRecorder(10), service, allocationInput{})
 	if ns.Value != nil {
 		t.Fatalf("namespace winner = %+v, want nil", ns.Value)
 	}
@@ -1853,7 +1947,7 @@ func TestResolveBySelector_OptimizedPolicyLowerTierRemainsExcluded(t *testing.T)
 	}
 
 	ns, cluster, resolution := resolveProfileCandidates(
-		context.Background(), c, record.NewFakeRecorder(10), service)
+		context.Background(), c, record.NewFakeRecorder(10), service, allocationInput{})
 	if ns.Value != nil || cluster.Value != nil {
 		t.Fatalf("unexpected lower-tier winner: namespace=%+v cluster=%+v", ns.Value, cluster.Value)
 	}
@@ -1890,7 +1984,7 @@ func TestResolveBySelector_OptimizedClusterProfileBeatsNamespaceAnyPolicy(t *tes
 	}
 
 	ns, cluster, _ := resolveProfileCandidates(
-		context.Background(), c, record.NewFakeRecorder(10), service)
+		context.Background(), c, record.NewFakeRecorder(10), service, allocationInput{})
 	if ns.Value != nil {
 		t.Fatalf("namespace winner = %+v, want nil", ns.Value)
 	}
@@ -1921,7 +2015,7 @@ func TestResolveBySelector_ExplicitMinimumTypeBlocksAnyAutoSelectionPolicy(t *te
 	}
 
 	ns, cluster, _ := resolveProfileCandidates(
-		context.Background(), c, record.NewFakeRecorder(10), service)
+		context.Background(), c, record.NewFakeRecorder(10), service, allocationInput{})
 	if ns.Value != nil || cluster.Value != nil {
 		t.Fatalf("explicit optimized floor must block fallback: namespace=%+v cluster=%+v",
 			ns.Value, cluster.Value)
@@ -1941,7 +2035,7 @@ func TestStickyBinding_KeepsAnyAutoSelectionProfileWithImplicitFloor(t *testing.
 		&aimv1alpha1.ProfileSelector{AimId: stickyTestAimID},
 		bound.Name)
 
-	ns, _, _ := resolveProfileCandidates(context.Background(), c, record.NewFakeRecorder(10), service)
+	ns, _, _ := resolveProfileCandidates(context.Background(), c, record.NewFakeRecorder(10), service, allocationInput{})
 	if ns.Value == nil || ns.Value.Name != bound.Name {
 		t.Fatalf("sticky fallback binding = %+v, want %q", ns.Value, bound.Name)
 	}
