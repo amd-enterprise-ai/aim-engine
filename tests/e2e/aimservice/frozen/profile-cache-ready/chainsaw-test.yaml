@@ -17,6 +17,7 @@ metadata:
   name: profile-cache-ready
   labels:
     hf-access: live
+    real-pods: required
 spec:
   timeouts:
     assert: 60s
