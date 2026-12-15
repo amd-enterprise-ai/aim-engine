@@ -1,9 +1,10 @@
 # Prefill/decode and a shared KV cache on AMD MI325X
 
-This folder holds the two largest KV-cache setups we ran on AMD MI325X GPUs with
-Kubernetes, KServe and the AIM image, and what they showed. Both move the KV cache
-between pods over RDMA. We ran them in December 2026 on two MI325X nodes
-(fabric-9 and fabric-10), inside a vcluster.
+This folder holds the largest KV-cache setups we ran on AMD MI325X GPUs with
+Kubernetes, KServe and the AIM image, and what they showed: a shared KV store,
+prefill/decode, and both together. All of them move the KV cache between pods over
+RDMA. We ran them in December 2026 on two MI325X nodes (fabric-9 and fabric-10),
+inside a vcluster.
 
 - Image: `amdenterpriseai/aim-base:2026.42` (vLLM 0.35.0 for ROCm), unchanged
 - Model: `Qwen/Qwen3-0.6B`
@@ -12,8 +13,8 @@ between pods over RDMA. We ran them in December 2026 on two MI325X nodes
 
 ## Summary
 
-- **Both setups work with the AIM image as shipped.** The KV moves over the RDMA
-  rails, and the output matches a single pod.
+- **All three setups work with the AIM image as shipped.** The KV moves over the
+  RDMA rails, and the output matches a single pod.
 - **Shared store (Mooncake):** a vLLM pod can load the KV of a prompt that another
   pod computed. For a 32k-token prompt, loading takes about 300 ms (about 13 GB/s),
   and computing it takes 370 ms.
@@ -24,11 +25,14 @@ between pods over RDMA. We ran them in December 2026 on two MI325X nodes
   prompt costs about as much as moving its KV. These runs prove the setups work;
   they don't measure the gain. That needs a larger model under load (a 70B model
   in bf16 fits on one MI325X).
-- **Not through an AIMService yet.** Both run as hand-written
+- **Prefill/decode with the store (`pd-store.yaml`):** the prefill pod uses vLLM's
+  `MultiConnector` to run two connectors at once: NIXL to hand the KV to the
+  decode pod, and Mooncake to load and save KV in the store. Decode doesn't talk
+  to the store. P/D runs as fast as without the store, and a replaced prefill pod
+  loads earlier prompts from the store instead of computing them.
+- **Not through an AIMService yet.** All of them run as hand-written
   `LLMInferenceService`s that use the AIM image. An AIMService can't express
-  either today.
-- **We ran the two setups separately.** `pd-store.yaml` combines them (vLLM's
-  `MultiConnector` with NIXL and Mooncake) but has never run.
+  any of them today.
 - KV cache over TCP isn't worth it: it's slower than computing the prompt again.
   Only RDMA paths are here.
 
@@ -40,7 +44,7 @@ between pods over RDMA. We ran them in December 2026 on two MI325X nodes
 | `store-engines.yaml` | Two vLLM engines (AIM image) that share the store |
 | `store-picker.yaml` | One InferencePool over both engines, an llm-d endpoint picker, and a gateway route by model name |
 | `pd.yaml` | A prefill pod and a decode pod as one `LLMInferenceService`, with KServe's P/D router |
-| `pd-store.yaml` | **Never run.** `pd.yaml` plus a Mooncake Store for the prefill side |
+| `pd-store.yaml` | `pd.yaml` plus its own Mooncake master and store, used by the prefill pod |
 
 ## Setup 1: shared KV store (Mooncake)
 
@@ -135,24 +139,69 @@ into its own GPU over RDMA, and writes the answer.
   hop. P/D pays off under load, when it keeps long prompts off the GPUs that write
   answers. We didn't test that.
 
-## Draft: prefill/decode with the shared store (never run)
+## Setup 3: prefill/decode with the shared store
 
-`pd-store.yaml` has only passed `kubectl` dry runs. The prefill pod uses vLLM's
-`MultiConnector` with NIXL first and the Mooncake store second, as in llm-d's
-Kimi-K3.1 guide. Before computing a prompt, prefill loads whatever part of it
-the store already holds. It then saves the prompt to the store, and decode pulls
-the whole prompt over NIXL as before. The store helps when there are several
-prefill replicas, or after a prefill pod restarts or runs out of GPU memory for
-its prefix cache.
+```text
+  client --> ai-gateway --asks--> P/D endpoint picker (made by KServe)
+                 |
+                 v
+        decode pod, fabric-10, rail 0
+          llm-d routing sidecar :8000 --1. prompt--> prefill pod, fabric-9
+          vLLM :8001 <------3. KV over RDMA, rail 0--  rail 0 (NIXL), rail 3 (store)
+          4. writes the answer                              |
+                                                  2. loads / saves KV, rail 3
+                                                            |
+                                                  mooncake-store, fabric-10, rail 3
+                                                  mooncake-master, any node (TCP)
+```
+
+This is setup 2 with a store behind the prefill pod. The prefill pod runs vLLM's
+`MultiConnector` with NIXL first and Mooncake second, as in llm-d's Kimi-K3.1
+guide. Before computing a prompt, prefill loads whatever part of it the store
+holds. It saves every prompt it computes to the store, and decode pulls the KV
+over NIXL as in setup 2. The store helps when there are several prefill replicas,
+or after a prefill pod restarts or runs out of GPU memory for its prefix cache.
 
 Rails decide the layout: with one pod per rail per node and only rails 0 and 3
 free, the store sits on fabric-10 on rail 3. The prefill pod takes rail 0 for
 NIXL and rail 3 for the store. Decode stays on NIXL only: it can't reach the
 store, and KServe's picker always sends the prompt through prefill anyway.
 
-A run should show P/D working as with `pd.yaml`. Then, after deleting the
-prefill pod and sending the same prompt again, the new prefill pod's
-`vllm:external_prefix_cache_hits_total` should grow by the prompt's tokens.
+**P/D is as fast as in setup 2** (median of 5, through the gateway, client inside
+the cluster):
+
+| Prompt | Setup 2 | Setup 3 | KV moved | Transfer time, setup 2 / setup 3 |
+|---|---|---|---|---|
+| 1k tokens | 46 ms | 44 ms | 117 to 125 MB | 3.6 / 3.6 ms |
+| 8k tokens | 116 ms | 120 ms | 940 MB | 22 / 25 ms |
+| 32k tokens | 573 ms | 584 ms | 3.8 GB | 84 / 90 ms |
+
+- The output matched one pod (14 of 15; the one difference was a bf16 tie).
+- In one run the prefill pod wrote 72 GB to the 32 GB store, with no failures;
+  the store evicts the oldest blocks when it is 90 % full.
+
+**A new prefill pod loads earlier prompts from the store.** We sent 9 new
+prompts, replaced the prefill pod, and sent them again. Then we did the same but
+replaced the decode pod too, so that decode had to pull the whole prompt again.
+Time to first token through the gateway, not counting each new pod's first
+loads (see below):
+
+| Prompt | Computed by prefill | New prefill pod loads it, decode kept | New prefill pod loads it, new decode pod |
+|---|---|---|---|
+| 8k tokens | 119 ms | 131 to 142 ms | 149 to 167 ms |
+| 32k tokens | 590 ms | 397 ms | 473 ms |
+
+- Each time, the new prefill pod loaded every full 64-token block from the store
+  (14.4 GB, no failures) and computed only the last partial block.
+- When decode was kept, it still held the prompts in its GPU memory, so it pulled
+  only the last block over NIXL. With a new decode pod, it pulled the whole prompt
+  (3.8 GB at 32k): the KV that prefill had just loaded from the store.
+- The output matched the first send in 16 of 18 requests; both differences were
+  the same bf16 tie.
+- For this small model the store helps only for long prompts: at 32k loading
+  beats computing, at 8k it's slower (as in setup 1).
+- A new pod's first two or three store loads took 0.7 to 1 s, even after warm-up
+  prompts. We haven't found out why.
 
 ## How to run it
 
@@ -232,7 +281,30 @@ kubectl -n kv-cache exec deploy/pd-kserve -c main -- curl -s localhost:8001/metr
 To see which transport UCX picks, add `UCX_PROTO_INFO=y` to both pods' env; the
 decode pod's log then shows `rc_mlx5` lanes for the KV.
 
-**Remove:** `kubectl delete -f pd.yaml`, or
+**Setup 3:**
+
+```bash
+kubectl create namespace kv-cache
+kubectl apply -f pd-store.yaml
+kubectl -n kv-cache wait --for=condition=Available deploy/pd-mooncake-master deploy/pd-mooncake-store --timeout=5m
+kubectl -n kv-cache wait --for=condition=Ready llminferenceservice/pd-store --timeout=20m
+```
+
+Check that a new prefill pod loads a prompt from the store (with the gateway
+port-forward from setup 1):
+
+```bash
+body=$(python3 -c 'import json; print(json.dumps({"model": "Qwen/Qwen3-0.6B", "prompt": "hello " * 8000, "max_tokens": 1}))')
+curl -s localhost:8080/kv-cache/pd-store/v1/completions -H 'content-type: application/json' -d "$body" > /dev/null
+kubectl -n kv-cache delete $(kubectl -n kv-cache get pod -l llm-d.ai/role=prefill -o name)
+kubectl -n kv-cache wait --for=condition=Ready pod -l llm-d.ai/role=prefill --timeout=10m
+curl -s localhost:8080/kv-cache/pd-store/v1/completions -H 'content-type: application/json' -d "$body" > /dev/null
+kubectl -n kv-cache exec deploy/pd-store-kserve-prefill -- curl -s localhost:8000/metrics | grep '^vllm:external_prefix_cache_hits_total'
+```
+
+The counter shows the prompt's tokens up to its last full 64-token block.
+
+**Remove:** `kubectl delete -f pd.yaml`, `kubectl delete -f pd-store.yaml`, or
 `kubectl delete -f store-picker.yaml -f store-engines.yaml -f store.yaml`.
 
 ## Things that bite
@@ -280,5 +352,5 @@ decode pod's log then shows `rc_mlx5` lanes for the KV.
   recompute.
 - **The store is a single pod.** Mooncake replication across store pods is
   untested.
-- **Still to test:** a larger model under load, where both setups should pay off;
-  P/D and the store together (`pd-store.yaml`); more than one replica per role.
+- **Still to test:** a larger model under load, where these setups should pay off;
+  more than one replica per role; why a new pod's first store loads are slow.

@@ -1,14 +1,15 @@
-# NEVER RUN. A draft that combines pd.yaml with a Mooncake Store; it only passed
-# kubectl dry runs. The connector settings follow vLLM v0.35.0's source and
-# llm-d's Kimi-K3.1 guide.
+# pd.yaml plus a Mooncake Store for the prefill side. Ran as written on
+# 2026-12-15 (results in README.md, setup 3). The connector settings follow vLLM
+# v0.35.0's source and llm-d's Kimi-K3.1 guide.
 #
 # Prefill uses vLLM's MultiConnector: NixlConnector first, MooncakeStoreConnector
 # second. Before computing a prompt, prefill looks it up in the store and loads
-# what it finds. It saves every prompt to the store, and decode still pulls
-# the whole prompt over NIXL. The store pays off with several prefill replicas, or
-# after a prefill pod is replaced or runs out of GPU memory for its prefix cache.
+# what it finds. It saves every prompt to the store, and decode pulls the KV over
+# NIXL as with pd.yaml (only the part it doesn't already hold in its own GPU
+# memory). The store pays off with several prefill replicas, or after a prefill
+# pod is replaced or runs out of GPU memory for its prefix cache.
 # MultiConnector loads from the first sub-connector that has tokens and saves to
-# all of them, so NIXL must come first.
+# all of them.
 #
 # Rails: one pod per rail per node, and only rails 0 and 3 are free here.
 #   prefill   fabric-9    rail 0 (NIXL to decode) and rail 3 (to the store)
@@ -20,10 +21,10 @@
 # Run alone: it uses the same rails as the other setups. Object names differ from
 # store.yaml and pd.yaml, so it can't overwrite them.
 #
-# What a run should show: P/D works as with pd.yaml. Then delete the prefill
-# pod and send the same prompt again: the new prefill pod's
-# vllm:external_prefix_cache_hits_total grows by the prompt's tokens (loaded
-# from the store), and decode still pulls the KV over NIXL.
+# To check the store: delete the prefill pod and send the same prompt again. The
+# new prefill pod's vllm:external_prefix_cache_hits_total grows by the prompt's
+# tokens up to its last full 64-token block (loaded from the store), and decode
+# still gets the KV over NIXL.
 #
 # Values marked "cluster" need changing on another cluster (see README.md).
 apiVersion: v1
