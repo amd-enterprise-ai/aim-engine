@@ -518,18 +518,17 @@ test-chainsaw-dra: ## Run ONLY the real-GPU DRA tests (requires=gpu-amd-dra) aga
 		CHAINSAW_TEST_DIR=$(CHAINSAW_DRA_DIR) \
 		CHAINSAW_ENV_SELECTOR="--selector \"requires in ($(CHAINSAW_DRA_EXCLUDE))\""
 
-# The KWOK workload lane: the Kind suite with every test pod except Job pods on
-# KWOK nodes. Needs a cluster from hack/kind/config-kwok.yaml with
-# `make kwok-install fake-gpu-fleet FAKE_GPU_FLEET=$(KWOK_WORKERS_FLEET)` and
-# `kubectl apply -f hack/kwok/workload-placement.yaml`.
-# KWOK pods run no containers, so tests whose workload pods must produce logs,
-# files, an exit code, or HTTP traffic carry `real-pods: required` and run only
-# on the regular Kind cluster.
+# The KWOK workload lane: the Kind suite with every test pod on KWOK nodes.
+# Needs a cluster from hack/kind/config-kwok.yaml with
+# `make kwok-install fake-gpu-fleet FAKE_GPU_FLEET=$(KWOK_WORKERS_FLEET)`.
+# KWOK pods run no containers, so tests that need a pod's logs, files, exit
+# code, or HTTP traffic carry `real-pods: required` and run only on the
+# regular Kind cluster.
 KWOK_WORKERS_FLEET := hack/fakegpu/kind-workers.yaml
 CHAINSAW_SELECTOR_KIND_KWOK := $(CHAINSAW_SELECTOR_KIND),real-pods notin (required)
 
 .PHONY: test-chainsaw-kind-kwok
-test-chainsaw-kind-kwok: ## Run the Kind suite with test pods, except Job pods, on KWOK nodes (cluster from hack/kind/config-kwok.yaml).
+test-chainsaw-kind-kwok: ## Run the Kind suite with every test pod on KWOK nodes (cluster from hack/kind/config-kwok.yaml).
 	$(MAKE) test-chainsaw-kind-zot \
 		CHAINSAW_ENV_CONFIG=$(CHAINSAW_CONFIG_DIR)/kind-kwok.yaml \
 		CHAINSAW_ENV_SELECTOR="--selector \"$(CHAINSAW_SELECTOR_KIND_KWOK)\""

@@ -2,6 +2,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: v1alpha2-aimmodel-image-metadata-native
+  labels:
+    real-pods: required
 spec:
   description: |
     Verifies what an image-backed v1alpha2 AIMModel reads from its image labels:

@@ -3,11 +3,11 @@
 # rather than 10s: with several tests in parallel on one real node, the API
 # server can stall for about 10s, and both only cost time when they fail.
 #
-# namespaceTemplate labels every test namespace so that the
-# hack/kwok/workload-placement.yaml admission policy places its pods, except
-# Job pods, on the KWOK nodes. KWOK marks those pods Ready at once and deletes
-# them without a grace period. Namespaces a test creates itself carry no label,
-# so their pods run on the real node.
+# namespaceTemplate annotates every test namespace so that the PodNodeSelector
+# and PodTolerationRestriction admission plugins place all of its pods on the
+# KWOK nodes (label type=kwok, taint kwok.x-k8s.io/node). KWOK marks those pods
+# Ready at once and deletes them without a grace period. Namespaces a test
+# creates itself carry no annotations, so their pods run on the real node.
 apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Configuration
 metadata:
@@ -26,8 +26,9 @@ spec:
   template: true
   namespaceTemplate:
     metadata:
-      labels:
-        aim.eai.amd.com/kwok-workloads: "true"
+      annotations:
+        scheduler.alpha.kubernetes.io/node-selector: type=kwok
+        scheduler.alpha.kubernetes.io/defaultTolerations: '[{"key":"kwok.x-k8s.io/node","operator":"Exists","effect":"NoSchedule"}]'
   catch:
     - description: Dump failed-test debug bundle (pods, events, logs) to files
       script:

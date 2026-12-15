@@ -2,6 +2,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: s3-tls
+  labels:
+    real-pods: required
 spec:
   description: >
     Verifies RuntimeConfig combined trust and S3-specific CA bundles from

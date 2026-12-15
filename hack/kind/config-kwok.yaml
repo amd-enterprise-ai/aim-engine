@@ -7,23 +7,19 @@
 # the regular kind cluster. They are tainted kwok.x-k8s.io/node=fake:NoSchedule,
 # so platform pods stay on the real node.
 #
-# The test pods reach the KWOK nodes through the admission policy in
-# hack/kwok/workload-placement.yaml, which needs the MutatingAdmissionPolicy
-# feature gate and the admissionregistration.k8s.io/v1beta1 API enabled below.
-# ExtendedResourceToleration is kept from hack/kind/config.yaml.
+# PodNodeSelector and PodTolerationRestriction apply the node selector and
+# toleration annotations that tests/chainsaw/config/kind-kwok.yaml puts on every
+# test namespace, so every pod of a test lands on a KWOK node without changes to
+# the test. ExtendedResourceToleration is kept from hack/kind/config.yaml.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
 name: aim-engine-kwok
-featureGates:
-  MutatingAdmissionPolicy: true
-runtimeConfig:
-  admissionregistration.k8s.io/v1beta1: "true"
 kubeadmConfigPatches:
   - |
     apiVersion: kubeadm.k8s.io/v1beta3
     kind: ClusterConfiguration
     apiServer:
       extraArgs:
-        enable-admission-plugins: NodeRestriction,ExtendedResourceToleration
+        enable-admission-plugins: NodeRestriction,ExtendedResourceToleration,PodNodeSelector,PodTolerationRestriction
 nodes:
   - role: control-plane
