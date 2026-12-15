@@ -185,7 +185,11 @@ DOWNLOADER_LOCK_FLAGS = --python-platform linux --python-version 3.12 --generate
 	--custom-compile-command "make downloader-lock" --quiet
 
 .PHONY: downloader-lock
-downloader-lock: ## Re-resolve the artifact-downloader Python lock (requirements.txt) to the newest allowed versions.
+downloader-lock: ## Update the artifact-downloader Python lock (requirements.txt) after editing requirements.in, keeping other pins.
+	cd images/artifact-downloader && uv pip compile requirements.in $(DOWNLOADER_LOCK_FLAGS) -o requirements.txt
+
+.PHONY: downloader-lock-upgrade
+downloader-lock-upgrade: ## Move every package in the artifact-downloader Python lock to the newest version requirements.in allows (run by release-prep).
 	cd images/artifact-downloader && uv pip compile requirements.in $(DOWNLOADER_LOCK_FLAGS) --upgrade -o requirements.txt
 
 .PHONY: downloader-lock-check

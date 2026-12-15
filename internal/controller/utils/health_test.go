@@ -392,6 +392,8 @@ func TestCategorizeErrorFromLogs(t *testing.T) {
 		name     string
 		logs     string
 		expected errorCategory
+		// Matched line returned for the condition message; checked when set.
+		line string
 	}{
 		{
 			name: "HF gated repo without token -> auth",
@@ -405,6 +407,13 @@ func TestCategorizeErrorFromLogs(t *testing.T) {
 			logs: "Fetching 13 files: 0%\n\x1b[1m\x1b[31mError: Access denied. " +
 				"Model 'meta-llama/Llama-3.2-1B-Instruct' requires approval.\x1b[0m\n",
 			expected: errorCategoryAuth,
+			line:     "Error: Access denied. Model 'meta-llama/Llama-3.2-1B-Instruct' requires approval.",
+		},
+		{
+			name:     "HF nonexistent repo (huggingface_hub 2.x) -> resource not found",
+			logs:     "\x1b[1m\x1b[31mError: Model 'does-not-exist/nope' not found.\x1b[0m\n",
+			expected: errorCategoryResourceNotFound,
+			line:     "Error: Model 'does-not-exist/nope' not found.",
 		},
 		{
 			name:     "HF restricted model -> auth",
@@ -467,9 +476,12 @@ func TestCategorizeErrorFromLogs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, _ := categorizeErrorFromLogs(tt.logs)
+			got, line := categorizeErrorFromLogs(tt.logs)
 			if got != tt.expected {
 				t.Errorf("categorizeErrorFromLogs() category = %v, want %v", got, tt.expected)
+			}
+			if tt.line != "" && line != tt.line {
+				t.Errorf("categorizeErrorFromLogs() line = %q, want %q", line, tt.line)
 			}
 		})
 	}

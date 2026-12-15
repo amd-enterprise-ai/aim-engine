@@ -126,6 +126,11 @@ var (
 		// missing/typo'd prefix yields no objects and raises no ClientError).
 		regexp.MustCompile(`(?i)no objects found`),
 	}
+
+	// The hf CLI (huggingface_hub 2.x) colours its error lines even when stdout
+	// is not a terminal. The matched line is copied into condition messages, so
+	// escape sequences are stripped before matching.
+	ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
 )
 
 // fetchPodLogs retrieves the last 200 lines of logs from a pod container.
@@ -168,7 +173,7 @@ func categorizeErrorFromLogs(logs string) (errorCategory, string) {
 		return errorCategoryUnknown, ""
 	}
 
-	lines := strings.Split(logs, "\n")
+	lines := strings.Split(ansiEscapePattern.ReplaceAllString(logs, ""), "\n")
 
 	// Check for infrastructure errors (RBAC, Kubernetes API errors)
 	for _, pattern := range infraErrorPatterns {
