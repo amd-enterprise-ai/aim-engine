@@ -74,7 +74,7 @@ spec:
   caching:
     env:
       - name: AIM_DOWNLOADER_PROTOCOL
-        value: "HF_TRANSFER,HTTP"
+        value: "XET,HTTP"
 ```
 
 ## Storage Sizing

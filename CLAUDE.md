@@ -228,7 +228,7 @@ AIMArtifact supports configurable download protocol fallback for HuggingFace mod
 Key files:
 - `images/artifact-downloader/hf-download.sh` - HF download logic with protocol switching and status patching
 - `images/artifact-downloader/entrypoint.sh` - Dispatcher (delegates `hf://` to `hf-download.sh`)
-- `images/artifact-downloader/requirements.in` - Direct Python dependencies; `make downloader-lock` resolves them into the hash-pinned `requirements.txt` the image installs
+- `images/artifact-downloader/requirements.in` - Direct Python dependencies; after editing it, `make downloader-lock` updates the hash-pinned `requirements.txt` the image installs, keeping other pins
 - `internal/v1alpha1/aimartifact/download.go` - Job builder; sets default env vars including `AIM_DOWNLOADER_PROTOCOL`
 - `api/v1alpha1/aimartifact_types.go` - `DownloadState` struct in `AIMArtifactStatus`
 
@@ -265,7 +265,7 @@ git checkout main && git pull
 mise exec -- make release VERSION=v0.2.0
 ```
 
-`make release-prep` creates a `release/vX.Y.Z` branch from main and generates diff context in `.tmp/release-context/`. It also refreshes the artifact downloader's Python lock (`make downloader-lock`); commit `images/artifact-downloader/requirements.txt` with the changelog so the release PR builds and tests the image with it. The changelog update goes through a normal PR review. `make release` (run from main after merge) creates the git tag and pushes to origin.
+`make release-prep` creates a `release/vX.Y.Z` branch from main and generates diff context in `.tmp/release-context/`. It also moves the artifact downloader's Python lock to current versions (`make downloader-lock-upgrade`); commit `images/artifact-downloader/requirements.txt` with the changelog so the release PR builds and tests the image with it. The changelog update goes through a normal PR review. `make release` (run from main after merge) creates the git tag and pushes to origin.
 
 ### Release notes with AI agent
 

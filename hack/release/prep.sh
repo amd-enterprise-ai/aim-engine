@@ -17,18 +17,19 @@
 #   workflows.diff      - CI workflow changes (.github/workflows/)
 #   docs.diff           - Documentation changes (docs/) - diffstat only
 #   tests.diff          - Test changes (tests/) - diffstat only
-#   downloader-lock.diff - Artifact-downloader lock refresh (make downloader-lock)
+#   downloader-lock.diff - Artifact-downloader lock refresh (make downloader-lock-upgrade)
 #
 # Also refreshes images/artifact-downloader/requirements.txt and leaves it
 # uncommitted for the release PR.
 #
-# base-ref defaults to the most recent git tag (i.e. the previous release).
+# base-ref defaults to the most recent release tag reachable from HEAD,
+# skipping release candidates and *int-test tags.
 set -euo pipefail
 
 VERSION="${1:?Usage: $0 <version> [base-ref]}"
 shift
 
-BASE="${1:-$(git describe --tags --abbrev=0 2>/dev/null || echo "")}"
+BASE="${1:-$(git describe --tags --abbrev=0 --exclude '*-rc*' --exclude '*int-test*' 2>/dev/null || echo "")}"
 BRANCH="release/${VERSION}"
 
 OUT_DIR=".tmp/release-context"
@@ -93,7 +94,11 @@ fi
 
 DOWNLOADER_LOCK="images/artifact-downloader/requirements.txt"
 echo "Refreshing ${DOWNLOADER_LOCK}..."
-make downloader-lock
+if ! make downloader-lock-upgrade; then
+    echo "ERROR: refreshing ${DOWNLOADER_LOCK} failed (see above). You are on ${BRANCH}."
+    echo "To retry: git checkout main && mise exec -- make release-prep VERSION=${VERSION}"
+    exit 1
+fi
 git diff -- "$DOWNLOADER_LOCK" > "$OUT_DIR/downloader-lock.diff"
 
 # --- Generate detail diffs ---

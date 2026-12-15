@@ -73,10 +73,12 @@ clean_incomplete() {
 }
 
 # ── Clean stale lock files (before every attempt) ───────────
-# A SIGKILL'd download (stall-guard, OOM, lost node) can leave a huggingface_hub
-# lock file behind. On filesystems without flock support these are SoftFileLocks
-# where the file itself is the lock, so a stale one blocks every later attempt
-# forever; on flock filesystems the file is inert and deleting it is a no-op.
+# A SIGKILL'd download (stall-guard, OOM, lost node) can leave huggingface_hub
+# lock files behind. On filesystems without flock support huggingface_hub falls
+# back to a SoftFileLock, where the file's existence is the lock: <file>.lock.soft
+# since 2.5, <file>.lock before. A stale one blocks every later attempt, and
+# filelock only breaks it when it was written in the same container. On flock
+# filesystems the files are inert and deleting them is harmless.
 # Sweep broadly since lock placement varies across HF versions. Safe only
 # because the download Job is the sole writer of its cache volume.
 clean_locks() {
@@ -84,9 +86,9 @@ clean_locks() {
     for _root in "$TARGET_DIR" "${HF_HOME:-}" "${HF_HUB_CACHE:-}" "${HF_XET_CACHE:-}" "/tmp"; do
         [ -n "$_root" ] || continue
         [ -d "$_root" ] || continue
-        _n=$(find "$_root" -type f -iname '*.lock' 2>/dev/null | wc -l)
+        _n=$(find "$_root" -type f \( -iname '*.lock' -o -iname '*.lock.soft' \) 2>/dev/null | wc -l)
         if [ "$_n" -gt 0 ]; then
-            find "$_root" -type f -iname '*.lock' -delete 2>/dev/null || true
+            find "$_root" -type f \( -iname '*.lock' -o -iname '*.lock.soft' \) -delete 2>/dev/null || true
             _total=$((_total + _n))
         fi
     done
