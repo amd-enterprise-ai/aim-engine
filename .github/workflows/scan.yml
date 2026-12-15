@@ -1,0 +1,93 @@
+name: Vulnerability scan
+
+# Reports critical vulnerabilities only, and doesn't fail on them: the jobs fail
+# when a scan can't run. See docs/docs/contributing/testing.md#vulnerability-scans.
+on:
+  pull_request:
+    paths:
+      - '**/go.mod'
+      - '**/go.sum'
+      - '**/requirements*.txt'
+      - 'Dockerfile'
+      - 'images/artifact-downloader/**'
+      - 'hack/scan-dependencies.py'
+      - 'mise.toml'
+      - '.github/workflows/scan.yml'
+  schedule:
+    # New advisories appear without a change in the repository.
+    - cron: '0 5 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: scan-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+# Opt JavaScript actions onto Node 24 ahead of GitHub's June 16, 2026 default
+# flip. See https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+jobs:
+  dependencies:
+    name: scan-dependencies
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v4
+
+      - name: Setup mise
+        uses: jdx/mise-action@v2
+        env:
+          # Skip mise.local.toml which contains dev-only tools not needed in CI
+          MISE_LOCAL_CONFIG_ALLOWED: "0"
+
+      - name: Scan go.mod and requirements files
+        run: |
+          set -o pipefail
+          make scan-deps | tee scan-deps.txt
+          {
+            echo '### Dependencies (OSV-Scanner, critical only)'
+            echo '```'
+            grep -v '^::' scan-deps.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  images:
+    name: scan-image (${{ matrix.name }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: operator
+            context: .
+          - name: artifact-downloader
+            context: images/artifact-downloader
+    steps:
+      - name: Clone the code
+        uses: actions/checkout@v4
+
+      - name: Setup mise
+        uses: jdx/mise-action@v2
+        env:
+          # Skip mise.local.toml which contains dev-only tools not needed in CI
+          MISE_LOCAL_CONFIG_ALLOWED: "0"
+
+      - name: Build the image
+        run: docker build -t "scan/${{ matrix.name }}:ci" "${{ matrix.context }}"
+
+      - name: Scan the image
+        run: |
+          set -o pipefail
+          make scan-image SCAN_IMG="scan/${{ matrix.name }}:ci" | tee scan-image.txt
+          {
+            echo '### Image ${{ matrix.name }} (Trivy, critical only)'
+            echo '```'
+            cat scan-image.txt
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"

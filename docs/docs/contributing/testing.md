@@ -337,6 +337,28 @@ Pull requests merge on a single required status check, `all-checks` (`.github/wo
 
 Re-running a failed workflow does not re-run `all-checks`. Re-run the **All checks** workflow as well; it waits for in-progress runs, so both can be re-run at the same time.
 
+## Vulnerability scans
+
+Two scanners report known vulnerabilities. Both report critical findings only, and neither fails on a finding yet: a scan fails only when it can't run.
+
+| Scanner | What it scans | Where it runs |
+|---|---|---|
+| [OSV-Scanner](https://google.github.io/osv-scanner/) | The tracked `go.mod` and `requirements*.txt` files. For Go, it leaves out advisories in functions the code never calls. | `make scan-deps`; a pre-commit hook when one of those files changes; the `Vulnerability scan` workflow. |
+| [Trivy](https://trivy.dev/) | A built image: the operating-system packages and the Go binary or Python packages inside it. | `make scan-image SCAN_IMG=<image>`; the `Vulnerability scan` workflow, for the operator and artifact-downloader images. |
+
+The workflow (`.github/workflows/scan.yml`) runs on pull requests that change a dependency file or an image, and once a day on `main`, because new advisories appear without a change in the repository. Findings are in the run's summary and, for dependencies, as warnings on the pull request.
+
+"Critical" is a CVSS score of 9.0 or higher for OSV-Scanner and the `CRITICAL` severity for Trivy. The two take the score from different sources, so they can disagree about the same advisory.
+
+To make a finding fail the target, for example to try it locally:
+
+```bash
+make scan-deps SCAN_FAIL_ON_CRITICAL=1
+make scan-image SCAN_IMG=<image> SCAN_FAIL_ON_CRITICAL=1
+```
+
+The Go call analysis compiles the modules. Set `SCAN_CALL_ANALYSIS=` to skip it; every critical advisory in a dependency is then listed.
+
 ## Next Steps
 
 - [Development Setup](development-setup.md) — Local environment configuration
