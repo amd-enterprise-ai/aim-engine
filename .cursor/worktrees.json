@@ -1,8 +1,0 @@
-{
-  "setup-worktree-unix": [
-    "mise trust --all",
-    "mise install",
-    "mise exec -- go mod download",
-    "mkdir -p .tmp && cp -r \"$ROOT_WORKTREE_PATH/.tmp/tickets\" .tmp/ 2>/dev/null || true"
-  ]
-}
