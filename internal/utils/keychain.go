@@ -33,11 +33,14 @@ import (
 )
 
 // BuildKeychain creates an authn.Keychain for authenticating to container registries.
-// It uses Kubernetes image pull secrets if provided, otherwise falls back to the default keychain.
+// With image pull secrets it tries them first and then the default keychain (the operator's
+// Docker config); without them it uses only the default keychain.
 //
-// Cloud credential helpers (ECR, ACR, GCR) are deliberately not part of the chain: registry
-// hosts come from user-supplied image references, and a helper that matches a lookalike host
-// would send the operator's cloud identity token to it.
+// Cloud credential helpers (ECR, ACR, GCR) are deliberately not part of the chain. Registry
+// hosts come from user-supplied image references, and the ACR helper matches lookalike hosts
+// such as myregistry.azurecr.io.attacker.example, so it would send the operator's Azure token
+// there. The other helpers are left out as well, so that no user-chosen host can make the
+// operator use its cloud identity.
 //
 // Parameters:
 //   - ctx: Context for the operation

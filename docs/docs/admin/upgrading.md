@@ -640,6 +640,26 @@ To go back to KServe's collector, remove the provider or set it to `KServe`. AIM
 
 Both collectors forward only the metrics in `metricNames`. A metric that sets `query` without `metricNames` receives no data; such a service has the condition `PodMetricsForwarded=False` with reason `QueryMetricsNotListed`. List the metrics that each query reads in `metricNames`.
 
+### Registry credentials for image inspection
+
+The operator reads image metadata for `AIMModel` and `AIMClusterModel`, and lists tags for `AIMClusterModelSource`, with the credentials in the resource's `imagePullSecrets` only. Earlier versions also tried the Amazon ECR, Azure Container Registry and Google credential helpers whenever a resource listed `imagePullSecrets`, which could authenticate with the operator pod's cloud identity: workload identity, or the node's instance role or managed identity. See [Model discovery secrets](../guides/private-registries.md#model-discovery-secrets).
+
+Resources that list `imagePullSecrets` for an image in ECR, Azure Container Registry or Google Artifact Registry, and whose pull secret holds no credential for that registry, lose access after the upgrade:
+
+- An `AIMModel` or `AIMClusterModel` reports `AuthValid=False` with reason `ImagePullAuthFailure`. Its discovery Job still runs, because the kubelet pulls it with the node's credentials.
+- An `AIMClusterModelSource` reports `SomeFiltersFailed` or `AllFiltersFailed`. The status message counts the failed filters but doesn't include the registry error.
+
+Resources without `imagePullSecrets`, and inference pods, are not affected. To list the resources to check:
+
+```bash
+kubectl get aimmodels,aimclustermodels -A \
+  -o jsonpath='{range .items[?(@.spec.imagePullSecrets)]}{.kind}{"\t"}{.metadata.namespace}{"\t"}{.metadata.name}{"\t"}{.spec.image}{"\n"}{end}'
+kubectl get aimclustermodelsources \
+  -o jsonpath='{range .items[?(@.spec.imagePullSecrets)]}{.metadata.name}{"\t"}{.spec.registry}{"\n"}{end}'
+```
+
+For each image in ECR (`*.dkr.ecr.*.amazonaws.com`), Azure Container Registry (`*.azurecr.io`) or Artifact Registry (`*-docker.pkg.dev`, `gcr.io`), add a registry credential to the pull secret before you upgrade. ECR authorization tokens expire after 12 hours, so an ECR pull secret needs something that refreshes it, such as the External Secrets Operator `ECRAuthorizationToken` generator.
+
 ## Migration window
 
 This release removes the template serving path: the template pipeline for

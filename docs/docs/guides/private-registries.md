@@ -99,6 +99,16 @@ inference workload runs:
 | `AIMClusterModelSource` registry scan | The operator namespace |
 | `AIMService` inference pod | The service's namespace |
 
+The operator reads image metadata and lists `AIMClusterModelSource` tags with
+the credentials in these pull secrets only. It does not use cloud provider
+credential helpers or the operator pod's cloud identity, so private images in
+Amazon ECR, Azure Container Registry or Google Artifact Registry need a pull
+secret that holds a registry credential. ECR authorization tokens expire after
+12 hours, so an ECR pull secret needs something that refreshes it, such as the
+External Secrets Operator `ECRAuthorizationToken` generator. The discovery Job
+and inference pods are pulled by the kubelet, which still uses the node's
+credential providers.
+
 For a private `AIMClusterModel`, create the discovery pull secret in the
 operator namespace. A service consuming one of the resulting cluster profiles
 also needs usable credentials in its own namespace. You can create a secret
@@ -120,11 +130,6 @@ spec:
   images:
     - "my-org/private-model:1.2.3"
 ```
-
-The operator inspects images with the credentials in these pull secrets. It
-does not use cloud provider credential helpers or the operator pod's cloud
-identity, so discovery from Amazon ECR, Azure Container Registry or Google
-Artifact Registry also needs a pull secret that holds a registry credential.
 
 ## HuggingFace Authentication
 
