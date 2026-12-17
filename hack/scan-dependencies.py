@@ -6,7 +6,9 @@ prints the findings whose CVSS score is critical (9.0 or higher). OSV-Scanner
 has no severity filter of its own, so the filter is applied to its JSON output.
 
 For Go modules, OSV-Scanner's call analysis says whether the code reaches the
-vulnerable function. A finding it marks as not called is left out.
+vulnerable function. A finding it marks as not called is left out. The
+analysis compiles the modules; SCAN_CALL_ANALYSIS= (empty) skips it, and every
+critical advisory in a dependency is then listed.
 
 Exit status: 0 when the scan ran, also with findings; 1 with findings when
 SCAN_FAIL_ON_CRITICAL=1; 2 when the scan itself failed.
@@ -34,10 +36,13 @@ def dependency_files():
 
 def run_osv_scanner(files, report_path):
     cmd = ["osv-scanner", "scan", "source", "--format", "json", "--output-file", report_path]
-    # SCAN_CALL_ANALYSIS= turns the analysis off; it compiles the Go modules.
+    # The analysis compiles the Go modules. OSV-Scanner runs it by default, so
+    # SCAN_CALL_ANALYSIS= has to turn it off explicitly.
     call_analysis = os.environ.get("SCAN_CALL_ANALYSIS", "go")
     if call_analysis:
         cmd.append("--call-analysis=" + call_analysis)
+    else:
+        cmd.append("--no-call-analysis=go")
     for path in files:
         cmd += ["--lockfile", path]
     result = subprocess.run(cmd, capture_output=True, text=True)

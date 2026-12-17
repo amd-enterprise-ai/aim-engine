@@ -40,7 +40,7 @@ repos:
   # the report although the hook passes.
   - id: scan-dependencies
     name: Scan dependencies for critical vulnerabilities
-    entry: mise exec -- make scan-deps
+    entry: mise exec -- make scan-deps SCAN_CALL_ANALYSIS=
     language: system
     pass_filenames: false
     verbose: true

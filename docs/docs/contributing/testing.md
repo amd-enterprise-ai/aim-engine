@@ -343,7 +343,7 @@ Two scanners report known vulnerabilities. Both report critical findings only, a
 
 | Scanner | What it scans | Where it runs |
 |---|---|---|
-| [OSV-Scanner](https://google.github.io/osv-scanner/) | The tracked `go.mod` and `requirements*.txt` files. For Go, it leaves out advisories in functions the code never calls. | `make scan-deps`; a pre-commit hook when one of those files changes; the `Vulnerability scan` workflow. |
+| [OSV-Scanner](https://google.github.io/osv-scanner/) | The tracked `go.mod` and `requirements*.txt` files. For Go, call analysis leaves out advisories in functions the code never calls. | `make scan-deps`; the `Vulnerability scan` workflow; a pre-commit hook when one of those files changes, which skips the call analysis and so lists every critical advisory in a dependency. |
 | [Trivy](https://trivy.dev/) | A built image: the operating-system packages and the Go binary or Python packages inside it. | `make scan-image SCAN_IMG=<image>`; the `Vulnerability scan` workflow, for the operator and artifact-downloader images. |
 
 The workflow (`.github/workflows/scan.yml`) runs on pull requests that change a dependency file or an image, and once a day on `main`, because new advisories appear without a change in the repository. Findings are in the run's summary and, for dependencies, as warnings on the pull request.
@@ -357,7 +357,11 @@ make scan-deps SCAN_FAIL_ON_CRITICAL=1
 make scan-image SCAN_IMG=<image> SCAN_FAIL_ON_CRITICAL=1
 ```
 
-The Go call analysis compiles the modules. Set `SCAN_CALL_ANALYSIS=` to skip it; every critical advisory in a dependency is then listed.
+The Go call analysis compiles the modules, so a scan with it takes from about a minute to more than five, depending on the build cache. Without it the scan takes about 10 seconds, and every critical advisory in a dependency is listed, called or not. The workflow and a plain `make scan-deps` run the analysis. The pre-commit hook skips it to stay fast, so it can list an advisory that the workflow leaves out. To skip it yourself:
+
+```bash
+make scan-deps SCAN_CALL_ANALYSIS=
+```
 
 ## Next Steps
 
