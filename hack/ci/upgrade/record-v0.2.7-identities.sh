@@ -27,7 +27,7 @@ primaries() {
 }
 
 mkdir -p "$(dirname "${output}")"
-# Sorted bytewise, so that files recorded under different locales compare equal.
+# Sorted bytewise, so the order doesn't depend on the runner's locale.
 {
   for resource in aimservices inferenceservices aimprofilecaches aimartifacts aimmodels pvc; do
     kubectl get "${resource}" -n "${namespace}" -o json | identities
