@@ -177,7 +177,7 @@ func TestApplyDesiredState_PreservesExistingOwnerDeletionSemanticsDuringBridgeGV
 	if err := cl.Patch(
 		ctx,
 		existing,
-		client.Apply,
+		client.Apply, //nolint:staticcheck // SA1019: typed client.Object SSA stays on Patch until ApplyConfiguration builders exist.
 		client.FieldOwner(ssaAimFieldManager),
 	); err != nil {
 		t.Fatalf("seed existing child: %v", err)
@@ -270,7 +270,7 @@ func applyAsForeignManager(ctx context.Context, t *testing.T, cl client.Client) 
 		ObjectMeta: metav1.ObjectMeta{Namespace: ssaTestNamespace, Name: ssaTestConfigMap},
 		Data:       map[string]string{ssaContendedKey: ssaForeignFieldData},
 	}
-	if err := cl.Patch(ctx, foreign, client.Apply, client.FieldOwner(ssaForeignManager)); err != nil {
+	if err := cl.Patch(ctx, foreign, client.Apply, client.FieldOwner(ssaForeignManager)); err != nil { //nolint:staticcheck // SA1019: typed client.Object SSA stays on Patch until ApplyConfiguration builders exist.
 		t.Fatalf("foreign manager apply failed: %v", err)
 	}
 }

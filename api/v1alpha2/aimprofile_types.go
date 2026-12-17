@@ -95,7 +95,3 @@ type AIMProfileList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []AIMProfile `json:"items"`
 }
-
-func init() {
-	SchemeBuilder.Register(&AIMProfile{}, &AIMProfileList{})
-}

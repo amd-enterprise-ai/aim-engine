@@ -1105,7 +1105,3 @@ func (spec *AIMServiceSpec) GetServingAPI() AIMServingAPI {
 	}
 	return spec.ServingAPI
 }
-
-func init() {
-	SchemeBuilder.Register(&AIMService{}, &AIMServiceList{})
-}
