@@ -263,7 +263,7 @@ spec:
                   aim.eai.amd.com/service: kwok-hold-service
               spec:
                 predictor:
-                  (resourceClaims[?name == 'gpus'] | length(@)): 1
+                  (resourceClaims[?name == 'gpus'] || `[]` | length(@)): 1
         - assert:
             resource:
               apiVersion: resource.k8s.io/v1

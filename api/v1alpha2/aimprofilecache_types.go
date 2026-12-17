@@ -196,7 +196,3 @@ type AIMProfileCacheList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []AIMProfileCache `json:"items"`
 }
-
-func init() {
-	SchemeBuilder.Register(&AIMProfileCache{}, &AIMProfileCacheList{})
-}

@@ -286,7 +286,3 @@ type AIMClusterModelSourceList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []AIMClusterModelSource `json:"items"`
 }
-
-func init() {
-	SchemeBuilder.Register(&AIMClusterModelSource{}, &AIMClusterModelSourceList{})
-}

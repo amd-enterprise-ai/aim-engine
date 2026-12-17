@@ -231,7 +231,7 @@ func (r *AIMServiceReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 	c := mgr.GetClient()
-	recorder := mgr.GetEventRecorderFor("aim-" + serviceName + "-controller")
+	recorder := mgr.GetEventRecorderFor("aim-" + serviceName + "-controller") //nolint:staticcheck // SA1019: migrating to events.k8s.io/v1 (GetEventRecorder) requires RBAC and call-site changes.
 
 	r.profileReconciler = &profileservice.ProfileServiceReconciler{
 		DRAAPIServed:                 r.DRAAPIServed,
