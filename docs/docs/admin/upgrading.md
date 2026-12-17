@@ -10,8 +10,9 @@ before you upgrade. Upgrade older releases to the latest 0.2.x release first.
 ### 1. Inventory derived runtime image lineage
 
 Current releases deploy the `AIM_BASE_IMAGE_REF` recorded by an image producer
-with its release tag kept exactly, instead of truncating it to `MAJOR.MINOR`;
-only pre-release tags still resolve to their `MAJOR.MINOR` rolling tag. The
+with its tag kept exactly, instead of truncating it to `MAJOR.MINOR`; only
+`-rcN`, `-prN-rcN`, and `-preview` tags of the `MAJOR.MINOR` aim-base scheme
+still resolve to their `MAJOR.MINOR` rolling tag. The
 registry and org come from `baseImageRegistry`, or from the source model image
 when that is unset. Images that don't record `AIM_BASE_IMAGE_REF` (official
 images before `0.9.0`) can no longer seed weight-replacing derivations without
@@ -143,9 +144,11 @@ spec:
   baseImageRegistry: registry.example.com/amdenterpriseai
 ```
 
-Derived images now use the exact release tag that each model image records,
-so confirm that tag exists in your registry. Pre-release tags, such as
-`2026.11.0-rc11`, still resolve to their `MAJOR.MINOR` rolling tag.
+Derived images now use the exact tag that each model image records, so
+confirm that tag exists in your registry. Pre-release tags of the
+`MAJOR.MINOR` aim-base scheme, such as `2026.11.0-rc11`, `2026.15.0-pr1656-rc2`,
+or `0.14-preview`, still resolve to their `MAJOR.MINOR` rolling tag. Tags that
+name the engine, such as `aim-instinct-base:1.2.0-vllm0.6.3`, are kept exactly.
 
 Existing derived profiles are updated in place when the upgraded controller
 reconciles exact producer lineage. For example, a previously synthesized

@@ -111,10 +111,14 @@ spec:
 | `build.example.com/aim/aim-base:0.13.1` | `registry.example.com/mirror/aim-qwen-qwen3-32b:0.13.0` | unset | `registry.example.com/mirror/aim-base:0.13.1` |
 | `build.example.com/aim/aim-base:0.13.1` | `registry.example.com/models/aim-qwen-qwen3-32b:0.13.0` | `registry.example.com/runtimes` | `registry.example.com/runtimes/aim-base:0.13.1` |
 | `build.example.com/aim/aim-base:2026.11.0-rc11` | `docker.io/amdenterpriseai/aim-gemma4:2026.11.0-rc1` | unset | `docker.io/amdenterpriseai/aim-base:2026.11` |
+| `docker.io/amdenterpriseai/aim-instinct-base:1.2.0-vllm0.6.3` | `registry.example.com/mirror/aim-instinct-qwen-qwen3-32b:1.2.0` | unset | `registry.example.com/mirror/aim-instinct-base:1.2.0-vllm0.6.3` |
 
-Release tags and digests are kept exactly. A pre-release tag such as
-`2026.11.0-rc11` is replaced by its `MAJOR.MINOR` rolling tag, because model
-builds record pre-release aim-base tags that are not published.
+Tags and digests are kept exactly, with one exception for the `MAJOR.MINOR`
+aim-base scheme: a pre-release tag ending in `-rcN`, `-prN-rcN`, or
+`-preview`, such as `2026.11.0-rc11`, is replaced by its `MAJOR.MINOR` rolling
+tag, because model builds record pre-release aim-base tags that are not
+published. Tags that name the engine, such as `1.2.0-vllm0.6.3` or
+`1.3.0-vllm0.6.4-pr1590-rc3`, have no rolling tag and are always kept.
 `spec.baseImageRef` and `status.baseImage` keep the recorded reference either
 way, so the substitution stays visible.
 

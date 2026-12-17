@@ -120,6 +120,48 @@ func TestResolveBaseImage(t *testing.T) {
 			want:        "docker.io/amdenterpriseai/aim-base:0.11",
 		},
 		{
+			name:        "preview tag rolls to MAJOR.MINOR",
+			ref:         "docker.io/silogenai/aim-base:0.14-preview",
+			sourceImage: "docker.io/amdenterpriseai/aim-qwen3:0.14.0-preview",
+			want:        "docker.io/amdenterpriseai/aim-base:0.14",
+		},
+		{
+			name:        "tag with any other suffix is kept exactly",
+			ref:         "docker.io/silogenai/aim-base:0.12.0-hotfix",
+			sourceImage: "docker.io/amdenterpriseai/aim-qwen3:0.12.0",
+			want:        "docker.io/amdenterpriseai/aim-base:0.12.0-hotfix",
+		},
+		{
+			name:        "engine tag is kept exactly",
+			ref:         "docker.io/amdenterpriseai/aim-instinct-base:1.2.0-vllm0.6.3",
+			sourceImage: "registry.example.com/mirror/aim-instinct-qwen-qwen3-32b:1.2.0",
+			want:        "registry.example.com/mirror/aim-instinct-base:1.2.0-vllm0.6.3",
+		},
+		{
+			name:        "engine tag with variants and rebuild counter is kept exactly",
+			ref:         "docker.io/amdenterpriseai/aim-instinct-base:1.2.0-vllm0.6.3-kimik3-mi325-2",
+			sourceImage: "docker.io/amdenterpriseai/aim-instinct-moonshotai-kimi-k3:1.2.0",
+			want:        "docker.io/amdenterpriseai/aim-instinct-base:1.2.0-vllm0.6.3-kimik3-mi325-2",
+		},
+		{
+			name:        "engine tag on an upstream nightly is kept exactly",
+			ref:         "docker.io/amdenterpriseai/aim-instinct-base:1.3.0-vllm0.30.0.dev36768d1",
+			sourceImage: "docker.io/amdenterpriseai/aim-instinct-qwen-qwen3-32b:1.3.0",
+			want:        "docker.io/amdenterpriseai/aim-instinct-base:1.3.0-vllm0.30.0.dev36768d1",
+		},
+		{
+			name:        "engine tag of a PR build is kept exactly",
+			ref:         "docker.io/amdenterpriseai/aim-instinct-base:1.3.0-vllm0.6.4-pr1590-rc3",
+			sourceImage: "docker.io/amdenterpriseai/aim-instinct-qwen-qwen3-32b:1.3.0-vllm0.6.4-pr1590-rc3",
+			want:        "docker.io/amdenterpriseai/aim-instinct-base:1.3.0-vllm0.6.4-pr1590-rc3",
+		},
+		{
+			name:        "engine tag of a preview build is kept exactly",
+			ref:         "docker.io/amdenterpriseai/aim-radeon-base:1.3.0-sglang0.4.1-preview",
+			sourceImage: "docker.io/amdenterpriseai/aim-radeon-qwen-qwen3-32b:1.3.0-sglang0.4.1-preview",
+			want:        "docker.io/amdenterpriseai/aim-radeon-base:1.3.0-sglang0.4.1-preview",
+		},
+		{
 			name:        "build metadata is kept exactly",
 			ref:         "docker.io/silogenai/aim-base:0.11.0+build.1",
 			sourceImage: "docker.io/amdenterpriseai/aim-qwen3:0.11.0",
