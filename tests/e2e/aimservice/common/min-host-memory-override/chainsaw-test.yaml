@@ -1,0 +1,110 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/kyverno/chainsaw/main/.schemas/json/test-chainsaw-v1alpha1.json
+#
+# AIMService E2E Test: service memory below the profile's host memory floor
+#
+# The AIMService spec.resources wins over the AIMProfile spec.minHostMemory,
+# even below it. The service then reports the informational
+# HostMemoryFloorMet=False condition and a Warning event, and stays out of
+# the Ready rollup. Raising the limit to the floor plus /dev/shm clears the
+# condition.
+#
+# Pod readiness is not asserted: the placeholder image never pulls. The
+# runtime config spec.caching.env puts the download into simulation mode.
+apiVersion: chainsaw.kyverno.io/v1alpha1
+kind: Test
+metadata:
+  name: aimservice-min-host-memory-override
+spec:
+  timeouts:
+    assert: 180s
+    # AIMProfileCache -> AIMArtifact -> PVC finalizers can make namespace
+    # teardown exceed the 60s default.
+    cleanup: 240s
+  steps:
+    - name: Create the runtime config and the profile
+      try:
+        - apply:
+            file: runtime-config.yaml
+        - apply:
+            file: profile.yaml
+        - assert:
+            timeout: 60s
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMProfile
+              metadata:
+                name: test-min-host-memory-override
+              status:
+                status: Ready
+                resources:
+                  requests:
+                    memory: 1Gi
+
+    - name: Create the service with a memory limit below the floor
+      try:
+        - apply:
+            file: service.yaml
+        - assert:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: min-host-memory-override
+              status:
+                (conditions[?type == 'HostMemoryFloorMet']):
+                  - status: "False"
+                    reason: MemoryLimitBelowFloor
+                    (contains(message, '2Gi')): true
+                    (contains(message, '9Gi')): true
+        - assert:
+            resource:
+              apiVersion: v1
+              kind: Event
+              type: Warning
+              reason: MemoryLimitBelowFloor
+              involvedObject:
+                kind: AIMService
+                name: min-host-memory-override
+
+    - name: The service limit reaches the predictor
+      try:
+        - script:
+            timeout: 180s
+            content: |
+              set -eu
+              limit=""
+              for _ in $(seq 1 50); do
+                limit=$(kubectl get deployment -n "$NAMESPACE" \
+                  -l aim.eai.amd.com/service=min-host-memory-override,component=predictor -o json \
+                  | jq -r '.items[0].spec.template.spec.containers[]? | select(.name == "kserve-container")
+                    | .resources.limits.memory // empty')
+                [ -n "$limit" ] && break
+                sleep 3
+              done
+              echo "kserve-container memory limit: $limit"
+              [ "$limit" = 2Gi ] || { echo "ERROR: expected the service limit 2Gi"; exit 1; }
+
+    - name: Raising the limit to the floor plus /dev/shm clears the condition
+      try:
+        - patch:
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: min-host-memory-override
+              spec:
+                resources:
+                  limits:
+                    memory: 9Gi
+        - script:
+            timeout: 120s
+            content: |
+              set -eu
+              for _ in $(seq 1 40); do
+                found=$(kubectl get aimservices.v1alpha2.aim.eai.amd.com -n "$NAMESPACE" min-host-memory-override -o json \
+                  | jq '[.status.conditions[]? | select(.type == "HostMemoryFloorMet")] | length')
+                [ "$found" = 0 ] && exit 0
+                sleep 3
+              done
+              echo "ERROR: HostMemoryFloorMet is still present"
+              exit 1

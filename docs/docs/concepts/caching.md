@@ -115,14 +115,16 @@ Cluster-scoped `AIMClusterProfile` resources cannot enable caching directly (clu
 | `Progressing` | One or more artifacts are still downloading |
 | `Ready` | All artifacts are `Ready` |
 | `Degraded` | At least one artifact failed but others are usable |
-| `NotAvailable` | Referenced profile not found or not ready |
-| `Failed` | Cache build failed (config error, missing dependency) |
+| `NotAvailable` | Referenced profile is `NotAvailable` for a reason other than missing hardware |
+| `Failed` | Cache build failed (config error, or a missing dependency such as a deleted profile) |
+
+A profile that no node fits, by accelerator labels or resources, does not gate its cache. The cache reports the profile on `ProfileReady=False / HardwareNotAvailable` and is `Ready` once its artifacts are, so a service whose `spec.resources` fit a node can deploy the profile and mount its artifacts.
 
 ### Conditions
 
 | Condition | Reasons |
 |---|---|
-| `ProfileFound` | `ProfileResolved`, `ProfileNotFound` |
+| `ProfileReady` | `ReferenceNotFound` when the profile does not exist, otherwise the profile's own `Ready` reason, such as `HardwareNotAvailable` |
 | `ArtifactsReady` | `AllCachesReady`, `CreatingCaches`, `CachesNotReady`, `NoCaches` |
 | `ArtifactsReplacing` | `ReplacingArtifacts`, `ReplacementFailed`, `ArtifactsReplaced` |
 
@@ -156,7 +158,7 @@ Deletion follows Kubernetes ownership. AIM finalizers also delete **non-Ready** 
 ### When an AIMProfile is deleted
 
 - Profile-owned caches (created via `spec.caching.enabled: true`) are garbage-collected with the profile.
-- Service-created shared caches that referenced this profile go `NotAvailable` (`ProfileFound=False / ProfileNotFound`) but are not deleted automatically; clean them up manually if you want to free the PVCs.
+- Service-created shared caches that referenced this profile go `Failed` (`ProfileReady=False / ReferenceNotFound`) but are not deleted automatically; clean them up manually if you want to free the PVCs.
 
 ### When an AIMProfileCache is deleted
 
@@ -398,7 +400,7 @@ kubectl get aimartifact <name> -o jsonpath='{.status.conditions[?(@.type=="Ready
 
 A reason of `StorageQuotaExceeded` means no evictable artifacts could free enough space. Free space by deleting unused artifacts, raising the quota, or lowering retention priorities so existing artifacts become evictable.
 
-### Cache stuck `NotAvailable / ProfileNotFound`
+### Cache stuck `Failed / ReferenceNotFound`
 
 The profile the cache references has been deleted. If the service is also gone, delete the cache manually; otherwise check why the profile isn't reconciling.
 
