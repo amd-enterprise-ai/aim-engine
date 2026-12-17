@@ -183,8 +183,11 @@ func (m *model) clusterStatus() string {
 func (m *model) tabLine() string {
 	counts := [tabCount]string{"…", "…", "…"}
 	if m.bundle != nil {
-		counts[tabSources] = fmt.Sprint(len(m.bundle.sourceRows()))
+		counts[tabSources] = fmt.Sprint(len(m.sourceRows()))
 		counts[tabResources] = fmt.Sprint(len(m.bundle.documents))
+		if m.filtered() {
+			counts[tabResources] = fmt.Sprintf("%d of %d", m.includedCount(allIndexes(m.bundle.documents)), len(m.bundle.documents))
+		}
 	}
 	if m.cluster.listed {
 		counts[tabCluster] = fmt.Sprint(len(m.cluster.artifacts))
@@ -229,8 +232,11 @@ func (m *model) sourceTable(height int) []string {
 	if m.bundle == nil {
 		return m.message(m.spinner() + " Reading the bundle")
 	}
-	rows := m.bundle.sourceRows()
+	rows := m.sourceRows()
 	if len(rows) == 0 {
+		if m.filtered() {
+			return m.message("The resources you included need no model sources.", mutedStyle.Render("The Resources tab shows which are left out; a includes them all."))
+		}
 		if len(m.bundle.documents) == 0 {
 			return m.message("No AIM resources in the YAML files under "+m.location.Dir+".", mutedStyle.Render("Add AIMModel, AIMClusterModel, AIMClusterModelSource or profile YAMLs, then press r."))
 		}
@@ -299,16 +305,107 @@ func (m *model) resourceTable(height int) []string {
 	if len(m.bundle.documents) == 0 {
 		return m.message("No AIM resources in the YAML files under " + m.location.Dir + ".")
 	}
-	cells := make([][]string, 0, len(m.bundle.documents))
-	for _, document := range m.bundle.documents {
+	cells := make([][]string, 0, len(m.bundle.nodes))
+	for _, node := range m.bundle.nodes {
+		included := m.includedCount(node.documents)
+		mark := mutedStyle.Render("○")
+		switch {
+		case included == len(node.documents):
+			mark = accentStyle.Render("●")
+		case included > 0:
+			mark = accentStyle.Render("◐")
+		}
+		indent := strings.Repeat("  ", node.depth)
+		if node.document < 0 {
+			name := boldStyle.Render(node.name)
+			if included == 0 {
+				name = mutedStyle.Render(node.name)
+			}
+			cells = append(cells, []string{mark, indent + name, "", m.groupSources(node)})
+			continue
+		}
+		document := m.bundle.documents[node.document]
 		object := document.Object
+		name := object.GetKind() + " " + object.GetName()
+		if included == 0 {
+			name = mutedStyle.Render(name)
+		}
+		if node.name != "" {
+			name += "  " + mutedStyle.Render(node.name)
+		}
 		namespace := object.GetNamespace()
 		if namespace == "" {
 			namespace = mutedStyle.Render("—")
 		}
-		cells = append(cells, []string{object.GetKind(), object.GetName(), namespace, document.Path, m.resourceSources(document)})
+		sources := m.resourceSources(document)
+		if included == 0 {
+			sources = mutedStyle.Render("left out")
+		}
+		cells = append(cells, []string{mark, indent + name, namespace, sources})
 	}
-	return renderTable([]string{"KIND", "NAME", "NAMESPACE", "FILE", "MODEL SOURCES"}, cells, m.cursor[tabResources], height, m.width)
+	return renderTable([]string{"", "RESOURCE", "NAMESPACE", "MODEL SOURCES"}, cells, m.cursor[tabResources], height, m.width)
+}
+
+func allIndexes[T any](items []T) []int {
+	indexes := make([]int, len(items))
+	for i := range items {
+		indexes[i] = i
+	}
+	return indexes
+}
+
+// groupSummary counts the model sources the included resources under a
+// directory or file need, and those that are not resolved.
+type groupSummary struct {
+	sources          []aimbundle.Source
+	pending, failing int
+}
+
+func (m *model) summarizeGroup(node resourceNode) groupSummary {
+	var summary groupSummary
+	seen := map[string]bool{}
+	for _, i := range node.documents {
+		if !m.included(i) {
+			continue
+		}
+		document := m.bundle.documents[i]
+		sources := m.sourcesOf(document)
+		for _, source := range sources {
+			if !seen[source.Key()] {
+				seen[source.Key()] = true
+				summary.sources = append(summary.sources, source)
+			}
+		}
+		if issue, ok := m.issueOf(document); ok && len(sources) == 0 {
+			if issue.NeedsRegistry {
+				summary.pending++
+			} else {
+				summary.failing++
+			}
+		}
+	}
+	return summary
+}
+
+func (m *model) groupSources(node resourceNode) string {
+	if m.includedCount(node.documents) == 0 {
+		return mutedStyle.Render("left out")
+	}
+	summary := m.summarizeGroup(node)
+	var parts []string
+	if len(summary.sources) > 0 {
+		parts = append(parts, ui.Count(len(summary.sources), "model source"))
+	}
+	if summary.pending > 0 {
+		parts = append(parts, mutedStyle.Render(fmt.Sprintf("%d not resolved yet", summary.pending)))
+	}
+	if summary.failing > 0 {
+		parts = append(parts, warningStyle.Render(fmt.Sprintf("⚠ %d cannot resolve", summary.failing)))
+	}
+	if len(parts) == 0 {
+		return mutedStyle.Render("—")
+	}
+	return strings.Join(parts, mutedStyle.Render(" · "))
 }
 
 // sourcesOf returns the model sources the resolution attributes to document.
@@ -329,23 +426,25 @@ func (m *model) sourcesOf(document aimbundle.Document) []aimbundle.Source {
 	return sources
 }
 
-func (m *model) issueOf(document aimbundle.Document) string {
+func (m *model) issueOf(document aimbundle.Document) (aimbundle.Issue, bool) {
 	ref := document.Ref()
 	for _, issue := range m.bundle.unresolved() {
 		if issue.Resource == ref {
-			return issue.Reason
+			return issue, true
 		}
 	}
-	return ""
+	return aimbundle.Issue{}, false
 }
 
 func (m *model) resourceSources(document aimbundle.Document) string {
 	sources := m.sourcesOf(document)
-	issue := m.issueOf(document)
+	issue, hasIssue := m.issueOf(document)
 	switch {
-	case issue != "" && len(sources) == 0:
+	case hasIssue && issue.NeedsRegistry && len(sources) == 0:
+		return mutedStyle.Render("not resolved yet: R")
+	case hasIssue && len(sources) == 0:
 		return warningStyle.Render("⚠ cannot resolve")
-	case issue != "":
+	case hasIssue:
 		return fmt.Sprintf("%d ", len(sources)) + warningStyle.Render("⚠ partly")
 	case len(sources) == 0:
 		return mutedStyle.Render("—")
@@ -552,7 +651,7 @@ func (m *model) sourceDetails() []string {
 	if m.bundle == nil {
 		return nil
 	}
-	rows := m.bundle.sourceRows()
+	rows := m.sourceRows()
 	if len(rows) == 0 {
 		return m.unresolvedNote()
 	}
@@ -649,7 +748,16 @@ func describeLockedFiles(source *aimbundle.LockedSource) string {
 }
 
 func (m *model) unresolvedNote() []string {
-	issues := m.bundle.unresolved()
+	refs := map[string]bool{}
+	for _, document := range m.includedDocuments() {
+		refs[document.Ref()] = true
+	}
+	var issues []aimbundle.Issue
+	for _, issue := range m.bundle.unresolved() {
+		if refs[issue.Resource] {
+			issues = append(issues, issue)
+		}
+	}
 	if len(issues) == 0 {
 		return nil
 	}
@@ -657,11 +765,18 @@ func (m *model) unresolvedNote() []string {
 }
 
 func (m *model) resourceDetails() []string {
-	if m.bundle == nil || len(m.bundle.documents) == 0 {
+	if m.bundle == nil || len(m.bundle.nodes) == 0 {
 		return nil
 	}
-	document := m.bundle.documents[m.cursor[tabResources]]
+	node := m.bundle.nodes[m.cursor[tabResources]]
+	if node.document < 0 {
+		return m.groupDetails(node)
+	}
+	document := m.bundle.documents[node.document]
 	lines := []string{"  " + boldStyle.Render(document.Ref()), m.field("File", document.Path)}
+	if !m.included(node.document) {
+		lines = append(lines, m.field("Left out", "the Model sources tab and A skip it · space includes it"))
+	}
 	for i, image := range m.bundle.imagesOf(document) {
 		name := ""
 		if i == 0 {
@@ -678,11 +793,40 @@ func (m *model) resourceDetails() []string {
 		}
 		lines = append(lines, m.field(name, source.SourceURI+mutedStyle.Render(" · "+describeFilter(source.DownloadFilter))))
 	}
-	if issue := m.issueOf(document); issue != "" {
-		lines = append(lines, m.field("Not resolved", warningStyle.Render(issue)))
+	issue, hasIssue := m.issueOf(document)
+	switch {
+	case hasIssue && issue.NeedsRegistry:
+		lines = append(lines, m.field("Not resolved", issue.Reason+mutedStyle.Render(" · R resolves it")))
+	case hasIssue:
+		lines = append(lines, m.field("Not resolved", warningStyle.Render(issue.Reason)))
 	}
-	if len(sources) == 0 && m.issueOf(document) == "" {
+	if len(sources) == 0 && !hasIssue {
 		lines = append(lines, m.field("Model sources", mutedStyle.Render("none; applied with the others")))
+	}
+	return lines
+}
+
+func (m *model) groupDetails(node resourceNode) []string {
+	included := m.includedCount(node.documents)
+	lines := []string{"  " + boldStyle.Render(node.path)}
+	value := fmt.Sprintf("%s, all included", ui.Count(len(node.documents), "resource"))
+	switch {
+	case included == 0:
+		value = fmt.Sprintf("%s, all left out · space includes them", ui.Count(len(node.documents), "resource"))
+	case included < len(node.documents):
+		value = fmt.Sprintf("%s, %d included · space includes all of them", ui.Count(len(node.documents), "resource"), included)
+	}
+	lines = append(lines, m.field("Resources", value))
+	summary := m.summarizeGroup(node)
+	for i, source := range summary.sources {
+		name := ""
+		if i == 0 {
+			name = "Model sources"
+		}
+		lines = append(lines, m.field(name, source.SourceURI+mutedStyle.Render(" · "+describeFilter(source.DownloadFilter))))
+	}
+	if summary.pending+summary.failing > 0 {
+		lines = append(lines, m.field("Not resolved", fmt.Sprintf("%s; their rows show why", ui.Count(summary.pending+summary.failing, "resource"))))
 	}
 	return lines
 }
@@ -732,9 +876,20 @@ func (m *model) flashLine() string {
 		if len(m.selected) > 0 {
 			return mutedStyle.Render(fmt.Sprintf("%d selected: F, V and L act on them · a clears the selection", len(m.selected)))
 		}
+		if m.filtered() {
+			return mutedStyle.Render("Nothing selected: F, V and L act on every model source the included resources need · space selects")
+		}
 		return mutedStyle.Render("Nothing selected: F, V and L act on every model source · space selects")
 	case tabResources:
-		return mutedStyle.Render("A applies every resource in the bundle · R resolves their model sources")
+		if m.bundle == nil {
+			return ""
+		}
+		total := len(m.bundle.documents)
+		if m.filtered() {
+			return mutedStyle.Render(fmt.Sprintf("%d of %d resources included: A applies them, the Model sources tab lists what they need · a includes all",
+				m.includedCount(allIndexes(m.bundle.documents)), total))
+		}
+		return mutedStyle.Render(fmt.Sprintf("All %d resources included: A applies them, the Model sources tab lists what they need · space leaves one or a folder out", total))
 	default:
 		return mutedStyle.Render("r refreshes · BUNDLE marks the AIMArtifacts that serve a model source of the bundle")
 	}
@@ -747,20 +902,28 @@ func (m *model) helpLine() string {
 	if m.job != nil {
 		bindings = append(bindings, binding{"esc", "cancel"})
 	}
+	var shifted []binding
 	switch m.tab {
 	case tabSources:
-		bindings = append(bindings, binding{"space", "select"}, binding{"R", "resolve"}, binding{"F", "fetch"}, binding{"V", "verify"}, binding{"A", "apply"}, binding{"L", "load"})
+		bindings = append(bindings, binding{"space", "select"})
+		shifted = []binding{{"R", "resolve"}, {"F", "fetch"}, {"V", "verify"}, {"L", "load"}}
 	case tabResources:
-		bindings = append(bindings, binding{"A", "apply"}, binding{"R", "resolve"})
+		bindings = append(bindings, binding{"space", "include"})
+		shifted = []binding{{"R", "resolve"}, {"A", "apply"}}
 	default:
-		bindings = append(bindings, binding{"r", "refresh"}, binding{"L", "load"})
+		bindings = append(bindings, binding{"r", "refresh"})
+		shifted = []binding{{"L", "load"}}
 	}
-	bindings = append(bindings, binding{"←/→", "tabs"}, binding{"tab", "details/activity"}, binding{"?", "all keys"}, binding{"q", "quit"})
-	parts := make([]string, 0, len(bindings))
-	for _, b := range bindings {
-		parts = append(parts, boldStyle.Render(b.key)+" "+mutedStyle.Render(b.desc))
+	render := func(bindings []binding) string {
+		parts := make([]string, 0, len(bindings))
+		for _, b := range bindings {
+			parts = append(parts, boldStyle.Render(b.key)+" "+mutedStyle.Render(b.desc))
+		}
+		return strings.Join(parts, mutedStyle.Render(" · "))
 	}
-	return strings.Join(parts, mutedStyle.Render(" · "))
+	rest := []binding{{"←/→", "tabs"}, {"tab", "details/activity"}, {"?", "all keys"}, {"q", "quit"}}
+	separator := mutedStyle.Render(" │ ")
+	return render(bindings) + separator + mutedStyle.Render("with Shift: ") + render(shifted) + separator + render(rest)
 }
 
 func (m *model) fullHelpLines() []string {
@@ -775,25 +938,27 @@ func (m *model) fullHelpLines() []string {
 			{"tab", "details or activity"},
 			{"pgup/pgdn", "scroll the activity"},
 		}},
+		{"Choose", []binding{
+			{"space", "include or leave out a resource or folder; select a model source"},
+			{"a", "include all or none; select all or none"},
+		}},
 		{"With network", []binding{
-			{"R", "resolve: pin the model sources in the lock file"},
+			{"R", "resolve: pin the model sources of every resource in the lock file"},
 			{"U", "resolve at the latest revisions"},
-			{"F", "fetch the files of the selected sources"},
+			{"F", "fetch the files of the selected or listed model sources"},
 		}},
 		{"Air-gapped", []binding{
 			{"V", "verify the files against the lock file"},
-			{"A", "apply the resources to the cluster"},
-			{"L", "load the selected sources into namespaces"},
+			{"A", "apply the included resources to the cluster"},
+			{"L", "load the selected or listed model sources into namespaces"},
 		}},
 		{"Other", []binding{
-			{"space", "select a model source"},
-			{"a", "select all or none"},
 			{"r", "refresh"},
 			{"esc", "cancel the running action"},
 			{"q", "quit"},
 		}},
 	}
-	var lines []string
+	lines := []string{"  " + mutedStyle.Render("Capital letters are Shift and the letter: R is Shift+R.")}
 	for _, group := range groups {
 		lines = append(lines, "  "+headingStyle.Render(group.title))
 		for _, b := range group.bindings {

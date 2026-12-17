@@ -149,8 +149,11 @@ The service reaches `Running` with a CPU profile. The artifact is `Ready` and
 sideloaded by `aimctl`, and there is no download Job: the service's profile
 cache adopted the loaded weights.
 
-`aimctl bundle ui -n aim-models` shows the same in one place: the Sources tab
-lists the source as complete on disk and served in `aim-models`.
+`aimctl bundle ui -n aim-models` shows the same in one place: the Model
+sources tab lists the source as complete on disk and served in `aim-models`,
+and the Cluster tab lists the artifact. You can also run the whole load from there:
+`V` verifies, `L` opens a form for the namespaces to load into, and `A` one for
+the namespace to apply the resources in.
 
 ## 2. Qwen3-32B on an AMD Instinct GPU
 
@@ -187,6 +190,34 @@ aimctl bundle status
 `status` shows `Qwen/Qwen3-32B-FP8` complete and `Qwen/Qwen3-32B` missing,
 which is expected. An interrupted `fetch` resumes where it stopped when you run
 it again.
+
+To do the same in the interactive interface, run `aimctl bundle ui` in the
+bundle directory. It takes keys only, not mouse clicks, and capital letters are
+Shift and the letter:
+
+1. The interface opens on the Resources tab, which lists `AIMClusterModel
+   qwen3-32b` and `AIMService qwen3-32b-chat`. If you have not run `aimctl
+   bundle resolve` yet, the model shows `not resolved yet: R`: the interface
+   reads the bundle without network access when it starts. Press `R`
+   (Shift+R) to resolve it.
+2. Press `2` for the Model sources tab, which lists both model sources. Move
+   to `Qwen/Qwen3-32B-FP8` with `↓`; the details pane lists the FP8 profiles
+   under **Required by**.
+3. Press `space` to select it. The status line reads
+   `1 selected: F, V and L act on them`.
+4. Press `F` (Shift+F). The activity pane shows the download; `esc` cancels
+   it, and `F` continues it.
+
+To try choosing resources, copy several examples into one directory from the
+repository root, with
+`mkdir -p ~/bundles/two && cp -r config/samples/air-gapped/{qwen3-32b,smollm2} ~/bundles/two/`,
+and run `aimctl bundle ui -C ~/bundles/two`. The Resources tab shows each
+example as a directory: `space` on `smollm2/` leaves its
+resources out, and the Model sources tab then lists only the Qwen sources.
+`A` applies only the included resources.
+
+The [guide](../../../docs/docs/guides/air-gapped-model-weights.md#the-interactive-interface)
+shows the screen and every key.
 
 ### Load it into the cluster
 

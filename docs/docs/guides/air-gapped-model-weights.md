@@ -163,19 +163,118 @@ The upload pod runs the artifact downloader image the operator uses. Pass `--ima
 
 ## The interactive interface
 
-`aimctl bundle ui` opens a full-screen interface over the same steps, on either side of the air gap:
+`aimctl bundle ui` opens a full-screen interface over the same commands, on either side of the air gap. It takes the same flags as the other bundle commands:
 
 ```bash
-aimctl bundle ui -C ./my-bundle --context air-gapped -n team-a
+aimctl bundle ui -C ./my-bundle                            # with network access
+aimctl bundle ui -C ./my-bundle --context air-gapped -n team-a   # in the air-gapped environment
 ```
 
-- The **Sources** tab lists the bundle's model sources: the pinned revision, how much is on disk, and the namespaces where an `AIMArtifact` already serves each one.
-- The **Resources** tab lists the AIM resources in the YAML files, with the model sources each needs, or why `aimctl` cannot determine them.
-- The **Cluster** tab lists the `AIMArtifact` resources in every namespace you may list, with their status, cache PVC, conditions and whether they serve a model source of the bundle.
+It needs an interactive terminal; in scripts, use the commands themselves.
 
-Select model sources with `space`. `R` resolves, `F` fetches, `V` verifies, `A` applies and `L` loads, each running the `aimctl bundle` command of the same name on the selection, or on every source when nothing is selected. Apply and load open a form for the namespaces, registry rewrites and other options first. The bottom pane shows the command's output while it runs; `esc` cancels it, and running the action again continues where it stopped. `?` lists every key.
+### The screen
 
-The header shows whether the Hugging Face Hub (or `HF_ENDPOINT`) answers and which cluster the interface is connected to, so you can tell at a glance which side of the air gap you are on.
+The interface follows the order of the work: choose the resources to deploy, see the model sources they need, then act on those. This is a bundle directory holding the `qwen3-32b` and `smollm2` samples, on the machine with network access, after resolving it and leaving `smollm2/` out:
+
+```text
+aimctl bundle two  ·  3 model sources · 93.3 GiB · 0/3 on disk
+● huggingface.co · anonymous    ○ No cluster: load kubeconfig: …
+ 1 Resources (2 of 4)   2 Model sources (2)   3 Cluster (…)
+     RESOURCE                                    NAMESPACE  MODEL SOURCES
+  ●  qwen3-32b/                                             2 model sources
+  ●    AIMClusterModel qwen3-32b  model.yaml     —          2
+  ●    AIMService qwen3-32b-chat  service.yaml   —          —
+  ○  smollm2/                                               left out
+› ○    AIMClusterModel smollm2-135m  model.yaml  —          left out
+  ○    AIMService smollm2-chat  service.yaml     —          left out
+── Details ────────────────────────────────────────────── tab shows the activity
+  AIMClusterModel smollm2-135m
+  File           smollm2/model.yaml
+  Left out       the Model sources tab and A skip it · space includes it
+  Images         docker.io/amdenterpriseai/aim-dummy:0.3.0 · sha256:4a78dd85efb5 · 7 profiles
+  Model sources  hf://HuggingFaceTB/SmolLM2-135M · the default download filter
+2 of 4 resources included: A applies them, the Model sources tab lists what they need · a includes all
+space include │ with Shift: R resolve · A apply │ ←/→ tabs · tab details/activity · …
+```
+
+The Model sources tab then lists only what `qwen3-32b` needs. Here the FP8 source is selected:
+
+```text
+ 1 Resources (2 of 4)   2 Model sources (2)   3 Cluster (…)
+     MODEL SOURCE        REVISION  FILES  SIZE      ON DISK    IN CLUSTER
+  ○  Qwen/Qwen3-32B      9216db5   0/27   61.0 GiB  ○ missing  —
+› ●  Qwen/Qwen3-32B-FP8  aa55da1   0/17   32.0 GiB  ○ missing  —
+── Details ────────────────────────────────────────────── tab shows the activity
+  Qwen/Qwen3-32B-FP8
+  Source URI     hf://Qwen/Qwen3-32B-FP8
+  Revision       aa55da1ecc13d006e8b8e4f54579b1ea8c3db2df
+  Files          17 files, 32.0 GiB: exclude */*, the default download filter
+  On disk        ○ missing: F fetches it
+  Required by    AIMClusterModel qwen3-32b (profiles vllm-mi300x-fp8-tp1-latency, …)
+1 selected: F, V and L act on them · a clears the selection
+space select │ with Shift: R resolve · F fetch · V verify · L load │ ←/→ tabs · …
+```
+
+From the top:
+
+- The header names the bundle and how much of it is on disk. Its second line shows whether the Hugging Face Hub (or `HF_ENDPOINT`) answers, and with which credentials, and which cluster context and namespace the interface is connected to, so you can tell which side of the air gap you are on.
+- The tabs switch with `←`/`→` or `1`-`3`:
+  - **Resources** shows the AIM resources in the bundle's YAML files as a tree of directories, files and resources, with the model sources each needs, or why `aimctl` cannot determine them. `●` marks an included resource, `○` one left out, and `◐` a directory or file partly included. `space` includes or leaves out the row under the cursor, with everything nested under it; `a` includes all or none.
+  - **Model sources** lists the Hugging Face repositories the included resources need: the pinned revision, how many files are on disk, and the namespaces where an `AIMArtifact` already serves each one. `●` marks a selected model source: `space` selects one, `a` all or none.
+  - **Cluster** lists the `AIMArtifact` resources in every namespace you may list, with their status, size, who created them and whether they serve a model source of the bundle.
+- `›` marks the row under the cursor; move with `↑`/`↓` or `j`/`k`.
+- The pane below shows the details of the row under the cursor. For a model source, **Required by** lists the resources and image profiles that use it, which tells you which sources the services you deploy need. `tab` switches the pane to the activity: the output of the running or last action.
+- The last two lines say what the actions act on, and the keys of the current tab. Capital letters are Shift and the letter: `R` is Shift+R.
+
+Leaving resources out only changes what the interface acts on; the YAML files and the lock file keep every resource. `R` always resolves the whole bundle.
+
+### Prepare a bundle
+
+Open the interface in the bundle directory on the machine with network access:
+
+1. When the interface starts, it reads the bundle without network access, so resources that run an AIM image show `not resolved yet: R` until the bundle is resolved. Press `R` (Shift+R) to resolve: the activity pane shows the output of `aimctl bundle resolve`, and the tabs refresh when it ends. `U` resolves at the latest revisions, after asking.
+2. In the Resources tab, leave out the resources you do not deploy with `space`: a whole directory at once, or single resources.
+3. In the Model sources tab, select the model sources you need with `space`, using **Required by** to decide. Without a selection, the actions act on every model source the tab lists.
+4. Press `F` to fetch them. The activity pane shows the transfer. `esc` asks to cancel it; pressing `F` again continues where it stopped.
+
+Quit with `q`, and copy the bundle directory to the air-gapped side.
+
+### Load a bundle
+
+Open the interface on the air-gapped side with the context and namespace of the cluster, and leave out the resources you do not deploy, as on the other side:
+
+1. Press `V` to verify the selected or listed model sources against the lock file.
+2. Press `L` to load them. A form opens with the namespaces to load into (the current one by default, more separated by commas), the upload pod image (empty for the artifact downloader image), and whether to delete files an interrupted load left behind. `L` refuses model sources that are not complete on disk.
+3. Press `A` to apply the included resources. The form asks for the namespace of namespaced resources, registry rewrites such as `docker.io=registry.internal:5000`, and whether to only validate with a dry run.
+4. The **In cluster** column of the Model sources tab, and the Cluster tab, show the loaded artifacts. `r` reads the cluster again.
+
+In a form, `tab` and `shift+tab` (or `↓` and `↑`) move between fields, `space` toggles a checkbox, `enter` runs the action and `esc` closes the form without running it. A form with an invalid value stays open and shows the error.
+
+One action runs at a time. Quitting while it runs asks first, and cancels it.
+
+### Keys
+
+Capital letters are Shift and the letter: `R` is Shift+R.
+
+| Key | Action |
+|---|---|
+| `↑`/`↓`, `j`/`k` | Move the cursor |
+| `g`/`G` | First or last row |
+| `←`/`→`, `1`-`3` | Switch tabs |
+| `tab` | Show the details or the activity |
+| `pgup`/`pgdn` | Scroll the activity |
+| `space` | Include or leave out a resource or directory; select or unselect a model source |
+| `a` | Include all resources, or none; select all model sources, or none |
+| `R` | Resolve: pin the model sources of every resource in the lock file |
+| `U` | Resolve at the latest revisions |
+| `F` | Fetch the files of the selected or listed model sources |
+| `V` | Verify the files against the lock file |
+| `A` | Apply the included resources to the cluster |
+| `L` | Load the selected or listed model sources into namespaces |
+| `r` | Read the bundle, the cluster and the Hub again |
+| `esc` | Cancel the running action, or close a form or the key list |
+| `?` | List every key |
+| `q` | Quit |
 
 ## Sideloading a single directory
 

@@ -42,7 +42,7 @@ func TestTransferRenderShowsBarBytesRateAndFile(t *testing.T) {
 	transfer.bar.SetWidth(20)
 
 	start := time.Now()
-	transfer.samples = []rateSample{{at: start.Add(-2 * time.Second), bytes: 0}}
+	transfer.samples = []rateSample{{at: start.Add(-time.Second), bytes: 0}}
 	transfer.StartFile(1, "model.safetensors")
 	transfer.copiedBytes = 2 << 20
 

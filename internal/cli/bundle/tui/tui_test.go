@@ -25,6 +25,7 @@ package tui
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
@@ -150,8 +151,48 @@ func TestSourceRowsListLockedSourcesThenUnresolvedOnes(t *testing.T) {
 	if rows[1].name() != "org/large" || rows[1].locked != nil {
 		t.Errorf("second row = %s, locked %v; want org/large, not locked", rows[1].name(), rows[1].locked != nil)
 	}
-	if issues := m.bundle.unresolved(); len(issues) != 1 || issues[0].Resource != "AIMClusterModel from-image" {
-		t.Errorf("unresolved = %+v", issues)
+	issues := m.bundle.unresolved()
+	if len(issues) != 1 || issues[0].Resource != "AIMClusterModel from-image" || !issues[0].NeedsRegistry {
+		t.Fatalf("unresolved = %+v; want the image model, waiting for registry access", issues)
+	}
+	for _, document := range m.bundle.documents {
+		if document.Ref() == issues[0].Resource {
+			if cell := ansi.Strip(m.resourceSources(document)); cell != "not resolved yet: R" {
+				t.Errorf("model sources of an image model before resolving = %q, want it to point at R", cell)
+			}
+		}
+	}
+}
+
+func TestUnresolvedKeepsTheLastResolveFailureForTheSameImage(t *testing.T) {
+	for _, tc := range []struct {
+		image, want string
+	}{
+		{"docker.io/amdenterpriseai/aim-example:1.0", "⚠ cannot resolve"},
+		{"docker.io/amdenterpriseai/aim-example:0.9", "not resolved yet: R"},
+	} {
+		location := writeBundle(t)
+		lock, err := aimbundle.ReadLock(location.Dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lock.Unresolved = []aimbundle.Issue{{
+			Resource: "AIMClusterModel from-image",
+			Reason:   "runs image " + tc.image + ", which could not be read: MANIFEST_UNKNOWN",
+			Image:    tc.image,
+		}}
+		if err := aimbundle.WriteLock(location.Dir, lock); err != nil {
+			t.Fatal(err)
+		}
+		m := newTestModel(t, location)
+		for _, document := range m.bundle.documents {
+			if document.Ref() != "AIMClusterModel from-image" {
+				continue
+			}
+			if cell := ansi.Strip(m.resourceSources(document)); cell != tc.want {
+				t.Errorf("lock failed to read %s: model sources = %q, want %q", tc.image, cell, tc.want)
+			}
+		}
 	}
 }
 
@@ -163,7 +204,7 @@ func TestActionsTargetTheSelectionOrEverySource(t *testing.T) {
 		t.Fatalf("without a selection: sources %v, names %v, err %v; want the locked source, no names", sources, m.targetNames(sources), err)
 	}
 
-	press(m, keyDown, keySpace)
+	press(m, "2", keyDown, keySpace)
 	if _, err := m.targetSources(); err == nil || !strings.Contains(err.Error(), "org/large is not in the lock file") {
 		t.Errorf("selecting an unresolved source: err = %v", err)
 	}
@@ -172,6 +213,77 @@ func TestActionsTargetTheSelectionOrEverySource(t *testing.T) {
 	sources, err = m.targetSources()
 	if err != nil || !slices.Equal(m.targetNames(sources), []string{"org/small"}) {
 		t.Errorf("selecting org/small: names %v, err %v", m.targetNames(sources), err)
+	}
+}
+
+func TestResourcesTabShowsDirectoriesFilesAndResources(t *testing.T) {
+	location := writeBundle(t)
+	if err := os.MkdirAll(filepath.Join(location.Dir, "extra"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	one := "apiVersion: aim.eai.amd.com/v1alpha2\nkind: AIMModel\nmetadata:\n  name: one\nspec:\n  modelId: org/one\n"
+	if err := os.WriteFile(filepath.Join(location.Dir, "extra", "one.yaml"), []byte(one), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m := newTestModel(t, location)
+	var got []string
+	for _, node := range m.bundle.nodes {
+		row := strings.Repeat("  ", node.depth) + node.name
+		if node.document >= 0 {
+			row = strings.TrimSpace(row + " " + m.bundle.documents[node.document].Ref())
+			row = strings.Repeat("  ", node.depth) + row
+		}
+		got = append(got, row+fmt.Sprintf(" [%d]", len(node.documents)))
+	}
+	want := []string{
+		"extra/ [1]",
+		"  one.yaml AIMModel one [1]",
+		"models.yaml [3]",
+		"  AIMModel small [1]",
+		"  AIMModel large [1]",
+		"  AIMClusterModel from-image [1]",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("tree =\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+}
+
+func TestLeavingResourcesOutScopesModelSourcesAndActions(t *testing.T) {
+	m := newTestModel(t, writeBundle(t))
+	names := func() []string {
+		var names []string
+		for _, row := range m.sourceRows() {
+			names = append(names, row.name())
+		}
+		return names
+	}
+
+	press(m, keyDown, keySpace)
+	if !slices.Equal(names(), []string{"org/large"}) {
+		t.Errorf("with small left out, model sources = %v, want org/large", names())
+	}
+	if _, err := m.targetSources(); err == nil {
+		t.Error("the included resources need no locked source, yet an action has targets")
+	}
+
+	press(m, "a", "a")
+	if len(m.sourceRows()) != 0 || len(m.includedDocuments()) != 0 {
+		t.Fatalf("a twice left %d resources and %d model sources; want everything left out", len(m.includedDocuments()), len(m.sourceRows()))
+	}
+	press(m, "g", keyDown, keySpace)
+	sources, err := m.targetSources()
+	if err != nil || !slices.Equal(m.targetNames(sources), []string{"org/small"}) {
+		t.Errorf("with only small included: names %v, err %v; want org/small by name", m.targetNames(sources), err)
+	}
+	press(m, "A")
+	if m.dialog == nil || !strings.Contains(strings.Join(m.dialog.intro, " "), "1 of the bundle's 3 resources") {
+		t.Fatalf("apply dialog = %+v, want it to apply 1 of 3 resources", m.dialog)
+	}
+	press(m, keyEsc)
+
+	press(m, "g", keySpace)
+	if m.filtered() {
+		t.Error("space on a partly included file left resources out; want all of them included")
 	}
 }
 
@@ -204,6 +316,17 @@ func TestApplyDialogRejectsAMalformedRewrite(t *testing.T) {
 	press(m, keyEsc)
 	if m.dialog != nil {
 		t.Error("esc left the dialog open")
+	}
+}
+
+func TestRenderBeforeTheBundleIsRead(t *testing.T) {
+	m := newModel(context.Background(), &kube.Flags{}, writeBundle(t))
+	m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	for _, keys := range [][]string{nil, {"2"}, {"3"}, {"?"}} {
+		press(m, keys...)
+		if screen := ansi.Strip(m.render()); !strings.Contains(screen, "Reading the bundle") && keys == nil {
+			t.Errorf("first screen does not say the bundle is being read:\n%s", screen)
+		}
 	}
 }
 

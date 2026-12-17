@@ -25,6 +25,7 @@ package bundle
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/spf13/cobra"
 	"k8s.io/apimachinery/pkg/api/meta"
@@ -41,6 +42,8 @@ type ApplyOptions struct {
 	Rewrites []aimbundle.RegistryRewrite
 	// DryRun validates with the API server without changing anything.
 	DryRun bool
+	// Include, when set, applies only the resources it returns true for.
+	Include func(aimbundle.Document) bool
 }
 
 func newApplyCommand(f *cmdutil.Factory) *cobra.Command {
@@ -85,6 +88,12 @@ func RunApply(ctx context.Context, f *cmdutil.Factory, b aimbundle.Bundle, opts 
 	}
 	if len(documents) == 0 {
 		return fmt.Errorf("found no resources in YAML files under %s", b.Dir)
+	}
+	if opts.Include != nil {
+		documents = slices.DeleteFunc(documents, func(document aimbundle.Document) bool { return !opts.Include(document) })
+		if len(documents) == 0 {
+			return fmt.Errorf("none of the resources under %s is included", b.Dir)
+		}
 	}
 	cluster, err := f.Connect(ctx)
 	if err != nil {

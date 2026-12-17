@@ -112,13 +112,14 @@ func TestResolveFindsTheControllersModelSources(t *testing.T) {
 		".git/junk.yaml":                        "not: [valid",
 		"elsewhere/cache/junk.yaml":             "not: [valid",
 		LockFileName:                            "apiVersion: x",
+		"nested/" + LockFileName:                "apiVersion: aimctl.eai.amd.com/v1alpha1\nkind: BundleLock\n",
 	})
 	documents, err := LoadDocuments(Open(root, filepath.Join(root, "elsewhere", "cache")))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(documents) != 5 {
-		t.Fatalf("loaded %d documents, want 5 (hidden directories, the cache and the lock file are skipped)", len(documents))
+		t.Fatalf("loaded %d documents, want 5 (hidden directories, the cache and lock files at any depth are skipped)", len(documents))
 	}
 	resolution, err := Resolve(context.Background(), documents, nil)
 	if err != nil {

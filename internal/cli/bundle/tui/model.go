@@ -35,13 +35,13 @@ import (
 type tab int
 
 const (
-	tabSources tab = iota
-	tabResources
+	tabResources tab = iota
+	tabSources
 	tabCluster
 	tabCount
 )
 
-var tabTitles = [tabCount]string{"Sources", "Resources", "Cluster"}
+var tabTitles = [tabCount]string{"Resources", "Model sources", "Cluster"}
 
 const (
 	tickInterval = 100 * time.Millisecond
@@ -67,6 +67,8 @@ type model struct {
 
 	tab    tab
 	cursor [tabCount]int
+	// excluded holds the documentKey of the resources left out.
+	excluded map[string]bool
 	// selected holds the keys of the selected model sources.
 	selected map[string]bool
 
@@ -94,6 +96,7 @@ func newModel(ctx context.Context, flags *kube.Flags, location aimbundle.Bundle)
 		ctx:      ctx,
 		flags:    *flags,
 		location: location,
+		excluded: map[string]bool{},
 		selected: map[string]bool{},
 		activity: &activity{},
 		cluster:  clusterState{connecting: true},
@@ -263,15 +266,12 @@ func (m *model) handleKey(press tea.KeyPressMsg) tea.Cmd {
 func (m *model) rowCount() int {
 	switch m.tab {
 	case tabSources:
-		if m.bundle == nil {
-			return 0
-		}
-		return len(m.bundle.sourceRows())
+		return len(m.sourceRows())
 	case tabResources:
 		if m.bundle == nil {
 			return 0
 		}
-		return len(m.bundle.documents)
+		return len(m.bundle.nodes)
 	default:
 		return len(m.cluster.artifacts)
 	}
@@ -291,10 +291,17 @@ func (m *model) clampCursors() {
 }
 
 func (m *model) toggleSelection() {
-	if m.tab != tabSources || m.bundle == nil {
+	if m.bundle == nil {
 		return
 	}
-	rows := m.bundle.sourceRows()
+	if m.tab == tabResources {
+		m.toggleIncluded()
+		return
+	}
+	if m.tab != tabSources {
+		return
+	}
+	rows := m.sourceRows()
 	if len(rows) == 0 {
 		return
 	}
@@ -308,10 +315,17 @@ func (m *model) toggleSelection() {
 }
 
 func (m *model) toggleAll() {
-	if m.tab != tabSources || m.bundle == nil {
+	if m.bundle == nil {
 		return
 	}
-	rows := m.bundle.sourceRows()
+	if m.tab == tabResources {
+		m.toggleAllIncluded()
+		return
+	}
+	if m.tab != tabSources {
+		return
+	}
+	rows := m.sourceRows()
 	if len(m.selected) == len(rows) {
 		m.selected = map[string]bool{}
 		return
@@ -321,10 +335,11 @@ func (m *model) toggleAll() {
 	}
 }
 
-// pruneSelection forgets selected sources the bundle no longer has.
+// pruneSelection forgets selected sources the bundle no longer has, or that
+// only resources left out need.
 func (m *model) pruneSelection() {
 	present := map[string]bool{}
-	for _, row := range m.bundle.sourceRows() {
+	for _, row := range m.sourceRows() {
 		present[row.key] = true
 	}
 	for key := range m.selected {

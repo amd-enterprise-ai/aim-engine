@@ -52,7 +52,9 @@ const (
 // bundleState is what the bundle directory holds: its resources, the model
 // sources they need, the lock file and the files on disk.
 type bundleState struct {
-	documents  []aimbundle.Document
+	documents []aimbundle.Document
+	// nodes are the rows of the Resources tab.
+	nodes      []resourceNode
 	resolution *aimbundle.Resolution
 	lock       *aimbundle.Lock
 	statuses   map[string]aimbundle.SourceStatus
@@ -113,6 +115,7 @@ func readBundle(location aimbundle.Bundle) *bundleState {
 		state.problems = append(state.problems, err.Error())
 	}
 	state.documents = documents
+	state.nodes = buildTree(documents)
 	if _, err := os.Stat(filepath.Join(location.Dir, aimbundle.LockFileName)); !errors.Is(err, os.ErrNotExist) {
 		lock, err := aimbundle.ReadLock(location.Dir)
 		if err != nil {
@@ -202,10 +205,28 @@ func shortDigest(digest string) string {
 }
 
 // unresolved returns the resources whose model sources aimctl cannot know,
-// from the current resources rather than the lock file.
+// from the current resources rather than the lock file. The bundle is read
+// offline, so an image the last resolve failed to read would only show as
+// not read yet; the lock file's reason replaces it while it names the same
+// image.
 func (s *bundleState) unresolved() []aimbundle.Issue {
 	if s.resolution != nil {
-		return s.resolution.Unresolved
+		issues := slices.Clone(s.resolution.Unresolved)
+		if s.lock == nil {
+			return issues
+		}
+		for i, issue := range issues {
+			if !issue.NeedsRegistry {
+				continue
+			}
+			for _, locked := range s.lock.Unresolved {
+				if locked.Resource == issue.Resource && locked.Image == issue.Image && !locked.NeedsRegistry {
+					issues[i] = locked
+					break
+				}
+			}
+		}
+		return issues
 	}
 	if s.lock != nil {
 		return s.lock.Unresolved

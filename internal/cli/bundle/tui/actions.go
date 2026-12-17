@@ -60,19 +60,26 @@ func (m *model) run(title string, touchesCluster bool, flags kube.Flags, fn jobF
 }
 
 // targetSources returns the locked sources an action applies to: the
-// selected ones, or all of them when none is selected.
+// selected ones, or all of those the included resources need when none is
+// selected.
 func (m *model) targetSources() ([]aimbundle.LockedSource, error) {
 	if m.bundle == nil || m.bundle.lock == nil {
 		return nil, errors.New("the bundle has no lock file yet: press R to resolve it")
 	}
-	if len(m.selected) == 0 {
+	if len(m.selected) == 0 && !m.filtered() {
 		if len(m.bundle.lock.Sources) == 0 {
 			return nil, errors.New("the lock file has no model sources")
 		}
 		return m.bundle.lock.Sources, nil
 	}
 	var sources []aimbundle.LockedSource
-	for _, row := range m.bundle.sourceRows() {
+	for _, row := range m.sourceRows() {
+		if len(m.selected) == 0 {
+			if row.locked != nil {
+				sources = append(sources, *row.locked)
+			}
+			continue
+		}
 		if !m.selected[row.key] {
 			continue
 		}
@@ -81,13 +88,16 @@ func (m *model) targetSources() ([]aimbundle.LockedSource, error) {
 		}
 		sources = append(sources, *row.locked)
 	}
+	if len(sources) == 0 {
+		return nil, errors.New("the included resources need no model source of the lock file")
+	}
 	return sources, nil
 }
 
 // targetNames are the names to pass to a bundle command for sources: none
 // when every source is targeted, so the command takes them all.
 func (m *model) targetNames(sources []aimbundle.LockedSource) []string {
-	if len(m.selected) == 0 {
+	if len(m.selected) == 0 && !m.filtered() {
 		return nil
 	}
 	names := make([]string, 0, len(sources))
@@ -189,11 +199,26 @@ func (m *model) apply() tea.Cmd {
 		m.setFlash("The bundle has no resources to apply", true)
 		return nil
 	}
+	documents := m.includedDocuments()
+	if len(documents) == 0 {
+		m.setFlash("Every resource is left out: include some in the Resources tab with space", true)
+		return nil
+	}
+	resources := ui.Count(len(documents), "resource")
+	var include func(aimbundle.Document) bool
+	if m.filtered() {
+		resources = fmt.Sprintf("%d of the bundle's %s", len(documents), ui.Count(len(m.bundle.documents), "resource"))
+		keys := map[string]bool{}
+		for _, document := range documents {
+			keys[documentKey(document)] = true
+		}
+		include = func(document aimbundle.Document) bool { return keys[documentKey(document)] }
+	}
 	location := m.location
 	m.dialog = &form{
 		title: "Apply the bundle's resources",
 		intro: []string{fmt.Sprintf("Creates or updates %s in %s with server-side apply.",
-			ui.Count(len(m.bundle.documents), "resource"), boldStyle.Render(m.contextName()))},
+			resources, boldStyle.Render(m.contextName()))},
 		fields: []*field{
 			textField("Namespace for namespaced resources that name none", m.currentNamespace(), "namespace"),
 			textField("Registry rewrites, FROM=TO separated by commas", "", "docker.io=registry.internal:5000"),
@@ -221,7 +246,7 @@ func (m *model) apply() tea.Cmd {
 				title = "Apply (dry run)"
 			}
 			return m.run(title, !dryRun, flags, func(ctx context.Context, f *cmdutil.Factory) error {
-				return bundlecli.RunApply(ctx, f, location, bundlecli.ApplyOptions{Rewrites: rewrites, DryRun: dryRun})
+				return bundlecli.RunApply(ctx, f, location, bundlecli.ApplyOptions{Rewrites: rewrites, DryRun: dryRun, Include: include})
 			}), nil
 		},
 	}

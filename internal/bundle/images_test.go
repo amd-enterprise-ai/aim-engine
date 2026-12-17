@@ -367,6 +367,9 @@ func TestResolveReadsImageModelsAndTheLockReplaysThem(t *testing.T) {
 	unresolved := map[string]string{}
 	for _, issue := range resolution.Unresolved {
 		unresolved[issue.Resource] = issue.Reason
+		if issue.NeedsRegistry {
+			t.Errorf("%s needs registry access, though the registry was read: %s", issue.Resource, issue.Reason)
+		}
 	}
 	for resource, reason := range map[string]string{
 		"AIMModel gone":         "could not be read: MANIFEST_UNKNOWN",
@@ -400,6 +403,9 @@ func TestResolveReadsImageModelsAndTheLockReplaysThem(t *testing.T) {
 	for _, issue := range offline.Unresolved {
 		if issue.Resource == "AIMClusterModel served" && !strings.Contains(issue.Reason, "resolve the bundle with registry access") {
 			t.Errorf("reason without registry access = %q", issue.Reason)
+		}
+		if pending := strings.Contains(issue.Reason, "with registry access"); pending != issue.NeedsRegistry {
+			t.Errorf("%s: needsRegistry = %v for %q; want it set exactly for the images not read", issue.Resource, issue.NeedsRegistry, issue.Reason)
 		}
 	}
 }

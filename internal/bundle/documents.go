@@ -89,7 +89,7 @@ func LoadDocuments(bundle Bundle) ([]Document, error) {
 			return nil
 		}
 		extension := strings.ToLower(filepath.Ext(path))
-		if (extension != ".yaml" && extension != ".yml") || relative == LockFileName {
+		if (extension != ".yaml" && extension != ".yml") || entry.Name() == LockFileName {
 			return nil
 		}
 		found, err := readDocuments(path, relative)

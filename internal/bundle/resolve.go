@@ -55,6 +55,11 @@ func (s Source) Key() string {
 type Issue struct {
 	Resource string `json:"resource"`
 	Reason   string `json:"reason"`
+	// Image is the image or image filter the reason is about, if any.
+	Image string `json:"image,omitempty"`
+	// NeedsRegistry is set when the only cause is that Image was not read
+	// from its registry yet, so resolving with registry access settles it.
+	NeedsRegistry bool `json:"needsRegistry,omitempty"`
 }
 
 // Resolution is what a bundle's resources need, before anything is fetched.
@@ -97,6 +102,10 @@ func (r *resolver) issue(resource, reason string) {
 	r.Unresolved = append(r.Unresolved, Issue{Resource: resource, Reason: reason})
 }
 
+func (r *resolver) imageIssue(resource, image string, err error, reason string) {
+	r.Unresolved = append(r.Unresolved, Issue{Resource: resource, Reason: reason, Image: image, NeedsRegistry: errors.Is(err, ErrImageNotRead)})
+}
+
 // addImage adds the model sources of the profiles inside an AIM image, each
 // required by the resource with the names of the profiles that use it.
 // detail, if set, says how the resource came to the image.
@@ -122,10 +131,10 @@ func (r *resolver) addImage(ctx context.Context, resource, detail, image string)
 	}
 	switch {
 	case errors.Is(result.err, ErrImageNotRead):
-		r.issue(requiredBy, fmt.Sprintf("runs image %s, whose profiles were not read from its registry yet; resolve the bundle with registry access", image))
+		r.imageIssue(requiredBy, image, result.err, fmt.Sprintf("runs image %s, whose profiles were not read from its registry yet; resolve the bundle with registry access", image))
 		return nil
 	case result.err != nil:
-		r.issue(requiredBy, fmt.Sprintf("runs image %s, which could not be read: %v", image, result.err))
+		r.imageIssue(requiredBy, image, result.err, fmt.Sprintf("runs image %s, which could not be read: %v", image, result.err))
 		return nil
 	}
 
@@ -144,9 +153,9 @@ func (r *resolver) addImage(ctx context.Context, resource, detail, image string)
 	}
 	switch {
 	case len(keys) == 0 && result.image.AimID == "":
-		r.issue(requiredBy, fmt.Sprintf("runs base image %s, whose %d profiles name no model; the models derived from it declare their model sources", image, len(result.image.Profiles)))
+		r.imageIssue(requiredBy, image, nil, fmt.Sprintf("runs base image %s, whose %d profiles name no model; the models derived from it declare their model sources", image, len(result.image.Profiles)))
 	case len(keys) == 0:
-		r.issue(requiredBy, fmt.Sprintf("runs image %s, none of whose %d profiles names a model to download", image, len(result.image.Profiles)))
+		r.imageIssue(requiredBy, image, nil, fmt.Sprintf("runs image %s, none of whose %d profiles names a model to download", image, len(result.image.Profiles)))
 	}
 	for _, key := range keys {
 		noun := "profile"
@@ -221,7 +230,7 @@ func Resolve(ctx context.Context, documents []Document, images Images) (*Resolut
 					if ctx.Err() != nil {
 						return nil, ctx.Err()
 					}
-					issue(document, fmt.Sprintf("selects images by %q, which %v", filter.Image, listError(err)))
+					r.imageIssue(document.Ref(), filter.Image, err, fmt.Sprintf("selects images by %q, which %v", filter.Image, listError(err)))
 					continue
 				}
 				for _, image := range listed {
