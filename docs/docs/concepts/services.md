@@ -357,7 +357,7 @@ The controller creates an `HTTPRoute` that attaches to the referenced Gateway. T
 
 | Status | Meaning |
 |---|---|
-| `Pending` | Resolving the profile or waiting on upstream dependencies |
+| `Pending` | Resolving the profile, waiting on upstream dependencies, or waiting for a node that can run it |
 | `Starting` | Profile resolved; creating cache and InferenceService |
 | `Running` | InferenceService is ready and serving traffic |
 | `Degraded` | Partially functional — typically routing or cache issues with a healthy inference path |

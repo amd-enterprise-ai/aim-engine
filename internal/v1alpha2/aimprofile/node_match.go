@@ -62,6 +62,12 @@ const (
 	// key existence via Exists / DoesNotExist.
 	PartitioningSchemeLabelPrefix = AcceleratorLabelPrefix + "partitioning-scheme."
 
+	// MixedModelsLabelPrefix is published by the AcceleratorDetector on nodes
+	// carrying more than one model of an accelerator type; the value is the
+	// number of distinct models:
+	//   feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU=2
+	MixedModelsLabelPrefix = AcceleratorLabelPrefix + "mixed-models."
+
 	// PartitioningSchemeDefault is the hardware-agnostic sentinel key suffix
 	// stamped on canonical-unpartitioned and non-partitionable nodes.
 	PartitioningSchemeDefault = "default"
@@ -84,10 +90,24 @@ type NodeMismatch struct {
 
 // NodeMatchResult holds the result of matching a profile against cluster nodes.
 type NodeMatchResult struct {
-	MatchingNodes     int32
+	// MatchingNodes counts the matching nodes that present their GPUs as
+	// device-plugin resources, and matching nodes of profiles without GPUs.
+	MatchingNodes int32
+	// DRAMatchingNodes counts the matching nodes whose GPUs are published
+	// through the AMD GPU DRA driver.
+	DRAMatchingNodes int32
+	// BothMatchingNodes counts the nodes included in both counts above: DRA
+	// nodes that also advertise amd.com/gpu.
+	BothMatchingNodes int32
 	NodeAffinity      *corev1.NodeAffinity
 	NodeMismatches    []NodeMismatch
 	OmittedMismatches int
+}
+
+// TotalMatchingNodes counts the nodes that can serve the profile with either
+// allocation method.
+func (r NodeMatchResult) TotalMatchingNodes() int32 {
+	return r.MatchingNodes + r.DRAMatchingNodes - r.BothMatchingNodes
 }
 
 // ResolveResources merges the accelerator-derived device request with explicit
@@ -411,13 +431,13 @@ func gpuResourceName(vendor aimv1alpha1.AcceleratorVendor, partitioningMode stri
 // requirements (model +, for GPU profiles, partition), and the resolved
 // resource capacity requirements of a profile.
 func MatchNodes(nodes []corev1.Node, accelType aimv1alpha1.AcceleratorType, accelModel, partitioningMode string, resolvedResources *corev1.ResourceRequirements) NodeMatchResult {
-	return matchNodes(nodes, accelType, "", accelModel, partitioningMode, resolvedResources)
+	return matchNodes(NodesOnly(nodes), accelType, "", accelModel, partitioningMode, resolvedResources)
 }
 
 // MatchProfileNodes checks node compatibility using all profile hardware axes.
-func MatchProfileNodes(nodes []corev1.Node, spec aimv1alpha2.AIMProfileSpecCommon, resolvedResources *corev1.ResourceRequirements) NodeMatchResult {
+func MatchProfileNodes(inventory NodeInventory, spec aimv1alpha2.AIMProfileSpecCommon, resolvedResources *corev1.ResourceRequirements) NodeMatchResult {
 	return matchNodes(
-		nodes,
+		inventory,
 		spec.AcceleratorType,
 		spec.AcceleratorVendor,
 		spec.AcceleratorModel,
@@ -427,7 +447,7 @@ func MatchProfileNodes(nodes []corev1.Node, spec aimv1alpha2.AIMProfileSpecCommo
 }
 
 func matchNodes(
-	nodes []corev1.Node,
+	inventory NodeInventory,
 	accelType aimv1alpha1.AcceleratorType,
 	accelVendor aimv1alpha1.AcceleratorVendor,
 	accelModel, partitioningMode string,
@@ -436,38 +456,66 @@ func matchNodes(
 	affinity := buildNodeAffinity(accelType, accelVendor, accelModel, partitioningMode)
 	vendorReq := vendorNodeSelectorRequirement(accelType, accelVendor)
 	partitionReq := partitionNodeSelectorRequirement(accelType, partitioningMode)
+	mixedModelsReq := mixedModelsNodeSelectorRequirement(accelType)
+	draReq := newDRARequirement(accelType, accelVendor, accelModel, partitioningMode, resolvedResources)
 
-	var count int32
-	var resultMismatches []NodeMismatch
-	var omittedMismatches int
-	for i := range nodes {
-		reasons := nodeMismatchReasons(
-			&nodes[i],
-			vendorReq,
-			accelModel,
-			partitionReq,
-			resolvedResources,
-		)
-		if len(reasons) == 0 {
-			count++
+	var result NodeMatchResult
+	result.NodeAffinity = affinity
+	for i := range inventory.Nodes {
+		node := &inventory.Nodes[i]
+		var reasons []string
+		draMatch, devicePluginMatch := false, false
+		devices, draNode := inventory.DRADevices[node.Name]
+		if draNode && draReq != nil {
+			reasons = draReq.mismatchReasons(node, devices)
+			draMatch = len(reasons) == 0
+		}
+		// A node can publish DRA devices while amd.com/gpu is still allocatable,
+		// for example while it moves from the device plugin to the DRA driver.
+		// With the extended resource mapping, an amd.com/gpu request also gets
+		// DRA devices.
+		servedByDRADevices := draNode && draReq != nil && !advertisesAMDGPUs(node)
+		if !servedByDRADevices || inventory.AMDGPUExtendedResource {
+			// A mapped request gets DRA devices, so its GPU count is checked
+			// against them, not against amd.com/gpu: after the device plugin
+			// stops, the kubelet keeps amd.com/gpu on the node at 0.
+			devicePluginResources := resolvedResources
+			if servedByDRADevices {
+				devicePluginResources = draReq.hostResources
+			}
+			devicePluginReasons := nodeMismatchReasons(
+				node,
+				vendorReq,
+				accelModel,
+				partitionReq,
+				mixedModelsReq,
+				devicePluginResources,
+			)
+			devicePluginMatch = len(devicePluginReasons) == 0 && (!servedByDRADevices || draMatch)
+			reasons = append(reasons, devicePluginReasons...)
+		}
+		if draMatch {
+			result.DRAMatchingNodes++
+		}
+		if devicePluginMatch {
+			result.MatchingNodes++
+		}
+		if draMatch && devicePluginMatch {
+			result.BothMatchingNodes++
+		}
+		if draMatch || devicePluginMatch {
 			continue
 		}
-		if len(resultMismatches) < maxRecordedNodeMismatches {
-			resultMismatches = append(resultMismatches, NodeMismatch{
-				NodeName: nodes[i].Name,
+		if len(result.NodeMismatches) < maxRecordedNodeMismatches {
+			result.NodeMismatches = append(result.NodeMismatches, NodeMismatch{
+				NodeName: node.Name,
 				Reasons:  reasons,
 			})
 		} else {
-			omittedMismatches++
+			result.OmittedMismatches++
 		}
 	}
-
-	return NodeMatchResult{
-		MatchingNodes:     count,
-		NodeAffinity:      affinity,
-		NodeMismatches:    resultMismatches,
-		OmittedMismatches: omittedMismatches,
-	}
+	return result
 }
 
 func nodeMismatchReasons(
@@ -475,6 +523,7 @@ func nodeMismatchReasons(
 	vendorReq *corev1.NodeSelectorRequirement,
 	accelModel string,
 	partitionReq *corev1.NodeSelectorRequirement,
+	mixedModelsReq *corev1.NodeSelectorRequirement,
 	resolvedResources *corev1.ResourceRequirements,
 ) []string {
 	var reasons []string
@@ -495,6 +544,23 @@ func nodeMismatchReasons(
 		}
 	}
 	reasons = append(reasons, resourceMismatchReasons(node, resolvedResources)...)
+	// Reported only when it is the node's only mismatch, so a node that could
+	// never serve the profile isn't explained by its mix of models.
+	if len(reasons) == 0 && mixedModelsReq != nil {
+		if _, mixed := node.Labels[mixedModelsReq.Key]; mixed {
+			reason := fmt.Sprintf(
+				"node carries more than one GPU model (label %q): device-plugin scheduling "+
+					"cannot choose which model a pod receives, so GPU workloads are not "+
+					"scheduled onto this node",
+				mixedModelsReq.Key,
+			)
+			// Only AMD GPUs have a DRA allocation path in AIM Engine.
+			if nodeHasAMDGPUs(node) {
+				reason += "; install the AMD GPU DRA driver on this node to serve it through DRA allocation"
+			}
+			reasons = append(reasons, reason)
+		}
+	}
 	return reasons
 }
 
@@ -532,9 +598,10 @@ func resourceMismatchReasons(node *corev1.Node, resources *corev1.ResourceRequir
 }
 
 // BuildNodeAffinity constructs a corev1.NodeAffinity from the accelerator model
-// and (for GPU profiles) the partitioning mode. The terms are AND-ed into a
-// single NodeSelectorTerm so the resulting affinity is "model AND partition".
-// Returns nil when no accelerator model is specified.
+// and, for GPU profiles, the partitioning mode and the mixed-models exclusion.
+// The terms are AND-ed into a single NodeSelectorTerm so the resulting affinity
+// is "model AND partition AND not mixed-models". Returns nil when the profile
+// has neither an accelerator model nor the GPU accelerator type.
 func BuildNodeAffinity(accelType aimv1alpha1.AcceleratorType, accelModel, partitioningMode string) *corev1.NodeAffinity {
 	return buildNodeAffinity(accelType, "", accelModel, partitioningMode)
 }
@@ -564,6 +631,9 @@ func buildNodeAffinity(
 			exprs = append(exprs, *req)
 		}
 	}
+	if req := mixedModelsNodeSelectorRequirement(accelType); req != nil {
+		exprs = append(exprs, *req)
+	}
 	if len(exprs) == 0 {
 		return nil
 	}
@@ -574,6 +644,21 @@ func buildNodeAffinity(
 				{MatchExpressions: exprs},
 			},
 		},
+	}
+}
+
+// mixedModelsNodeSelectorRequirement keeps GPU profiles off nodes that carry
+// several GPU models. Device-plugin resources (amd.com/gpu, nvidia.com/gpu) are
+// a single pool per node, so a pod on such a node may receive GPUs of a model
+// other than the one its profile targets, or a mix of models. Only DRA claims
+// can select devices by model within a node.
+func mixedModelsNodeSelectorRequirement(accelType aimv1alpha1.AcceleratorType) *corev1.NodeSelectorRequirement {
+	if accelType != aimv1alpha1.AcceleratorTypeGPU {
+		return nil
+	}
+	return &corev1.NodeSelectorRequirement{
+		Key:      MixedModelsLabelPrefix + strings.ToUpper(string(accelType)),
+		Operator: corev1.NodeSelectorOpDoesNotExist,
 	}
 }
 
@@ -592,6 +677,20 @@ func vendorNodeSelectorRequirement(
 			strings.ToUpper(string(vendor)),
 		Operator: corev1.NodeSelectorOpExists,
 	}
+}
+
+// advertisesAMDGPUs reports whether the node has allocatable amd.com/gpu.
+func advertisesAMDGPUs(node *corev1.Node) bool {
+	quantity, ok := node.Status.Allocatable[corev1.ResourceName(constants.AMDGPUResourceName)]
+	return ok && !quantity.IsZero()
+}
+
+// nodeHasAMDGPUs reports whether the detector labelled the node's GPUs as AMD.
+func nodeHasAMDGPUs(node *corev1.Node) bool {
+	_, ok := node.Labels[AcceleratorVendorLabelPrefix+
+		strings.ToUpper(string(aimv1alpha1.AcceleratorTypeGPU))+"."+
+		strings.ToUpper(string(aimv1alpha1.AcceleratorVendorAMD))]
+	return ok
 }
 
 // nodeMatchesVendor evaluates a resolved vendor selector against node labels.

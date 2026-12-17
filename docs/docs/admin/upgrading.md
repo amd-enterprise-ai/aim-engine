@@ -10,8 +10,9 @@ before you upgrade. Upgrade older releases to the latest 0.2.x release first.
 ### 1. Inventory derived runtime image lineage
 
 Current releases deploy the `AIM_BASE_IMAGE_REF` recorded by an image producer
-with its release tag kept exactly, instead of truncating it to `MAJOR.MINOR`;
-only pre-release tags still resolve to their `MAJOR.MINOR` rolling tag. The
+with its tag kept exactly, instead of truncating it to `MAJOR.MINOR`; only
+`-rcN`, `-prN-rcN`, and `-preview` tags of the `MAJOR.MINOR` aim-base scheme
+still resolve to their `MAJOR.MINOR` rolling tag. The
 registry and org come from `baseImageRegistry`, or from the source model image
 when that is unset. Images that don't record `AIM_BASE_IMAGE_REF` (official
 images before `0.9.0`) can no longer seed weight-replacing derivations without
@@ -143,9 +144,11 @@ spec:
   baseImageRegistry: registry.example.com/amdenterpriseai
 ```
 
-Derived images now use the exact release tag that each model image records,
-so confirm that tag exists in your registry. Pre-release tags, such as
-`2026.11.0-rc11`, still resolve to their `MAJOR.MINOR` rolling tag.
+Derived images now use the exact tag that each model image records, so
+confirm that tag exists in your registry. Pre-release tags of the
+`MAJOR.MINOR` aim-base scheme, such as `2026.11.0-rc11`, `2026.15.0-pr1656-rc2`,
+or `0.14-preview`, still resolve to their `MAJOR.MINOR` rolling tag. Tags that
+name the engine, such as `aim-instinct-base:1.2.0-vllm0.6.3`, are kept exactly.
 
 Existing derived profiles are updated in place when the upgraded controller
 reconciles exact producer lineage. For example, a previously synthesized
@@ -325,6 +328,24 @@ These configs are owned by their profile and garbage-collected with it. Set
 `manager.enableLLMInferenceService=false` to opt out.
 
 A sample service is in `config/samples/aim_v1alpha2_aimservice_llminferenceservice.yaml`.
+
+### From v0.2.8 or earlier: GPU services restart once
+
+Every GPU profile's node affinity now excludes nodes with more than one GPU model (see [Nodes with mixed GPU models](../concepts/accelerator-detection.md#nodes-with-mixed-gpu-models)). A node with one unrecognised GPU next to known ones counts as mixed too. The affinity change rolls every GPU InferenceService once after the upgrade, so plan for spare GPU capacity: where no GPUs are free for the replacement pods, a rollout waits with the old pods still serving.
+
+Pods already running on a mixed-model node keep running, but their replacement pods can't be scheduled there. If a model's only GPUs are on mixed-model nodes, its replacement pods stay Pending until an administrator changes the cluster, for example by adding single-model nodes, or by replacing the device plugin with the AMD GPU DRA driver on those nodes after moving their GPU pods off them. In the default `Auto` mode, a service moves to DRA once only DRA nodes have its GPUs and its device-plugin pods have stopped; with `acceleratorAllocation.mode: DevicePlugin` it stays Pending (see [GPU allocation through DRA](#gpu-allocation-through-dra)). They don't recover on their own.
+
+Once the accelerator detector has relabelled the nodes after the upgrade, list the mixed-model nodes with:
+
+```bash
+kubectl get nodes -l feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU
+```
+
+### GPU allocation through DRA
+
+GPU allocation through DRA is experimental. Existing services keep requesting `amd.com/gpu` while a device-plugin node has their GPUs. With the default `acceleratorAllocation.mode: Auto`, a service allocates its GPUs through DRA only when nodes with the AMD GPU DRA driver are the only ones with its GPUs. DRA allocations count against `requests.amd.com/gpu` quotas only while the DeviceClass maps `amd.com/gpu`; see [GPU quotas](security.md#gpu-quotas) before adding DRA nodes.
+
+The device plugin and the DRA driver don't see each other's allocations. Before the DRA driver takes over a node's GPUs from the device plugin, move the GPU pods off the node and stop the device plugin there; otherwise a DRA pod can get a GPU a running pod still uses (see [Accelerator allocation](../concepts/runtime-config.md#accelerator-allocation)).
 
 ### 6. Verify
 
@@ -584,13 +605,13 @@ Keep the `anyuid` grant for the predictor. If your models set `spec.serviceAccou
 
 ### Resources of the model download Job
 
-The model download Job now sets its own CPU and memory: requests of `500m` CPU and `1Gi` memory, and a limit of `8Gi` memory, with no CPU limit (see [Download Job resources](../concepts/caching.md#download-job-resources)). Earlier versions set none, so the namespace `LimitRange` gave the values.
+The model download Job now sets its own CPU and memory requests: `500m` CPU and `1Gi` memory, with no CPU or memory limit (see [Download Job resources](../concepts/caching.md#download-job-resources)). Earlier versions set none, so the namespace `LimitRange` gave the values.
 
 After the upgrade, the API server refuses new download Pods in a namespace that has one of these:
 
-- A `LimitRange` with a default CPU limit below `500m`. The container has no CPU limit of its own, so it gets the default, and the default is lower than the request.
-- A `LimitRange` `max`, `min` or `maxLimitRequestRatio` that these values do not meet, for example a `max` memory below `8Gi` or a memory `maxLimitRequestRatio` below 8.
-- A `ResourceQuota` on `requests.cpu`, `requests.memory` or `limits.memory` without room for these values for each download that runs at the same time.
+- A `LimitRange` with a default CPU limit below `500m` or a default memory limit below `1Gi`. The container has no limits of its own, so it gets the defaults, and a default is lower than the request.
+- A `LimitRange` `min` above these requests, or a `maxLimitRequestRatio` that these requests and the `LimitRange` default limits do not meet.
+- A `ResourceQuota` on `requests.cpu` or `requests.memory` without room for these requests for each download that runs at the same time.
 
 A refused download does not start, and the download Job shows the refusal in its events. Download Jobs that exist before the upgrade keep their resources.
 
@@ -601,7 +622,7 @@ kubectl get limitrange -A -o yaml
 kubectl get resourcequota -A
 ```
 
-If a namespace is affected, set `spec.artifact.downloadJobResources` to values that the namespace admits, in the `AIMRuntimeConfig` of that namespace or in the `AIMClusterRuntimeConfig`. With the Helm chart, set `clusterRuntimeConfig.spec.artifact.downloadJobResources`. To keep the earlier behavior, where the `LimitRange` decides, set `downloadJobResources: {}`. For the CPU case, you can also raise the default CPU limit of the `LimitRange` to `500m` or more.
+If a namespace is affected, set `spec.artifact.downloadJobResources` to values that the namespace admits, in the `AIMRuntimeConfig` of that namespace or in the `AIMClusterRuntimeConfig`. With the Helm chart, set `clusterRuntimeConfig.spec.artifact.downloadJobResources`. To keep the earlier behavior, where the `LimitRange` decides, set `downloadJobResources: {}`. When a `LimitRange` default limit is the cause, you can also raise it to at least `500m` CPU or `1Gi` memory.
 
 ### Deprecated `AIMProfileCache.spec.requiresAdapterDisk`
 
@@ -1222,6 +1243,23 @@ removes them, or delete them by hand: the PVCs carry the
 `aim.eai.amd.com/cache.name` label, adapters name their parent in
 `spec.parentArtifact`, and discovered models carry the
 `aim.eai.amd.com/model-source` label.
+
+v0.2.7 doesn't allocate GPUs through DRA. After the rollback, it moves every
+AIMService that used DRA back to the device plugin and rolls its pods. On nodes
+whose GPUs only the DRA driver publishes, the new pods stay Pending, and the
+old DRA pods serve until they restart. v0.2.7 doesn't see DRA nodes either:
+for a model that AIM Engine created for a `spec.model.image` service, it finds
+no node for the model's profiles and deletes them. The service is then
+`Failed` with `ProfileNotFound`, and garbage collection deletes the profiles'
+ServingRuntimes, including the `-dra` ones, and their ConfigMaps. Upgrading
+again creates the profiles again, and the service serves from its running DRA
+pod. To keep such services serving after a rollback, move them to nodes with
+the device plugin first.
+
+The `-dra` ServingRuntimes and ConfigMaps of other profiles, and the services'
+ResourceClaimTemplates, stay behind. Delete them by hand: the templates carry
+the `aim.eai.amd.com/service` label of their service, and the names of the
+ServingRuntimes and ConfigMaps end in `-dra-` and a hash.
 
 ## Next Steps
 

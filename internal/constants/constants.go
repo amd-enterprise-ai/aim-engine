@@ -296,6 +296,9 @@ const (
 	// DefaultGPUResourceName is retained for legacy v1alpha1 and profiles that
 	// predate acceleratorVendor. Empty vendor continues to mean AMD.
 	DefaultGPUResourceName = AMDGPUResourceName
+	// AMDGPUDRADriverName is the driver name of the AMD GPU DRA driver, which
+	// publishes the GPUs of DRA nodes in ResourceSlices.
+	AMDGPUDRADriverName = "gpu.amd.com"
 	// DefaultCPURequestPerGPU is the default host CPU request for each GPU.
 	DefaultCPURequestPerGPU int64 = 4
 	// DefaultMemoryRequestGiPerGPU is the default host memory request, in GiB,
@@ -624,6 +627,13 @@ const (
 	// PredictorServiceSuffix is the suffix added to InferenceService names for predictor services
 	PredictorServiceSuffix = "-predictor"
 )
+
+// FieldManagerRuntimeProjection is the Server-Side Apply field manager of the
+// lazily materialized namespace ServingRuntime, its ConfigMap and its
+// LLMInferenceServiceConfig. The runtime projection controller applies them
+// under it, and so does the AIMService controller when it creates a missing
+// one, so the projection's next apply removes what it no longer sets.
+const FieldManagerRuntimeProjection = "aim-runtime-projection-controller"
 
 // FieldManagerSuffixAdapterDisk names the dedicated Server-Side Apply field
 // manager (see PlanResult.ApplyFields) with which an adapter-enabled AIMService

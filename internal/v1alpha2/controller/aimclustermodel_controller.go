@@ -27,6 +27,7 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -62,6 +63,10 @@ type AIMClusterModelReconciler struct {
 	Scheme    *runtime.Scheme
 	Recorder  record.EventRecorder
 	Clientset kubernetes.Interface
+
+	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1,
+	// detected once at startup. The DRA watches and lists run only when it does.
+	DRAAPIServed bool
 
 	reconciler controllerutils.DomainReconciler[
 		*aimv1alpha2.AIMClusterModel,
@@ -149,7 +154,7 @@ func (r *AIMClusterModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 
 	r.Recorder = mgr.GetEventRecorderFor("aim-" + clusterModelControllerName + "-controller")
-	r.reconciler = &aimmodel.ClusterModelReconciler{Clientset: r.Clientset}
+	r.reconciler = &aimmodel.ClusterModelReconciler{Clientset: r.Clientset, DRAAPIServed: r.DRAAPIServed}
 	r.pipeline = controllerutils.Pipeline[
 		*aimv1alpha2.AIMClusterModel,
 		*aimv1alpha1.AIMModelStatus,
@@ -199,7 +204,7 @@ func (r *AIMClusterModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return directClusterModelRequest(obj)
 	})
 
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&aimv1alpha2.AIMClusterModel{}).
 		Owns(&batchv1.Job{}).
 		Owns(&aimv1alpha2.AIMClusterProfileSet{}).
@@ -222,9 +227,9 @@ func (r *AIMClusterModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			childHandler,
 			builder.WithPredicates(predicate.NewPredicateFuncs(hasDirectClusterModelOwnerAnnotations)),
 		).
-		WithOptions(controller.Options{MaxConcurrentReconciles: modelMaxConcurrentReconciles}).
-		Named(clusterModelControllerName).
-		Complete(r)
+		WithOptions(controller.Options{MaxConcurrentReconciles: modelMaxConcurrentReconciles})
+	b = utils.WatchAMDGPUDRAInventory(b, r.DRAAPIServed, handler.EnqueueRequestsFromMapFunc(r.findClusterModelsForNodeChange))
+	return b.Named(clusterModelControllerName).Complete(r)
 }
 
 func (r *AIMClusterModelReconciler) cleanupDiscoveryCache(ctx context.Context, modelName string) error {
@@ -273,7 +278,9 @@ func (r *AIMClusterModelReconciler) findClusterModelsForClusterRuntimeConfig(ctx
 }
 
 func (r *AIMClusterModelReconciler) findClusterModelsForNodeChange(ctx context.Context, obj client.Object) []reconcile.Request {
-	if _, ok := obj.(*corev1.Node); !ok {
+	switch obj.(type) {
+	case *corev1.Node, *resourcev1.ResourceSlice, *resourcev1.DeviceClass:
+	default:
 		return nil
 	}
 

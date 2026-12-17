@@ -539,6 +539,7 @@ func TestComposeState_WeightsReplacementWithoutBaseImageFailsGracefully(t *testi
 	if len(plan.GetToCreate()) != 0 ||
 		len(plan.GetToApply()) != 0 ||
 		len(plan.GetToApplyWithoutOwnerRef()) != 0 ||
+		len(plan.GetToApplyAs()) != 0 ||
 		len(plan.GetToApplyWithForce()) != 0 ||
 		len(plan.GetToDelete()) != 0 {
 		t.Fatal("missing AIM_BASE_IMAGE_REF must skip all resource mutations")

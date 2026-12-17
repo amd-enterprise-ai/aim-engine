@@ -239,7 +239,9 @@ type AIMProfileSpecCommon struct {
 	// should set it explicitly when they are intended to seed weight-replacing
 	// copies. The copy deploys this image from the RuntimeConfig's
 	// baseImageRegistry, or from the source image's registry and org when that
-	// is unset; a pre-release tag becomes its MAJOR.MINOR rolling tag.
+	// is unset. Its tag is kept exactly, except that a -rcN, -prN-rcN, or
+	// -preview tag of the MAJOR.MINOR aim-base scheme becomes its MAJOR.MINOR
+	// rolling tag.
 	//
 	// Base profiles may omit this field because their Image already names the
 	// runtime. Deployable profiles may also omit it when they will never seed a
@@ -384,10 +386,18 @@ type AIMProfileStatus struct {
 	// +optional
 	BaseImage string `json:"baseImage,omitempty"`
 
-	// MatchingNodes is the count of cluster nodes matching both the accelerator
-	// model label and status.resources requests. Zero means NotAvailable.
+	// MatchingNodes is the count of cluster nodes that can serve the profile:
+	// nodes matching the accelerator labels and status.resources requests, and
+	// nodes whose AMD GPU DRA devices match the profile. Zero means
+	// NotAvailable. See matchingNodesByAllocation for the split.
 	// +optional
 	MatchingNodes int32 `json:"matchingNodes"`
+
+	// MatchingNodesByAllocation counts the nodes matching a GPU profile by how
+	// they present their GPUs: as device-plugin resources, or through the AMD
+	// GPU DRA driver. Unset for profiles without a GPU requirement.
+	// +optional
+	MatchingNodesByAllocation *AIMProfileMatchingNodes `json:"matchingNodesByAllocation,omitempty"`
 
 	// HardwareSummary is a human-readable string describing the hardware requirements.
 	// Format: "{count} x {model}" for GPU (e.g., "1 x MI300X") or "CPU" for CPU-only.
@@ -431,6 +441,18 @@ type AIMProfileStatus struct {
 	// +listType=map
 	// +listMapKey=type
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
+}
+
+// AIMProfileMatchingNodes counts the nodes matching a GPU profile by how they
+// present their GPUs.
+type AIMProfileMatchingNodes struct {
+	// DevicePlugin is the number of matching nodes that advertise their GPUs as
+	// device-plugin resources, such as amd.com/gpu.
+	DevicePlugin int32 `json:"devicePlugin"`
+
+	// DRA is the number of matching nodes whose GPUs are published by the AMD
+	// GPU DRA driver in gpu.amd.com ResourceSlices.
+	DRA int32 `json:"dra"`
 }
 
 func (s *AIMProfileStatus) GetConditions() []metav1.Condition {
