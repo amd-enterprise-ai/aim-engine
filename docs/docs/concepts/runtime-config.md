@@ -695,7 +695,7 @@ When enabled, labels matching the `match` patterns are automatically copied:
 - **AIMProfileSet** / **AIMClusterProfileSet** → derived `AIMProfile`s / `AIMClusterProfile`s
 - **AIMClusterModelSource** → the `AIMClusterModel`s it creates
 
-`AIMProfileSet`, `AIMClusterProfileSet` and `AIMClusterModelSource` have no field that names a runtime config, so they always use the one named `default`. An `AIMClusterModelSource` writes a model that it discovers in a registry only when it creates the model. A later change to the source's labels or to `labelPropagation` therefore reaches only the models declared in its `spec.models`, at the source's next sync.
+`AIMProfileSet`, `AIMClusterProfileSet` and `AIMClusterModelSource` have no field that names a runtime config, so they always use the one named `default`. The models that create profile sets, those with `spec.profiles` or `spec.derivedFrom`, can't name one either, so a model and its profile set read the same runtime config. An `AIMClusterModelSource` writes a model that it discovers in a registry only when it creates the model. A later change to the source's labels or to `labelPropagation` therefore reaches only the models declared in its `spec.models`, at the source's next sync.
 
 ### Pattern matching
 
