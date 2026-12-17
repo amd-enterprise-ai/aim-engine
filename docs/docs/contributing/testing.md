@@ -337,6 +337,32 @@ Pull requests merge on a single required status check, `all-checks` (`.github/wo
 
 Re-running a failed workflow does not re-run `all-checks`. Re-run the **All checks** workflow as well; it waits for in-progress runs, so both can be re-run at the same time.
 
+## Vulnerability scans
+
+Two scanners report known vulnerabilities. Both report critical findings only, and neither fails on a finding yet: a scan fails only when it can't run.
+
+| Scanner | What it scans | Where it runs |
+|---|---|---|
+| [OSV-Scanner](https://google.github.io/osv-scanner/) | The tracked `go.mod` and `requirements*.txt` files. For Go, call analysis leaves out advisories in functions the code never calls. | `make scan-deps`; the `Vulnerability scan` workflow; a pre-commit hook when one of those files changes, which skips the call analysis and so lists every critical advisory in a dependency. |
+| [Trivy](https://trivy.dev/) | A built image: the operating-system packages and the Go binary or Python packages inside it. | `make scan-image SCAN_IMG=<image>`; the `Vulnerability scan` workflow, for the operator and artifact-downloader images. |
+
+The workflow (`.github/workflows/scan.yml`) runs on pull requests that change a dependency file or an image, and once a day on `main`, because new advisories appear without a change in the repository. Findings are in the run's summary and, for dependencies, as warnings on the pull request.
+
+"Critical" is a CVSS score of 9.0 or higher for OSV-Scanner and the `CRITICAL` severity for Trivy. The two take the score from different sources, so they can disagree about the same advisory.
+
+To make a finding fail the target, for example to try it locally:
+
+```bash
+make scan-deps SCAN_FAIL_ON_CRITICAL=1
+make scan-image SCAN_IMG=<image> SCAN_FAIL_ON_CRITICAL=1
+```
+
+The Go call analysis compiles the modules, so a scan with it takes from about a minute to more than five, depending on the build cache. Without it the scan takes about 10 seconds, and every critical advisory in a dependency is listed, called or not. The workflow and a plain `make scan-deps` run the analysis. The pre-commit hook skips it to stay fast, so it can list an advisory that the workflow leaves out. To skip it yourself:
+
+```bash
+make scan-deps SCAN_CALL_ANALYSIS=
+```
+
 ## Next Steps
 
 - [Development Setup](development-setup.md) — Local environment configuration
