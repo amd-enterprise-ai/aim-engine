@@ -170,7 +170,7 @@ func (r *AIMClusterModelSourceReconciler) SetupWithManager(mgr ctrl.Manager) err
 		Scheme:         r.Scheme,
 		ControllerName: clusterModelSourceName,
 	}
-	r.Recorder = mgr.GetEventRecorderFor(r.pipeline.GetFullName())
+	r.Recorder = mgr.GetEventRecorderFor(r.pipeline.GetFullName()) //nolint:staticcheck // SA1019: migrating to events.k8s.io/v1 (GetEventRecorder) requires RBAC and call-site changes.
 	r.pipeline.Recorder = r.Recorder
 
 	return ctrl.NewControllerManagedBy(mgr).

@@ -457,7 +457,3 @@ type AIMArtifactList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []AIMArtifact `json:"items"`
 }
-
-func init() {
-	SchemeBuilder.Register(&AIMArtifact{}, &AIMArtifactList{})
-}

@@ -92,7 +92,3 @@ type AIMClusterProfileList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []AIMClusterProfile `json:"items"`
 }
-
-func init() {
-	SchemeBuilder.Register(&AIMClusterProfile{}, &AIMClusterProfileList{})
-}
