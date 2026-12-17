@@ -26,6 +26,26 @@ Package v1alpha1 contains API Schema definitions for the aim v1alpha1 API group.
 
 
 
+#### AIMAcceleratorAllocationConfig
+
+
+
+AIMAcceleratorAllocationConfig selects how inference pods request GPUs.
+
+
+
+_Appears in:_
+- [AIMClusterRuntimeConfigSpec](#aimclusterruntimeconfigspec)
+- [AIMRuntimeConfigCommon](#aimruntimeconfigcommon)
+- [AIMRuntimeConfigSpec](#aimruntimeconfigspec)
+- [AIMServiceRuntimeConfig](#aimserviceruntimeconfig)
+- [AIMServiceSpec](#aimservicespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `mode` _[AcceleratorAllocationMode](#acceleratorallocationmode)_ | Mode is Auto (the default), DRA or DevicePlugin. |  | Enum: [Auto DRA DevicePlugin] <br />Optional: \{\} |
+
+
 #### AIMAdapterDisk
 
 
@@ -145,7 +165,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `defaultRetentionPriority` _integer_ | DefaultRetentionPriority sets the default retention priority for AIMArtifacts that do not specify one in their spec. When set, artifacts without an explicit retentionPriority become eligible for automatic eviction at this priority level. Lower values are evicted first. If not set, artifacts without an explicit retentionPriority are never automatically evicted. |  | Minimum: 0 <br />Optional: \{\} |
 | `modelDownloadImage` _string_ | ModelDownloadImage specifies the default container image for artifact download and size-check jobs. Applies when an AIMArtifact does not set spec.modelDownloadImage. When neither is set, the operator falls back to its build-time default (matching the release version). Direct S3 artifacts using typed S3 configuration always use the build-time image so administrator-managed credentials are not exposed to arbitrary images. |  | Optional: \{\} |
-| `downloadJobResources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcerequirements-v1-core)_ | DownloadJobResources replaces the CPU and memory of the model download container (default: requests 500m CPU and 1Gi memory, limit 8Gi memory, no CPU limit). A namespace LimitRange adds its default limit for each limit that is not set, and the API server refuses the Pod when such a limit is lower than a request. |  | Optional: \{\} |
+| `downloadJobResources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcerequirements-v1-core)_ | DownloadJobResources replaces the CPU and memory of the model download container (default: requests 500m CPU and 1Gi memory, no limits). A namespace LimitRange adds its default limit for each limit that is not set, and the API server refuses the Pod when such a limit is lower than a request. A memory limit also covers the page cache of the downloaded files: when the download is faster than the storage writes the data, the container can reach the limit and be OOMKilled, so size the limit, or the node's writeback settings, for your storage. |  | Optional: \{\} |
 | `s3` _[S3ConnectionConfig](#s3connectionconfig)_ | S3 configures typed connection settings for AIMArtifacts whose sourceUri uses the s3:// scheme. Typed fields take final precedence, and artifact-level env is restricted to bounded downloader tuning. Administrator-owned infrastructure settings, such as proxies, go in the runtime config spec.caching.env. |  | Optional: \{\} |
 
 
@@ -510,6 +530,7 @@ _Appears in:_
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
+| `acceleratorAllocation` _[AIMAcceleratorAllocationConfig](#aimacceleratorallocationconfig)_ | AcceleratorAllocation selects how inference pods request GPUs: as device-plugin resources such as amd.com/gpu, or through Dynamic Resource Allocation (DRA). Services served as an LLMInferenceService use the device plugin. |  | Optional: \{\} |
 | `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
 | `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
 | `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
@@ -1394,6 +1415,7 @@ _Appears in:_
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
+| `acceleratorAllocation` _[AIMAcceleratorAllocationConfig](#aimacceleratorallocationconfig)_ | AcceleratorAllocation selects how inference pods request GPUs: as device-plugin resources such as amd.com/gpu, or through Dynamic Resource Allocation (DRA). Services served as an LLMInferenceService use the device plugin. |  | Optional: \{\} |
 | `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
 | `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
 | `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
@@ -1464,6 +1486,7 @@ _Appears in:_
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
+| `acceleratorAllocation` _[AIMAcceleratorAllocationConfig](#aimacceleratorallocationconfig)_ | AcceleratorAllocation selects how inference pods request GPUs: as device-plugin resources such as amd.com/gpu, or through Dynamic Resource Allocation (DRA). Services served as an LLMInferenceService use the device plugin. |  | Optional: \{\} |
 | `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
 | `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
 | `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
@@ -1941,6 +1964,7 @@ _Appears in:_
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
+| `acceleratorAllocation` _[AIMAcceleratorAllocationConfig](#aimacceleratorallocationconfig)_ | AcceleratorAllocation selects how inference pods request GPUs: as device-plugin resources such as amd.com/gpu, or through Dynamic Resource Allocation (DRA). Services served as an LLMInferenceService use the device plugin. |  | Optional: \{\} |
 | `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
 | `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
 | `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
@@ -2004,6 +2028,7 @@ _Appears in:_
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
+| `acceleratorAllocation` _[AIMAcceleratorAllocationConfig](#aimacceleratorallocationconfig)_ | AcceleratorAllocation selects how inference pods request GPUs: as device-plugin resources such as amd.com/gpu, or through Dynamic Resource Allocation (DRA). Services served as an LLMInferenceService use the device plugin. |  | Optional: \{\} |
 | `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
 | `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
 | `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
@@ -2038,6 +2063,7 @@ _Appears in:_
 | `routing` _[AIMServiceRoutingStatus](#aimserviceroutingstatus)_ | Routing surfaces information about the configured HTTP routing, when enabled. |  | Optional: \{\} |
 | `resolvedTemplate` _[AIMResolvedReference](#aimresolvedreference)_ | ResolvedTemplate captures metadata about the template that satisfied the reference. |  |  |
 | `resolvedProfile` _[AIMResolvedReference](#aimresolvedreference)_ | ResolvedProfile captures metadata about the profile that satisfied the reference. Set when the service uses a profile-based reconciliation path (v1alpha2). |  | Optional: \{\} |
+| `acceleratorAllocation` _[AcceleratorAllocationMode](#acceleratorallocationmode)_ | AcceleratorAllocation is the allocation mode decided for the service: DRA or DevicePlugin. Its inference pods use the mode once its InferenceService has rolled out with it; while no node has the mode, or during the rollout, pods of the previous mode can still run. Unset for services whose profile needs no GPUs. |  | Enum: [Auto DRA DevicePlugin] <br />Optional: \{\} |
 | `cache` _[AIMServiceCacheStatus](#aimservicecachestatus)_ | Cache captures cache-related status for this service. |  | Optional: \{\} |
 | `runtime` _[AIMServiceRuntimeStatus](#aimserviceruntimestatus)_ | Runtime captures runtime status including replica counts. |  | Optional: \{\} |
 | `adapters` _[AIMServiceAdapterStatus](#aimserviceadapterstatus) array_ | Adapters reports the per-adapter disk-side status for services that declare spec.adapters. One entry per declared adapter. Observation is best-effort/eventual; the disk state the controller wrote is authoritative. |  | Optional: \{\} |
@@ -2144,6 +2170,26 @@ _Appears in:_
 | `latest` | AIMVersionPolicyLatest matches only templates at the newest available status.version. |
 | `all` | AIMVersionPolicyAll matches templates at any version. This is the canonical spelling, aligned with v1alpha2 ProfileVersionPolicy. |
 | `any` | AIMVersionPolicyAny is a deprecated alias of AIMVersionPolicyAll, kept for backward compatibility with existing v1alpha1 objects. Prefer "all". |
+
+
+#### AcceleratorAllocationMode
+
+_Underlying type:_ _string_
+
+AcceleratorAllocationMode is how inference pods request GPUs.
+
+_Validation:_
+- Enum: [Auto DRA DevicePlugin]
+
+_Appears in:_
+- [AIMAcceleratorAllocationConfig](#aimacceleratorallocationconfig)
+- [AIMServiceStatus](#aimservicestatus)
+
+| Field | Description |
+| --- | --- |
+| `Auto` | AcceleratorAllocationAuto uses the device plugin when a device-plugin node has the profile's GPUs, and DRA when only nodes with the AMD GPU DRA driver have them. A service that already runs keeps its mode while that mode has nodes, for two minutes after it has none, and while its pods hold GPUs through it. Services that request amd.com/gpu in spec.resources use the device plugin. Auto decides per profile: profile selection doesn't prefer profiles with device-plugin nodes. |
+| `DRA` | AcceleratorAllocationDRA requests GPUs through ResourceClaims for the AMD GPU DRA driver. Experimental. Only services with an AMD GPU profile that sets an accelerator vendor, model or count, served as an InferenceService and not requesting amd.com/gpu in spec.resources, support it; from a runtime config, other services use the device plugin. |
+| `DevicePlugin` | AcceleratorAllocationDevicePlugin requests GPUs as device-plugin resources such as amd.com/gpu. |
 
 
 #### AcceleratorType

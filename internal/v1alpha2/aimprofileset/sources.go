@@ -135,6 +135,20 @@ func (m sourceModel) buildPublication(catalog *aimprofile.DiscoveryCatalog) ([]a
 	return raw, liveNames, nil
 }
 
+func (m sourceModel) reference() *aimv1alpha2.ProfileSourceModel {
+	if m.kind == clusterModelKind {
+		return &aimv1alpha2.ProfileSourceModel{
+			Name: m.object.GetName(),
+			Kind: aimv1alpha2.ProfileSourceModelKindAIMClusterModel,
+		}
+	}
+	return &aimv1alpha2.ProfileSourceModel{
+		Name:      m.object.GetName(),
+		Kind:      aimv1alpha2.ProfileSourceModelKindAIMModel,
+		Namespace: m.object.GetNamespace(),
+	}
+}
+
 func (m sourceModel) provenance(spec aimv1alpha2.AIMProfileSpecCommon) map[string]string {
 	scope := constants.LabelValueSourceModelScopeNamespace
 	if m.kind == clusterModelKind {
@@ -219,6 +233,7 @@ func liveSourceCandidate(obj client.Object, spec aimv1alpha2.AIMProfileSpecCommo
 			Name: obj.GetName(), SourceID: group, SourceGroup: group, Spec: spec, Status: status,
 			BaseImage:           aimprofile.BaseImageFromProfile(obj, status.BaseImage),
 			LegacyCatalogNaming: annotations[aimprofile.AnnotationLegacyCatalogNaming] == legacyCatalogNamingValue,
+			SourceModel:         aimprofile.SourceModelFromLabels(obj.GetLabels(), obj.GetNamespace()),
 		},
 		annotations: annotations, labels: obj.GetLabels(), sourceKind: kind,
 	}
@@ -342,6 +357,7 @@ func loadDefaultScopePools(ctx context.Context, c client.Client, namespace strin
 			if !provenance.Matches(labels.Set(prov)) {
 				continue
 			}
+			candidate.SourceModel = m.reference()
 			byID[candidate.SourceID] = profileSetCandidate{ProfileCopyCandidate: candidate, labels: prov, contractResolved: true}
 		}
 	}

@@ -155,7 +155,7 @@ With neither `spec.image` nor `spec.overrides.image` set, the derived image depe
 
 | Source profile | Override replaces weights? | Resulting image |
 |---|---|---|
-| Deployable (`role=deployable`, a model-optimized image) | **Yes** (`modelSources` set) | Resolves back to the source's `status.baseImage` (`AIM_BASE_IMAGE_REF`), deployed from the merged `default` RuntimeConfig's `baseImageRegistry`, or from the source image's registry and org when that is unset. Release tags and digests are kept; a pre-release tag becomes its `MAJOR.MINOR` rolling tag (see [aim-base registry for derived images](runtime-config.md#aim-base-registry-for-derived-images)). The new weights load onto the clean AIM runtime selected by the image producer. |
+| Deployable (`role=deployable`, a model-optimized image) | **Yes** (`modelSources` set) | Resolves back to the source's `status.baseImage` (`AIM_BASE_IMAGE_REF`), deployed from the merged `default` RuntimeConfig's `baseImageRegistry`, or from the source image's registry and org when that is unset. Tags and digests are kept, except that a `-rcN`, `-prN-rcN`, or `-preview` tag of the `MAJOR.MINOR` aim-base scheme becomes its `MAJOR.MINOR` rolling tag (see [aim-base registry for derived images](runtime-config.md#aim-base-registry-for-derived-images)). The new weights load onto the clean AIM runtime selected by the image producer. |
 | Deployable | **No** (partitioning-only / env-only / engineArgs-only override) | Keeps the optimized source image. |
 | Base (`role=base`, an aim-base image used for [Custom Models](../guides/custom-models.md)) | — | Keeps the source image unchanged. A base profile already *is* the runtime image; weights come from `overrides.modelSources`. |
 
@@ -403,8 +403,16 @@ Profiles produced by an `AIMProfileSet` carry this metadata:
 | Annotation | `aim.eai.amd.com/profile-yaml-contract` | Inherited source codec, field presence, and runtime extensions |
 | Label | `aim.eai.amd.com/profile-role` | `deployable` (or `base` if the derivation was authored to produce base profiles, which is unusual) |
 | Label | `aim.eai.amd.com/profile-origin` | `derived` |
-| Label | `aim.eai.amd.com/source-model` | Name of the AIM(Cluster)Model that owns the profile set (when applicable) |
+| Label | `aim.eai.amd.com/source-model` | Name of the AIM(Cluster)Model that owns the profile set. For a standalone set, the model the source profile came from when it has the same scope as the derived profile and the set doesn't override `aimId`, `modelId` or `modelSources` |
 | Label | `aim.eai.amd.com/source-model-scope` | `namespace` or `cluster` |
+
+The `source-model` label is what an AIMService with only `spec.model.name` selects on. A standalone set that derives hardware variants of a model's profiles therefore produces profiles that services naming that model can use: an `AIMClusterProfileSet` with `overrides.acceleratorModel: MI308X` over an AIMClusterModel's `MI300X` profiles, or an `AIMProfileSet` over an AIMModel in its namespace. Its profiles carry no `source-model` label in three cases:
+
+- **The set overrides `aimId`, `modelId` or `modelSources`.** The profiles serve different weights. Label the set itself, or select them by `aimId`.
+- **An `AIMProfileSet` copies an AIMClusterModel's profiles.** An AIMService picks from matching AIMProfiles in its namespace before it looks at AIMClusterProfiles, whatever their status, so the copies would replace the model's own AIMClusterProfiles for every service in the namespace that names the model, even on hardware the cluster doesn't have. Use an `AIMClusterProfileSet` for hardware variants of a cluster model.
+- **The set uses `spec.sourceRef`.** The set reads a ConfigMap, not a model, so its profiles aren't attributed even when the ConfigMap is a model's discovery cache. Use `selector.modelRef` instead: it reads the same catalog and applies these rules, but renames the set's profiles. For other catalogs, label the set itself with `aim.eai.amd.com/source-model` and `aim.eai.amd.com/source-model-scope`.
+
+A label on the set goes onto every profile it derives, without the scope and override checks above. Name a model of the set's scope: an AIMModel in its namespace for an `AIMProfileSet`, or an AIMClusterModel for an `AIMClusterProfileSet`. Services match on the name alone, so an `AIMProfileSet` labelled with an AIMClusterModel's name replaces that model's AIMClusterProfiles in its namespace.
 
 Derived profiles are non-copyable by default. Set `spec.outputPolicy.copyable: true` on a standalone profile set, or `spec.profiles.outputPolicy.copyable: true` on a model-managed derivation, to publish its outputs as eligible sources for a later derivation:
 

@@ -1,0 +1,9 @@
+# Fleet file for hack/fakegpu: one DRA node of a GPU model no fleet node has,
+# so the claims of this test don't compete with other tests for devices. Three
+# GPUs fit the new two-GPU pod while the old one-GPU pod still runs.
+groups:
+  - name: kwok-resize-mi325x
+    count: 1
+    mode: dra
+    gpus:
+      - {model: mi325x, count: 3}

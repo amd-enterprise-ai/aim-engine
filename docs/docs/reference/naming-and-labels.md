@@ -75,7 +75,7 @@ Image-backed model definitions carry equivalent role, origin, model provenance, 
 :::{admonition} Hand-authored profiles
 :class: important
 
-The `source-model` and `source-model-scope` labels are derived from controller ownerReferences (or propagated labels for AIMProfileSet-owned profiles). The operator **strips** them every reconcile from any profile without an AIM controller owner. Hand-authored profiles that need to be reachable by `modelRef.name` must be onboarded through an `AIMModel`/`AIMProfileSet` — they cannot fake provenance with manually-applied labels. See [Profiles](../concepts/profiles.md#hand-authored-profiles-cannot-fake-provenance).
+The `source-model` and `source-model-scope` labels are derived from controller ownerReferences (or, for AIMProfileSet-owned profiles, from the set's own labels or from the model of the same scope that its source came from). The operator **strips** them every reconcile from any profile without an AIM controller owner. Hand-authored profiles that need to be reachable by `modelRef.name` must be onboarded through an `AIMModel`/`AIMProfileSet` — they cannot fake provenance with manually-applied labels. See [Profiles](../concepts/profiles.md#hand-authored-profiles-cannot-fake-provenance).
 :::
 ### Ownership and identity
 
@@ -143,6 +143,7 @@ Labels written by the [AcceleratorDetector](../concepts/accelerator-detection.md
 | `feature.node.kubernetes.io/aim-accelerator.{family}` | `aim-accelerator.GPU` | `"8"` | Accelerator family (`GPU`/`CPU`) for generic profiles |
 | `feature.node.kubernetes.io/aim-accelerator.vendor.{family}.{vendor}` | `aim-accelerator.vendor.GPU.NVIDIA` | `"8"` | Accelerator vendor, keyed per family so cross-vendor nodes don't conflict |
 | `feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.{scheme}` | `aim-accelerator.partitioning-scheme.CPX-NPS4` | `"64"` | GPU partition state — the `default` sentinel (canonical-unpartitioned or non-partitionable hardware) or an explicit `<Compute>-<Memory>` scheme. Matched by `AIMProfile.spec.acceleratorPartitioningMode` via `Exists`/`DoesNotExist` |
+| `feature.node.kubernetes.io/aim-accelerator.mixed-models.{family}` | `aim-accelerator.mixed-models.GPU` | `"2"` | Present only when the node carries more than one GPU model; the value is the number of models. Every GPU profile's node affinity requires it to be absent |
 
 Both axes use the **value-in-key** pattern; the value (accelerator/partition count) is informational only and the matcher keys off the label key. See [Accelerator Detection](../concepts/accelerator-detection.md) for details on label production.
 

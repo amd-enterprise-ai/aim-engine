@@ -34,6 +34,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8slabels "k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	kubernetesfake "k8s.io/client-go/kubernetes/fake"
@@ -52,7 +53,10 @@ import (
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/profileyaml"
 )
 
-const testSourceAccelerator = "MI300X"
+const (
+	testSourceAccelerator = "MI300X"
+	testTargetAccelerator = "MI308X"
+)
 
 const definitionYAML = `aim_id: architecture
 model_id: weights/model
@@ -1074,5 +1078,154 @@ func TestPublicationCacheReuseAndInvalidation(t *testing.T) {
 	}
 	if first[0].Spec.AcceleratorModel != testSourceAccelerator {
 		t.Fatal("cached publication was mutated")
+	}
+	if first[0].SourceModel != nil {
+		t.Fatal("cached publication was attributed in place")
+	}
+}
+
+// TestCatalogDerivationAttributesSourceModel derives an MI308X variant of an
+// MI300X catalog definition. AIMServices created with only spec.model.name
+// select profiles by the source-model label, so the derived profile must carry
+// it unless the set names its own model or the overrides serve other weights.
+func TestCatalogDerivationAttributesSourceModel(t *testing.T) {
+	fineTuneSources := []aimv1alpha1.AIMModelSource{{
+		ModelID:   "weights/model-fine-tune",
+		SourceURI: "s3://models/model-fine-tune",
+	}}
+	tests := []struct {
+		name         string
+		setLabels    map[string]string
+		modelSources []aimv1alpha1.AIMModelSource
+		wantModel    string
+	}{
+		{name: "accelerator override inherits the catalog model", wantModel: "source-model"},
+		{
+			name:      "set source-model label wins",
+			setLabels: map[string]string{constants.LabelKeySourceModel: "owning-model", constants.LabelKeySourceModelScope: constants.LabelValueSourceModelScopeNamespace},
+			wantModel: "owning-model",
+		},
+		{name: "overridden model sources are not attributed", modelSources: fineTuneSources},
+	}
+	for _, namespace := range []string{"team", ""} {
+		wantScope := constants.LabelValueSourceModelScopeNamespace
+		if namespace == "" {
+			wantScope = constants.LabelValueSourceModelScopeCluster
+		}
+		for _, tt := range tests {
+			t.Run(fmt.Sprintf("namespace=%q/%s", namespace, tt.name), func(t *testing.T) {
+				m, cm := sourceFixture(t, namespace, "source-model")
+				c := sourceClient(t, m.object, cm)
+				set := partitionSet(namespace)
+				set.Labels = tt.setLabels
+				set.Spec.Overrides.AcceleratorModel = testTargetAccelerator
+				set.Spec.Overrides.ModelSources = tt.modelSources
+				clusterSet := &aimv1alpha2.AIMClusterProfileSet{ObjectMeta: set.ObjectMeta, Spec: set.Spec}
+
+				var candidates []profileSetCandidate
+				var err error
+				if namespace == "" {
+					candidates, err = loadClusterCandidates(context.Background(), c, c, clusterSet)
+				} else {
+					candidates, err = loadNamespaceCandidates(context.Background(), c, c, set)
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				selected, err := resolveSelectedProfileSetCandidates(candidates, profileCopyRequest(set.Spec))
+				if err != nil {
+					t.Fatal(err)
+				}
+				var desired []desiredProfile
+				var parent client.Object = set
+				if namespace == "" {
+					desired, err = buildDesiredClusterProfiles(clusterSet, selected, "")
+					parent = clusterSet
+				} else {
+					desired, err = buildDesiredNamespaceProfiles(set, selected, "")
+				}
+				if err != nil || len(desired) != 1 {
+					t.Fatalf("derived profiles = %d, err = %v, want 1", len(desired), err)
+				}
+				derived := desired[0].Object
+				if spec, _ := profileSpecCommon(derived); spec.AcceleratorModel != testTargetAccelerator {
+					t.Fatalf("derived acceleratorModel = %q, want MI308X", spec.AcceleratorModel)
+				}
+				controllerutils.PropagateLabels(parent, derived, nil)
+
+				derivedLabels := derived.GetLabels()
+				if got := derivedLabels[constants.LabelKeySourceModel]; got != tt.wantModel {
+					t.Fatalf("source-model label = %q, want %q (labels %v)", got, tt.wantModel, derivedLabels)
+				}
+				if tt.wantModel != "source-model" {
+					return
+				}
+				if got := derivedLabels[constants.LabelKeySourceModelScope]; got != wantScope {
+					t.Fatalf("source-model-scope label = %q, want %q", got, wantScope)
+				}
+				serviceSelector, _, err := aimprofile.ProvenanceLabelSelector(aimv1alpha1.ProfileSelector{
+					Role:     aimv1alpha1.ProfileSelectorRoleDeployable,
+					ModelRef: &aimv1alpha1.ProfileSelectorModelRef{Name: "source-model", Scope: aimv1alpha1.ProfileSelectorScopeAuto},
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !serviceSelector.Matches(k8slabels.Set(derivedLabels)) {
+					t.Fatalf("labels %v do not match the spec.model.name selector %q", derivedLabels, serviceSelector)
+				}
+			})
+		}
+	}
+}
+
+// TestNamespacedDerivationOfClusterModelIsNotAttributed covers a namespaced
+// set that falls back to an AIMClusterModel's catalog. Its copies must stay
+// unlabelled: the AIMService resolver prefers any matching namespace profile,
+// so an attributed copy on absent hardware would displace the model's Ready
+// cluster profiles for every spec.model.name service in the namespace.
+func TestNamespacedDerivationOfClusterModelIsNotAttributed(t *testing.T) {
+	m, cm := sourceFixture(t, "", "source-model")
+	c := sourceClient(t, m.object, cm)
+	set := partitionSet("team")
+	set.Spec.Overrides.AcceleratorModel = testTargetAccelerator
+
+	candidates, err := loadNamespaceCandidates(context.Background(), c, c, set)
+	if err != nil || len(candidates) != 1 {
+		t.Fatalf("candidates = %d, err = %v, want the cluster catalog definition", len(candidates), err)
+	}
+	if got := candidates[0].SourceModel; got == nil || got.Kind != aimv1alpha2.ProfileSourceModelKindAIMClusterModel {
+		t.Fatalf("candidate SourceModel = %+v, want the AIMClusterModel", got)
+	}
+	selected, err := resolveSelectedProfileSetCandidates(candidates, profileCopyRequest(set.Spec))
+	if err != nil {
+		t.Fatal(err)
+	}
+	desired, err := buildDesiredNamespaceProfiles(set, selected, "")
+	if err != nil || len(desired) != 1 {
+		t.Fatalf("derived profiles = %d, err = %v, want 1", len(desired), err)
+	}
+	controllerutils.PropagateLabels(set, desired[0].Object, nil)
+	if derivedLabels := desired[0].Object.GetLabels(); derivedLabels[constants.LabelKeySourceModel] != "" || derivedLabels[constants.LabelKeySourceModelScope] != "" {
+		t.Fatalf("namespaced copy of a cluster model carries source-model labels %v, want none", derivedLabels)
+	}
+}
+
+func TestLiveSourceCandidateCarriesSourceModelLabels(t *testing.T) {
+	profile := &aimv1alpha2.AIMClusterProfile{ObjectMeta: metav1.ObjectMeta{
+		Name: "mi300x-profile",
+		Labels: map[string]string{
+			constants.LabelKeySourceModel:      "source-model",
+			constants.LabelKeySourceModelScope: constants.LabelValueSourceModelScopeCluster,
+		},
+	}}
+	candidate := liveSourceCandidate(profile, profile.Spec.AIMProfileSpecCommon, profile.Status, "AIMClusterProfile")
+	want := &aimv1alpha2.ProfileSourceModel{Name: "source-model", Kind: aimv1alpha2.ProfileSourceModelKindAIMClusterModel}
+	if !reflect.DeepEqual(candidate.SourceModel, want) {
+		t.Fatalf("SourceModel = %+v, want %+v", candidate.SourceModel, want)
+	}
+
+	unattributed := &aimv1alpha2.AIMClusterProfile{ObjectMeta: metav1.ObjectMeta{Name: "user-profile"}}
+	if candidate := liveSourceCandidate(unattributed, unattributed.Spec.AIMProfileSpecCommon, unattributed.Status, "AIMClusterProfile"); candidate.SourceModel != nil {
+		t.Fatalf("SourceModel = %+v, want nil for a profile without source-model labels", candidate.SourceModel)
 	}
 }

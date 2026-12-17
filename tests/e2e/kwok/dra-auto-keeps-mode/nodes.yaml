@@ -1,0 +1,9 @@
+# Fleet file for hack/fakegpu: one node that both the device plugin and the
+# AMD GPU DRA driver serve, as while a node moves from one to the other. No
+# fleet node has MI210 GPUs, so the node changes no other test's counts.
+groups:
+  - name: kwok-hold-mi210
+    count: 1
+    mode: both
+    gpus:
+      - {model: mi210, count: 2}

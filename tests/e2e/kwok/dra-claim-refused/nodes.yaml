@@ -1,0 +1,8 @@
+# Fleet file for hack/fakegpu: one DRA node of a GPU model no fleet node has,
+# so the claims of this test don't compete with other tests for devices.
+groups:
+  - name: kwok-claim-w7900
+    count: 1
+    mode: dra
+    gpus:
+      - {model: w7900, count: 2}

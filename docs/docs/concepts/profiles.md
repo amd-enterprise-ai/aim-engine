@@ -24,7 +24,7 @@ Most profiles aren't hand-authored. They're produced by model discovery, model-I
 | Image discovery on an official AIM image | `origin: discovered`, `role: deployable` | `source-model=<official-model>` |
 | Image discovery on a base AIM image | `origin: discovered`, `role: base` | `source-model=<base-model>` |
 | `AIMModel.spec.modelId` plus a RuntimeConfig fallback | `origin: generated`, `role: deployable` | `source-model=<generated-model>` |
-| `AIMProfileSet` derivation | `origin: derived`, `role: deployable` | `source-model=<owning-model>` for a model-owned set |
+| `AIMProfileSet` derivation | `origin: derived`, `role: deployable` | `source-model=<owning-model>` for a model-owned set, otherwise `source-model=<source-model>` when the source came from a model of the same scope and the set keeps its `aimId`, `modelId` and `modelSources` |
 | Hand-authored by a user | `origin: user-authored`, `role: deployable` | (none of the `source-model*` labels) |
 
 See [AIM Models](models.md) for the four model flows that produce these profiles.
@@ -132,7 +132,7 @@ Only `spec.aimId` is wired as a selectable field today. Other axes (`spec.engine
 
 ### Hand-authored profiles cannot fake provenance
 
-Hand-stamping `aim.eai.amd.com/source-model` (or `-scope`) labels on a user-authored AIMProfile does **not** work — the operator strips them on every reconcile. The labels are derived from the profile's controller ownerReferences (or from propagated labels for AIMProfileSet-owned profiles), so a profile with no AIM-controller owner ends up labeled `profile-origin: user-authored` with no `source-model` labels.
+Hand-stamping `aim.eai.amd.com/source-model` (or `-scope`) labels on a user-authored AIMProfile does **not** work — the operator strips them on every reconcile. The labels are derived from the profile's controller ownerReferences (or, for AIMProfileSet-owned profiles, from the labels the set stamps), so a profile with no AIM-controller owner ends up labeled `profile-origin: user-authored` with no `source-model` labels.
 
 This is intentional: it protects against stale labels when a user-authored profile loses its owning model. The user-facing consequence is:
 
@@ -236,6 +236,26 @@ spec.acceleratorCount: 1
 The [AcceleratorDetector](accelerator-detection.md) DaemonSet labels each node with its vendor and applicable identifiers (specific GPU model, CPU architecture). A generic profile with `acceleratorVendor: nvidia` matches NVIDIA GPU nodes of any model. Adding `acceleratorModel: H100` narrows that profile to H100 nodes.
 
 The label value (count) is informational only — the selector operator is `Exists`. Actual capacity is enforced via the computed device resource request.
+
+GPU profiles also get a `feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU` (`DoesNotExist`) term, which keeps them off nodes that carry more than one GPU model. See [Nodes with mixed GPU models](accelerator-detection.md#nodes-with-mixed-gpu-models).
+
+### Nodes with DRA GPUs
+
+The AMD GPU DRA driver publishes a node's GPUs in `gpu.amd.com` ResourceSlices instead of advertising `amd.com/gpu`. AIM Engine reads the GPUs of these nodes from the ResourceSlices, not the node labels. This needs Kubernetes 1.34 or later, which serves `resource.k8s.io/v1`; on older clusters AIM Engine doesn't detect DRA nodes and matches every node by its labels and `amd.com/gpu`. The operator checks once at startup whether the API is served, so restart it after upgrading the cluster to 1.34.
+
+A node that publishes ResourceSlices while `amd.com/gpu` is still allocatable counts as both kinds of node. While a DeviceClass sets `extendedResourceName: amd.com/gpu`, the scheduler serves `amd.com/gpu` requests from DRA devices, so a DRA node then also counts as a device-plugin node, but only where its DRA devices match the profile. The GPU count is checked against the DRA devices, not against `amd.com/gpu`, which the kubelet keeps on the node at 0 after the device plugin stops. AIM Engine checks only that some DeviceClass has the mapping, not which devices its selector covers.
+
+An AMD GPU profile matches a DRA node when the node has `acceleratorCount` devices of a single GPU model that fit the profile:
+
+- **Model:** the device's PCI device ID is one of the IDs of `acceleratorModel`. Profiles without a model, or with the family-level model `GPU`, accept any model.
+- **Partitioning:** `unpartitioned` takes whole GPUs in the default SPX-NPS1 mode, as on device-plugin nodes, `partitioned` takes partitions, and a scheme such as `CPX-NPS4` takes devices with that partition profile (`cpx_nps4`).
+- **Host resources:** the node has room for the profile's CPU and memory requests.
+
+Devices with a DRA device taint don't count. The scheduler allocates a tainted device only to a claim that tolerates the taint, and the claims of AIM Engine tolerate none. Device taints are an alpha feature of Kubernetes 1.34 (feature gate `DRADeviceTaints`); AIM Engine reads the taints in the ResourceSlices, not those that `DeviceTaintRule` objects add.
+
+Both kinds of node are matched against what they have, not what is free: a node whose GPUs are all in use still matches. `status.matchingNodes` counts each matching node once, and `status.matchingNodesByAllocation` reports the device-plugin and DRA matches separately. Which kind an AIMService uses depends on its [accelerator allocation mode](runtime-config.md#accelerator-allocation). The runtimes AIM Engine projects for a profile (`status.projectedRuntimeName` and the model-slug runtime) request GPUs as `amd.com/gpu`, so they are projected only when a device-plugin node matches. A ServingRuntime can't carry a ResourceClaim on its own.
+
+If listing the ResourceSlices or DeviceClasses fails, AIM Engine matches the nodes as on a cluster without DRA and leaves `status.matchingNodesByAllocation` unset. The profile then has the condition `DRADevicesReady=False` with the reason `DRADeviceListFailed` and the error. The condition doesn't affect the profile's readiness, and it is removed once the devices can be read again. Without the permission to read them, the operator doesn't start: its watches on them never sync, and it exits.
 
 ### Hardware support
 
