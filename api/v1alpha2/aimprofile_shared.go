@@ -239,7 +239,9 @@ type AIMProfileSpecCommon struct {
 	// should set it explicitly when they are intended to seed weight-replacing
 	// copies. The copy deploys this image from the RuntimeConfig's
 	// baseImageRegistry, or from the source image's registry and org when that
-	// is unset; a pre-release tag becomes its MAJOR.MINOR rolling tag.
+	// is unset. Its tag is kept exactly, except that a -rcN, -prN-rcN, or
+	// -preview tag of the MAJOR.MINOR aim-base scheme becomes its MAJOR.MINOR
+	// rolling tag.
 	//
 	// Base profiles may omit this field because their Image already names the
 	// runtime. Deployable profiles may also omit it when they will never seed a

@@ -711,6 +711,14 @@ func TestResolveDerivedProfileImage(t *testing.T) {
 			want:               "amdenterpriseai/aim-base:0.11",
 		},
 		{
+			name:               "deployable source + weights changed: engine-tagged sourceBaseImage is preserved",
+			sourceBaseImage:    "docker.io/amdenterpriseai/aim-instinct-base:1.2.0-vllm0.6.3",
+			sourceImage:        "registry.example.com/mirror/aim-instinct-qwen-qwen3-32b:1.2.0",
+			sourceIsDeployable: true,
+			weightsChanged:     true,
+			want:               "registry.example.com/mirror/aim-instinct-base:1.2.0-vllm0.6.3",
+		},
+		{
 			name:               "deployable source + weights changed: patch-tagged sourceBaseImage is preserved",
 			sourceBaseImage:    "ghcr.io/amdenterpriseai/aim-base:0.11.2",
 			sourceImage:        "ghcr.io/amdenterpriseai/qwen3:0.11.0",
