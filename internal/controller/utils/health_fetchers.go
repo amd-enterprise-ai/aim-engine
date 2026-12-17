@@ -90,10 +90,11 @@ var (
 		// HuggingFace auth errors (excluding "Repository not found" which is handled separately)
 		regexp.MustCompile(`(?i)Access to model .* is restricted`),
 		regexp.MustCompile(`(?i)Cannot access gated repo`),
-		// Gated repo without (valid) token: the HF CLI prints
-		// "Access denied. This repository requires approval." — distinct from
-		// "Repository Not Found" (handled above), so it is an auth failure.
-		regexp.MustCompile(`(?i)repository requires approval`),
+		// Gated repo without (valid) token: the HF CLI prints "Access denied.
+		// This repository requires approval." (huggingface_hub 1.x) or "Access
+		// denied. Model '<id>' requires approval." (2.x). The download image can
+		// be overridden per artifact, so both phrasings must classify as auth.
+		regexp.MustCompile(`(?i)Access denied\..*requires approval`),
 		regexp.MustCompile(`(?i)Invalid.*token.*huggingface`),
 		regexp.MustCompile(`(?i)huggingface.*authentication.*failed`),
 		regexp.MustCompile(`(?i)401.*Unauthorized.*hf\.co`),
@@ -125,6 +126,11 @@ var (
 		// missing/typo'd prefix yields no objects and raises no ClientError).
 		regexp.MustCompile(`(?i)no objects found`),
 	}
+
+	// The hf CLI (huggingface_hub 2.x) colours its error lines even when stdout
+	// is not a terminal. The matched line is copied into condition messages, so
+	// escape sequences are stripped before matching.
+	ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
 )
 
 // fetchPodLogs retrieves the last 200 lines of logs from a pod container.
@@ -167,7 +173,7 @@ func categorizeErrorFromLogs(logs string) (errorCategory, string) {
 		return errorCategoryUnknown, ""
 	}
 
-	lines := strings.Split(logs, "\n")
+	lines := strings.Split(ansiEscapePattern.ReplaceAllString(logs, ""), "\n")
 
 	// Check for infrastructure errors (RBAC, Kubernetes API errors)
 	for _, pattern := range infraErrorPatterns {

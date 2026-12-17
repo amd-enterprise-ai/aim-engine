@@ -203,9 +203,9 @@ spec:
         value: HTTP
 ```
 
-Most compatible mirrors implement the standard HTTP API but not the XET or
-HF_TRANSFER data paths. Use `AIM_DOWNLOADER_PROTOCOL=HTTP` unless the endpoint
-explicitly documents support for another protocol.
+Most compatible mirrors implement the standard HTTP API but not the XET data
+path. Use `AIM_DOWNLOADER_PROTOCOL=HTTP` unless the endpoint explicitly
+documents Xet support.
 
 For any endpoint signed by an internal certificate authority, put the public
 PEM CA certificates in a ConfigMap in every workload namespace:

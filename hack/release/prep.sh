@@ -17,14 +17,19 @@
 #   workflows.diff      - CI workflow changes (.github/workflows/)
 #   docs.diff           - Documentation changes (docs/) - diffstat only
 #   tests.diff          - Test changes (tests/) - diffstat only
+#   downloader-lock.diff - Artifact-downloader lock refresh (make downloader-lock-upgrade)
 #
-# base-ref defaults to the most recent git tag (i.e. the previous release).
+# Also refreshes images/artifact-downloader/requirements.txt and leaves it
+# uncommitted for the release PR.
+#
+# base-ref defaults to the most recent release tag reachable from HEAD,
+# skipping release candidates and *int-test tags.
 set -euo pipefail
 
 VERSION="${1:?Usage: $0 <version> [base-ref]}"
 shift
 
-BASE="${1:-$(git describe --tags --abbrev=0 2>/dev/null || echo "")}"
+BASE="${1:-$(git describe --tags --abbrev=0 --exclude '*-rc*' --exclude '*int-test*' 2>/dev/null || echo "")}"
 BRANCH="release/${VERSION}"
 
 OUT_DIR=".tmp/release-context"
@@ -64,6 +69,11 @@ if [[ -n "$(git status --porcelain)" ]]; then
     exit 1
 fi
 
+if ! command -v uv >/dev/null 2>&1; then
+    echo "ERROR: uv not found; it refreshes the artifact-downloader lock. Run 'mise install' and use 'mise exec -- make release-prep'."
+    exit 1
+fi
+
 # --- Create release branch ---
 
 rm -rf "$OUT_DIR"
@@ -76,6 +86,20 @@ else
     echo "Creating branch $BRANCH..."
     git checkout -b "$BRANCH"
 fi
+
+# --- Refresh the artifact-downloader lock ---
+# Every release picks up current Python dependencies for the downloader image.
+# The refreshed lock is left uncommitted so it lands in the release PR, where
+# CI builds and tests the image with it before the RC and final tags.
+
+DOWNLOADER_LOCK="images/artifact-downloader/requirements.txt"
+echo "Refreshing ${DOWNLOADER_LOCK}..."
+if ! make downloader-lock-upgrade; then
+    echo "ERROR: refreshing ${DOWNLOADER_LOCK} failed (see above). You are on ${BRANCH}."
+    echo "To retry: git checkout main && mise exec -- make release-prep VERSION=${VERSION}"
+    exit 1
+fi
+git diff -- "$DOWNLOADER_LOCK" > "$OUT_DIR/downloader-lock.diff"
 
 # --- Generate detail diffs ---
 
@@ -130,6 +154,7 @@ Only read a file if the diffstat shows relevant changes in that area.
 | \`workflows.diff\` | $(non_empty workflows.diff) | full diff | CI workflow changes (.github/workflows/) |
 | \`docs.diff\` | $(non_empty docs.diff) | diffstat | Documentation changes (docs/) |
 | \`tests.diff\` | $(non_empty tests.diff) | diffstat | Test changes (tests/) |
+| \`downloader-lock.diff\` | $(non_empty downloader-lock.diff) | full diff | Uncommitted artifact-downloader lock refresh (${DOWNLOADER_LOCK}) |
 
 All files are in \`.tmp/release-context/\`.
 EOF
@@ -140,7 +165,7 @@ echo "  ${COMMIT_COUNT} commits since ${BASE}"
 echo "  Now on branch: ${BRANCH}"
 echo ""
 echo "  release-context.md  $(wc -l < "$OUT_DIR/release-context.md") lines (summary)"
-for f in api-types internal crds helm workflows docs tests; do
+for f in api-types internal crds helm workflows docs tests downloader-lock; do
     if [[ -s "$OUT_DIR/${f}.diff" ]]; then
         echo "  ${f}.diff$(printf '%*s' $((18 - ${#f})) '')$(wc -l < "$OUT_DIR/${f}.diff") lines"
     fi
@@ -154,5 +179,5 @@ echo "Examples:"
 echo "  Cursor:     \"Generate release notes for ${VERSION}\""
 echo "  Claude CLI: claude \"Follow hack/release/SKILL.md to generate release notes for ${VERSION}\""
 echo ""
-echo "Then: review CHANGELOG.md, commit, push, PR ${BRANCH} → main"
+echo "Then: review CHANGELOG.md, commit it with ${DOWNLOADER_LOCK}, push, PR ${BRANCH} → main"
 echo "After merge: git checkout main && make release VERSION=${VERSION}"

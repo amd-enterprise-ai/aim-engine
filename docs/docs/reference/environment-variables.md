@@ -49,7 +49,7 @@ The `AIM_DOWNLOADER_PROTOCOL` variable accepts a comma-separated list of:
 | Protocol | Description |
 |----------|-------------|
 | `XET` | XetHub protocol — fastest for large models |
-| `HF_TRANSFER` | HuggingFace Transfer — optimized multi-part download |
+| `HF_TRANSFER` | Accepted for compatibility; downloads over standard HTTP because `huggingface_hub` no longer uses `hf_transfer` |
 | `HTTP` | Standard HTTP — slowest but most compatible |
 
 The downloader tries each protocol in order. On failure, it cleans up `.incomplete` files and moves to the next protocol.
