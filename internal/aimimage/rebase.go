@@ -30,10 +30,13 @@ import (
 	"strings"
 )
 
-// preReleaseTagRegex matches version tags with a pre-release suffix, such as
-// `2026.11.0-rc11`, `0.11-rc21`, or `2026.15.0-pr1656-rc2`, and captures
-// MAJOR and MINOR. Build metadata (`0.11.0+build.1`) is not a pre-release.
-var preReleaseTagRegex = regexp.MustCompile(`^v?(\d+)\.(\d+)(?:\.\d+)?-[0-9A-Za-z.-]+$`)
+// preReleaseTagRegex matches the pre-release suffixes of the MAJOR.MINOR
+// aim-base scheme, `-rcN`, `-prN-rcN`, and `-preview`, such as
+// `2026.11.0-rc11`, `0.11-rc21`, or `2026.15.0-pr1656-rc2`, and captures MAJOR
+// and MINOR. Other suffixes are not matched: tags that name the engine, such
+// as `1.2.0-vllm0.6.3` or `1.3.0-vllm0.6.4-pr1590-rc3`, are published as
+// recorded and have no rolling tag.
+var preReleaseTagRegex = regexp.MustCompile(`^v?(\d+)\.(\d+)(?:\.\d+)?-(?:rc\d+|pr\d+-rc\d+|preview)$`)
 
 // ResolveBaseImage returns the image a weight-replacing derivation deploys
 // for the recorded aim-base reference baseImageRef.
@@ -41,10 +44,11 @@ var preReleaseTagRegex = regexp.MustCompile(`^v?(\d+)\.(\d+)(?:\.\d+)?-[0-9A-Za-
 // The image name, tag, and digest come from baseImageRef. The registry and
 // org come from registry when it is set, and otherwise from sourceImage, the
 // model image the derivation starts from, so a mirror that hosts both the
-// model images and aim-base needs no configuration. A pre-release tag is
-// replaced by its MAJOR.MINOR rolling tag, because pre-release aim-base tags
-// recorded by model builds are not published; release tags and digests are
-// kept exactly.
+// model images and aim-base needs no configuration. A pre-release tag of the
+// MAJOR.MINOR aim-base scheme (`-rcN`, `-prN-rcN`, `-preview`) is replaced by
+// its MAJOR.MINOR rolling tag, because model builds record pre-release
+// aim-base tags that are not published. Every other tag, including tags that
+// name the engine, and digests are kept exactly.
 //
 // Examples:
 //
@@ -55,6 +59,9 @@ var preReleaseTagRegex = regexp.MustCompile(`^v?(\d+)\.(\d+)(?:\.\d+)?-[0-9A-Za-
 //	                 "docker.io/amdenterpriseai/aim-gemma4:2026.11.0-rc1",
 //	                 "registry.example.com/aim")
 //	  → "registry.example.com/aim/aim-base:2026.11"
+//	ResolveBaseImage("docker.io/amdenterpriseai/aim-instinct-base:1.2.0-vllm0.6.3",
+//	                 "registry.example.com/mirror/aim-instinct-qwen-qwen3-32b:1.2.0", "")
+//	  → "registry.example.com/mirror/aim-instinct-base:1.2.0-vllm0.6.3"
 func ResolveBaseImage(baseImageRef, sourceImage, registry string) string {
 	if baseImageRef == "" {
 		return ""
@@ -84,9 +91,9 @@ func repositoryPrefix(imageRef string) string {
 	return name[:slash]
 }
 
-// rollPreReleaseTag replaces a pre-release tag on imageRef with its
-// MAJOR.MINOR rolling tag. Digest references and other tags are returned
-// unchanged.
+// rollPreReleaseTag replaces a pre-release tag of the MAJOR.MINOR aim-base
+// scheme on imageRef with its MAJOR.MINOR rolling tag. Digest references and
+// other tags are returned unchanged.
 func rollPreReleaseTag(imageRef string) string {
 	if strings.Contains(imageRef, "@") {
 		return imageRef
