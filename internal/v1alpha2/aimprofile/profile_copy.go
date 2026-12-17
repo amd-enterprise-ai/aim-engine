@@ -531,7 +531,8 @@ func MergeEngineArgs(base, overrides *apiextensionsv1.JSON) (*apiextensionsv1.JS
 //     the source image) is deployed from baseImageRegistry, or from
 //     sourceImage's registry and org when that is unset, so a mirror of the
 //     model images also covers aim-base. Its tag is kept, except that a
-//     pre-release tag becomes the published MAJOR.MINOR rolling tag (see
+//     pre-release tag of the MAJOR.MINOR aim-base scheme (-rcN, -prN-rcN,
+//     -preview) becomes the published MAJOR.MINOR rolling tag (see
 //     aimimage.ResolveBaseImage). This is the fine-tuned flow: source is a
 //     model-optimized image, the derivation REPLACES its weights via
 //     overrides.modelSources, and we resolve back to the matching aim-base

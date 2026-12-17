@@ -155,7 +155,7 @@ With neither `spec.image` nor `spec.overrides.image` set, the derived image depe
 
 | Source profile | Override replaces weights? | Resulting image |
 |---|---|---|
-| Deployable (`role=deployable`, a model-optimized image) | **Yes** (`modelSources` set) | Resolves back to the source's `status.baseImage` (`AIM_BASE_IMAGE_REF`), deployed from the merged `default` RuntimeConfig's `baseImageRegistry`, or from the source image's registry and org when that is unset. Release tags and digests are kept; a pre-release tag becomes its `MAJOR.MINOR` rolling tag (see [aim-base registry for derived images](runtime-config.md#aim-base-registry-for-derived-images)). The new weights load onto the clean AIM runtime selected by the image producer. |
+| Deployable (`role=deployable`, a model-optimized image) | **Yes** (`modelSources` set) | Resolves back to the source's `status.baseImage` (`AIM_BASE_IMAGE_REF`), deployed from the merged `default` RuntimeConfig's `baseImageRegistry`, or from the source image's registry and org when that is unset. Tags and digests are kept, except that a `-rcN`, `-prN-rcN`, or `-preview` tag of the `MAJOR.MINOR` aim-base scheme becomes its `MAJOR.MINOR` rolling tag (see [aim-base registry for derived images](runtime-config.md#aim-base-registry-for-derived-images)). The new weights load onto the clean AIM runtime selected by the image producer. |
 | Deployable | **No** (partitioning-only / env-only / engineArgs-only override) | Keeps the optimized source image. |
 | Base (`role=base`, an aim-base image used for [Custom Models](../guides/custom-models.md)) | — | Keeps the source image unchanged. A base profile already *is* the runtime image; weights come from `overrides.modelSources`. |
 
