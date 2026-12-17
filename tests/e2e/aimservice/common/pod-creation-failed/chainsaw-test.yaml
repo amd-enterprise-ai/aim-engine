@@ -23,6 +23,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: aimservice-pod-creation-failed
+  labels:
+    real-pods: required
 spec:
   description: Verify PodCreationFailed status on refused predictor pod and recovery to Running
   timeouts:
