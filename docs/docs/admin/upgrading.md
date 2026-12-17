@@ -434,13 +434,25 @@ kubectl rollout status deployment/aim-engine-controller-manager -n aim-system --
 ```
 
 Without a revision, `helm rollback` returns to the previous revision;
-`helm history` lists the others. If you install the CRDs with kubectl, replace
+`helm history` lists the others. If an upgrade failed and you ran it again, the
+previous revision is the failed attempt, whose manifest has the new version.
+Pass the revision of the version you roll back to instead, for example
+`helm rollback aim-engine 1 -n aim-system`. Look up the `aim-engine-crds`
+revision in its own history: the two releases have separate histories, so the
+numbers can differ. If you install the CRDs with kubectl, replace
 the second command with `kubectl apply --server-side -f crds.yaml`, using the
 `crds.yaml` of the release you roll back to.
 
 The operator chart goes first because its manifest contains a v1alpha2
 `AIMClusterRuntimeConfig`, which v0.2.7's CRDs don't serve: once they are
-back, `helm rollback aim-engine` can't read the current release's manifest.
+back, `helm rollback aim-engine` can't read the manifest of the operator
+release's latest revision. It fails with
+`no matches for kind "AIMClusterRuntimeConfig" in version "aim.eai.amd.com/v1alpha2"`,
+and still adds a `pending-rollback` revision, so `helm rollback aim-engine`
+without a revision would now return to the new version. Apply the CRDs of the
+version you upgraded to again, then run the commands again, passing each
+release's v0.2.7 revision from `helm history`.
+
 v0.2.7 needs the template CRDs and v1alpha1 AIMService, AIMModel and
 AIMClusterModel, so until the CRDs are rolled back its pod exits on
 `no matches for kind "AIMTemplateCache"`, and the rolling update keeps the
