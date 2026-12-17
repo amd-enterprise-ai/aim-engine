@@ -1,0 +1,73 @@
+# Resources whose model sources "aimctl bundle resolve" cannot determine, or
+# cannot fetch, next to one it can. Resolve this bundle to see how each is
+# reported; it is not meant to be applied.
+
+# Resolves: the model's source is hf://HuggingFaceTB/SmolLM2-135M.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMModel
+metadata:
+  name: smollm2-by-id
+spec:
+  modelId: HuggingFaceTB/SmolLM2-135M
+---
+# The registry has no such tag, so the image's profiles cannot be read.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMModel
+metadata:
+  name: missing-tag
+spec:
+  image: docker.io/amdenterpriseai/aim-dummy:9.9.9
+---
+# Discovery is off, so the controller makes no profiles from the image.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMModel
+metadata:
+  name: no-discovery
+spec:
+  image: docker.io/amdenterpriseai/aim-dummy:0.3.0
+  discovery:
+    extractMetadata: false
+---
+# A base image ships runtime profiles without weights; the models derived
+# from it name the weights.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMModel
+metadata:
+  name: runtime-base
+spec:
+  image: docker.io/amdenterpriseai/aim-base:0.13.0
+---
+# The derived profiles copy the model sources of the profiles they derive
+# from, which are not in the bundle.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMProfileSet
+metadata:
+  name: mi325x-variants
+spec:
+  selector:
+    role: deployable
+    modelRef:
+      name: smollm2-by-id
+      scope: Namespace
+  overrides:
+    acceleratorModel: MI325X
+---
+# The weights are in S3. Load them with "aimctl artifact sideload" instead.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMModel
+metadata:
+  name: custom-from-s3
+spec:
+  profiles:
+    derivedFrom:
+      selector:
+        role: base
+        modelRef:
+          name: runtime-base
+          scope: Namespace
+    overrides:
+      aimId: example/custom-transformer
+      modelId: example/custom-transformer
+      modelSources:
+        - modelId: example/custom-transformer
+          sourceUri: s3://example-models/custom-transformer

@@ -1,0 +1,4 @@
+# Written by "aimctl bundle resolve" and "aimctl bundle fetch" when an example
+# is used in place.
+aim-bundle.lock.yaml
+.aimctl/

@@ -272,7 +272,7 @@ func (r *ClusterModelSourceReconciler) ComposeState(
 			continue
 		}
 
-		desired, err := buildDeclaredClusterModel(source, declaration)
+		desired, err := BuildDeclaredClusterModel(source, declaration)
 		if err != nil {
 			obs.buildErr = err
 			continue

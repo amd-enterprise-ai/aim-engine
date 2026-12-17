@@ -37,6 +37,8 @@ subtrees:
                 title: Scaling and Autoscaling
               - file: guides/model-caching
                 title: Model Caching
+              - file: guides/air-gapped-model-weights
+                title: Air-Gapped Model Weights
               - file: guides/lora-adapters
                 title: LoRA Adapters
               - file: guides/routing-and-ingress

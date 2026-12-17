@@ -1,0 +1,16 @@
+# Serves SmolLM2-135M from the weights "aimctl bundle load" put in the
+# service's namespace. The service's profile cache adopts the loaded
+# AIMArtifact, so no download Job runs.
+#
+# minimumType: any admits the image's unoptimized CPU profile, the only one
+# a cluster without GPUs can run.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMService
+metadata:
+  name: smollm2-chat
+spec:
+  model:
+    name: smollm2-135m
+  profile:
+    selector:
+      minimumType: any

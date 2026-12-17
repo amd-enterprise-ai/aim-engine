@@ -70,8 +70,8 @@ func buildClusterModel(
 	}
 }
 
-// buildDeclaredClusterModel materializes a spec.models entry.
-func buildDeclaredClusterModel(
+// BuildDeclaredClusterModel materializes a spec.models entry.
+func BuildDeclaredClusterModel(
 	source *aimv1alpha1.AIMClusterModelSource,
 	declaration aimv1alpha1.AIMClusterModelSourceModel,
 ) (*aimv1alpha2.AIMClusterModel, error) {

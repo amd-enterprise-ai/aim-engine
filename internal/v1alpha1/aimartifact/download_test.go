@@ -134,7 +134,7 @@ func TestResolveDownloadFilter(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := resolveDownloadFilter(tt.artifact, tt.runtimeConfig)
+			got := ResolveDownloadFilter(tt.artifact, tt.runtimeConfig)
 
 			if tt.wantNil {
 				if got != nil {
@@ -144,7 +144,7 @@ func TestResolveDownloadFilter(t *testing.T) {
 			}
 
 			if got == nil {
-				t.Fatal("resolveDownloadFilter returned nil unexpectedly")
+				t.Fatal("ResolveDownloadFilter returned nil unexpectedly")
 			}
 
 			if tt.wantIsDefault && got != defaultDownloadFilter {

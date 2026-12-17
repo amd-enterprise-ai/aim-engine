@@ -52,7 +52,7 @@ import (
 )
 
 const (
-	artifactName = "artifact"
+	artifactName = aimartifact.ControllerName
 
 	// Container status reasons
 	reasonCrashLoopBackOff           = "CrashLoopBackOff"

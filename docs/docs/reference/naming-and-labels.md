@@ -133,6 +133,15 @@ A projected `ServingRuntime` / `ClusterServingRuntime` also carries an owner ref
 | `aim.eai.amd.com/cache.name` | Artifact name | Identifies the cache resource |
 | `aim.eai.amd.com/model.source` | `huggingface`, `s3` | Model download source |
 
+### Sideloaded artifact annotations
+
+`aimctl` sets these on the `AIMArtifact` resources it creates to [load model weights without a download](../guides/air-gapped-model-weights.md).
+
+| Annotation | Value | Purpose |
+|---|---|---|
+| `aim.eai.amd.com/sideloaded-by` | `aimctl` | Marks an artifact `aimctl` created. `aimctl` only changes artifacts that carry it. It stays on the artifact after loading |
+| `aim.eai.amd.com/reconciliation-paused` | `"true"` | Keeps the controller from downloading while `aimctl` fills the cache PVC. `aimctl` removes it once the artifact is `Ready` |
+
 ### Accelerator detection labels
 
 Labels written by the [AcceleratorDetector](../concepts/accelerator-detection.md) DaemonSet via NFD. These use the **value-in-key** pattern — each hardware identifier is a separate label key, matched with the `Exists` operator. The label value carries the accelerator count.

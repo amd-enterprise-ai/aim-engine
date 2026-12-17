@@ -678,6 +678,12 @@ env-info: ## Show current environment configuration (derived from kubectl contex
 build: manifests generate fmt vet ## Build manager binary.
 	go build -ldflags "$(LDFLAGS)" -o bin/manager cmd/main.go
 
+# aimctl shares LDFLAGS with the manager: its upload pod defaults to the same
+# artifact downloader image the operator uses.
+.PHONY: build-aimctl
+build-aimctl: fmt vet ## Build the aimctl CLI binary.
+	go build -ldflags "$(LDFLAGS) -X 'github.com/amd-enterprise-ai/aim-engine/internal/cli.Version=$(TAG)'" -o bin/aimctl ./cmd/aimctl
+
 .PHONY: run
 run: manifests generate fmt vet ## Run a controller from your host.
 	AIM_GATEWAY_ACTIVATION_SCOPE=$(DEV_GATEWAY_ACTIVATION_SCOPE) go run -ldflags "$(LDFLAGS)" ./cmd/main.go

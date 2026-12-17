@@ -45,7 +45,7 @@ import (
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
 )
 
-// derivationSpec returns the active AIMProfileSet derivation source for the
+// DerivationSpec returns the active AIMProfileSet derivation source for the
 // model. Resolution order:
 //
 //  1. spec.profiles (v1alpha2 grouped shape) — translated to AIMProfileSetSpec.
@@ -54,7 +54,7 @@ import (
 //  3. spec.profileCopy (v1alpha1 transition alias).
 //
 // Returns nil when none of the three is set.
-func derivationSpec(spec *aimv1alpha1.AIMModelSpec) *aimv1alpha1.AIMProfileSetSpec {
+func DerivationSpec(spec *aimv1alpha1.AIMModelSpec) *aimv1alpha1.AIMProfileSetSpec {
 	if spec == nil {
 		return nil
 	}
@@ -87,7 +87,7 @@ func classifyModelKind(spec *aimv1alpha1.AIMModelSpec) aimv1alpha1.AIMModelKind 
 	if spec.ModelID != "" {
 		return aimv1alpha1.AIMModelKindGenerated
 	}
-	derivation := derivationSpec(spec)
+	derivation := DerivationSpec(spec)
 	if derivation == nil {
 		return ""
 	}
@@ -144,11 +144,11 @@ func shouldRunNativeDiscovery(spec *aimv1alpha1.AIMModelSpec) bool {
 
 const replaceModelHint = "replace the model as described in the upgrade guide's #replace-models-without-a-native-path section"
 
-// noProfilesCause names why the spec produces no AIMProfiles, or returns ""
+// NoProfilesCause names why the spec produces no AIMProfiles, or returns ""
 // when discovery, profile generation or a derivation produces them.
-func noProfilesCause(spec *aimv1alpha1.AIMModelSpec) string {
+func NoProfilesCause(spec *aimv1alpha1.AIMModelSpec) string {
 	switch {
-	case spec == nil || spec.ModelID != "" || derivationSpec(spec) != nil || nativeDiscoveryApplicable(spec):
+	case spec == nil || spec.ModelID != "" || DerivationSpec(spec) != nil || nativeDiscoveryApplicable(spec):
 		return ""
 	case spec.Image == "":
 		return "none of spec.image, spec.modelId or spec.profiles is set; " + replaceModelHint
@@ -170,7 +170,7 @@ func setProfilesAvailableCondition(
 	if !existingProfiles.OK() {
 		return
 	}
-	cause := noProfilesCause(spec)
+	cause := NoProfilesCause(spec)
 	if cause == "" || len(existingProfiles.Value) > 0 {
 		cm.Delete(aimv1alpha1.AIMModelConditionProfilesAvailable)
 		return

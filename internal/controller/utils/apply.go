@@ -577,6 +577,28 @@ func ApplyControllerLabelsToResult(planResult *PlanResult, labels map[string]str
 	}
 }
 
+// PrepareOwnedObject gives obj the labels and owner reference the pipeline adds
+// before the named controller applies obj for owner: the propagated owner
+// labels, the controller labels and a controller owner reference. A client that
+// creates such an object before the controller does must prepare it here, so
+// that the controller's later server-side apply finds nothing to change.
+func PrepareOwnedObject(
+	owner, obj client.Object,
+	controllerName string,
+	propagation *LabelPropagationSettings,
+	scheme *runtime.Scheme,
+) error {
+	PropagateLabels(owner, obj, propagation)
+	applyControllerLabels(obj, ControllerLabels(controllerName, owner.GetName()))
+	if err := stampGVK(obj, scheme); err != nil {
+		return fmt.Errorf("failed to stamp GVK: %w", err)
+	}
+	if err := stampGVK(owner, scheme); err != nil {
+		return fmt.Errorf("failed to stamp GVK on owner: %w", err)
+	}
+	return setOwnerReference(owner, obj, scheme)
+}
+
 // RemoveExcludedLabelsFromResult removes labels excluded for individual planned
 // objects after generic propagation and controller-label stamping have run.
 func RemoveExcludedLabelsFromResult(planResult *PlanResult) {

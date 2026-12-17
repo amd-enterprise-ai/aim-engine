@@ -1,0 +1,14 @@
+# A model catalog: the controller creates an AIMClusterModel for every
+# aim-dummy tag the filter selects. "aimctl bundle resolve" lists the tags the
+# same way and reads the profiles of each image. All of them serve
+# HuggingFaceTB/SmolLM2-135M, so the bundle has one model source.
+apiVersion: aim.eai.amd.com/v1alpha1
+kind: AIMClusterModelSource
+metadata:
+  name: aim-dummy-catalog
+spec:
+  registry: docker.io
+  filters:
+    - image: amdenterpriseai/aim-dummy
+      versions:
+        - ">=0.2.1 <0.4.0"

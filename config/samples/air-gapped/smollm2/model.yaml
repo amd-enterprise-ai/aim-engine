@@ -1,0 +1,10 @@
+# A small image model for trying the bundle workflow end to end, on kind or
+# any cluster without GPUs. aim-dummy serves HuggingFaceTB/SmolLM2-135M
+# (260 MiB) and has a CPU profile besides its GPU ones; all of them use the
+# same model source, so the bundle fetches it once.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMClusterModel
+metadata:
+  name: smollm2-135m
+spec:
+  image: docker.io/amdenterpriseai/aim-dummy:0.3.0

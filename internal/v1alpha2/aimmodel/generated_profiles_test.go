@@ -51,7 +51,7 @@ func TestEffectiveModelIdentityDefaults(t *testing.T) {
 	if got := effectiveAimID(spec); got != spec.ModelID {
 		t.Fatalf("effectiveAimID() = %q, want %q", got, spec.ModelID)
 	}
-	source := effectiveModelSource(spec)
+	source := EffectiveModelSource(spec)
 	if source.ModelID != spec.ModelID {
 		t.Fatalf("source.modelId = %q, want %q", source.ModelID, spec.ModelID)
 	}
@@ -74,7 +74,7 @@ func TestEffectiveModelIdentityOverrides(t *testing.T) {
 	if got := effectiveAimID(spec); got != spec.AimId {
 		t.Fatalf("effectiveAimID() = %q, want %q", got, spec.AimId)
 	}
-	source := effectiveModelSource(spec)
+	source := EffectiveModelSource(spec)
 	if source.SourceURI != spec.Source.URI || source.Precision != spec.Source.Precision {
 		t.Fatalf("source = %#v, want explicit location", source)
 	}

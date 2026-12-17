@@ -432,7 +432,7 @@ func TestFetchRemoteStateRewritesArtifactPVCOwnerReferences(t *testing.T) {
 	adapterPVC := newPVC(GenerateAdapterPvcName(artifact))
 	downloadJob := &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:            getDownloadJobName(artifact),
+			Name:            DownloadJobName(artifact),
 			Namespace:       artifact.Namespace,
 			ResourceVersion: "1",
 			OwnerReferences: []metav1.OwnerReference{owner},

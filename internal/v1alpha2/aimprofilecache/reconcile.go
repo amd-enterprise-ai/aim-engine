@@ -509,7 +509,7 @@ func (r *ProfileCacheReconciler) PlanResources(
 		// Persist the canonical form so caches declaring the same file set with
 		// reordered or duplicated globs land on byte-identical immutable specs.
 		if artifact.Spec.DownloadFilter != nil {
-			filter := canonicalDownloadFilter(artifact.Spec.DownloadFilter)
+			filter := CanonicalDownloadFilter(artifact.Spec.DownloadFilter)
 			artifact.Spec.DownloadFilter = &filter
 		}
 
@@ -734,7 +734,7 @@ func generateArtifactName(pc *aimv1alpha2.AIMProfileCache, modelSource aimv1alph
 		hashInputs = append(hashInputs, normalizedRuntimeConfigName(pc.Spec.RuntimeConfigRef))
 	}
 	if modelSource.DownloadFilter != nil {
-		hashInputs = append(hashInputs, canonicalDownloadFilter(modelSource.DownloadFilter))
+		hashInputs = append(hashInputs, CanonicalDownloadFilter(modelSource.DownloadFilter))
 	}
 
 	if pc.Spec.Mode == aimv1alpha2.ProfileCacheModeDedicated {
@@ -801,13 +801,13 @@ func ArtifactFilterServes(artifactFilter, sourceFilter *aimv1alpha1.AIMDownloadF
 	if sourceFilter == nil {
 		return false
 	}
-	a, s := canonicalDownloadFilter(artifactFilter), canonicalDownloadFilter(sourceFilter)
+	a, s := CanonicalDownloadFilter(artifactFilter), CanonicalDownloadFilter(sourceFilter)
 	return slices.Equal(a.Include, s.Include) && slices.Equal(a.Exclude, s.Exclude)
 }
 
-// canonicalDownloadFilter sorts and deduplicates the globs so that filters selecting
+// CanonicalDownloadFilter sorts and deduplicates the globs so that filters selecting
 // the same file set hash to the same artifact name regardless of declaration order.
-func canonicalDownloadFilter(filter *aimv1alpha1.AIMDownloadFilter) aimv1alpha1.AIMDownloadFilter {
+func CanonicalDownloadFilter(filter *aimv1alpha1.AIMDownloadFilter) aimv1alpha1.AIMDownloadFilter {
 	return aimv1alpha1.AIMDownloadFilter{
 		Include: canonicalGlobs(filter.Include),
 		Exclude: canonicalGlobs(filter.Exclude),

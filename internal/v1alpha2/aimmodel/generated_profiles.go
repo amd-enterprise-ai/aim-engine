@@ -97,7 +97,9 @@ func effectiveAimID(spec *aimv1alpha1.AIMModelSpec) string {
 	return spec.ModelID
 }
 
-func effectiveModelSource(spec *aimv1alpha1.AIMModelSpec) aimv1alpha1.AIMModelSource {
+// EffectiveModelSource returns the model source of a spec.modelId model: hf://<modelId>
+// unless spec.source overrides the URI, with spec.source's size, precision and env.
+func EffectiveModelSource(spec *aimv1alpha1.AIMModelSpec) aimv1alpha1.AIMModelSource {
 	source := aimv1alpha1.AIMModelSource{
 		ModelID:   spec.ModelID,
 		SourceURI: "hf://" + spec.ModelID,
@@ -412,7 +414,7 @@ func generatedProfileSpec(
 	modelSpec aimv1alpha1.AIMModelSpec,
 	fallback aimv1alpha1.AIMProfileGenerationFallback,
 ) aimv1alpha2.AIMProfileSpecCommon {
-	source := effectiveModelSource(&modelSpec)
+	source := EffectiveModelSource(&modelSpec)
 	request := modelSpec.Accelerator
 
 	// The model's request wins on every axis it sets; the fallback supplies the

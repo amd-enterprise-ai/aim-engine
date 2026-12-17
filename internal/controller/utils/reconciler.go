@@ -467,7 +467,22 @@ func (p *Pipeline[T, S, F, Obs]) GetKubernetesName() string {
 // GetFullName returns the full AIM controller identifier (used for app.kubernetes.io/managed-by label).
 // Example: "model" -> "aim-model-controller"
 func (p *Pipeline[T, S, F, Obs]) GetFullName() string {
-	return "aim-" + p.ControllerName + "-controller"
+	return ControllerFullName(p.ControllerName)
+}
+
+// ControllerFullName returns the AIM controller identifier for controllerName.
+// Example: "model" -> "aim-model-controller"
+func ControllerFullName(controllerName string) string {
+	return "aim-" + controllerName + "-controller"
+}
+
+// ControllerLabels returns the labels the pipeline adds to every object the
+// named controller applies for the owner called ownerName.
+func ControllerLabels(controllerName, ownerName string) map[string]string {
+	return map[string]string{
+		constants.LabelK8sManagedBy:                                         ControllerFullName(controllerName),
+		fmt.Sprintf("%s/%s.name", constants.AimLabelDomain, controllerName): ownerName,
+	}
 }
 
 type ReconcileContext[T client.Object] struct {
@@ -568,11 +583,7 @@ func (p *Pipeline[T, S, F, Obs]) Run(ctx context.Context, obj T) (ctrl.Result, e
 		PropagateLabelsForResult(reconcileCtx.Object, &planResult, applyOptions.LabelPropagation)
 
 		// Add standard controller labels to all resources
-		controllerLabels := map[string]string{
-			"app.kubernetes.io/managed-by":                                        p.GetFullName(),
-			fmt.Sprintf("%s/%s.name", constants.AimLabelDomain, p.ControllerName): obj.GetName(),
-		}
-		ApplyControllerLabelsToResult(&planResult, controllerLabels)
+		ApplyControllerLabelsToResult(&planResult, ControllerLabels(p.ControllerName, obj.GetName()))
 		RemoveExcludedLabelsFromResult(&planResult)
 
 		// When ForceApply is set (field-manager rename migration), the owned and

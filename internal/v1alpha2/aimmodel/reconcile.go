@@ -196,7 +196,7 @@ func (r *ModelReconciler) FetchRemoteState(
 	}
 	profiles, err := listManagedNamespaceProfiles(ctx, c, model.Namespace, string(model.UID))
 	result.existingProfiles = controllerutils.FetchResult[[]managedProfile]{Value: profiles, Error: err}
-	if derivationSpec(&model.Spec) != nil {
+	if DerivationSpec(&model.Spec) != nil {
 		childName, childNameErr := childProfileSetName(model.Name)
 		if childNameErr != nil {
 			result.childProfileSet = controllerutils.FetchResult[*aimv1alpha2.AIMProfileSet]{Error: childNameErr}
@@ -214,7 +214,7 @@ func (r *ModelReconciler) ComposeState(
 ) ModelObservation {
 	obs := ModelObservation{ModelFetchResult: fetch}
 	obs.Kind = classifyModelKind(&fetch.model.Spec)
-	derivation := derivationSpec(&fetch.model.Spec)
+	derivation := DerivationSpec(&fetch.model.Spec)
 	desiredProfilesKnown := derivation != nil
 	obs.BuildErr = profileInventoryReadError(
 		fetch.existingProfiles.Error,
@@ -379,7 +379,7 @@ func (r *ModelReconciler) PlanResources(
 		return plan
 	}
 	desiredNames := desiredProfileNames(obs.DesiredProfiles)
-	derivation := derivationSpec(&obs.model.Spec)
+	derivation := DerivationSpec(&obs.model.Spec)
 	if derivation != nil {
 		for _, existing := range obs.existingProfiles.Value {
 			plan.Delete(existing.Object)
@@ -614,14 +614,14 @@ func buildModelComponentHealth(obs ModelObservation) []controllerutils.Component
 	if runNativeDiscovery && obs.model.Spec.Image != "" {
 		health = append(health, discoveryComponentHealth(obs))
 	}
-	if nativeDiscoveryApplicable(&obs.model.Spec) && derivationSpec(&obs.model.Spec) == nil {
+	if nativeDiscoveryApplicable(&obs.model.Spec) && DerivationSpec(&obs.model.Spec) == nil {
 		health = append(health, obs.nodes.ToComponentHealth(componentNodeInventory, func(_ aimprofile.NodeInventory) controllerutils.ComponentHealth {
 			return controllerutils.ComponentHealth{State: constants.AIMStatusReady, Reason: "NodeInventoryAvailable"}
 		}))
 	}
 	if obs.BuildErr != nil {
 		component := componentProfiles
-		if derivationSpec(&obs.model.Spec) != nil {
+		if DerivationSpec(&obs.model.Spec) != nil {
 			component = componentProfileSet
 		}
 		health = append(health, controllerutils.ComponentHealth{
@@ -686,7 +686,7 @@ func buildModelComponentHealth(obs ModelObservation) []controllerutils.Component
 		})
 		return health
 	}
-	if derivationSpec(&obs.model.Spec) != nil {
+	if DerivationSpec(&obs.model.Spec) != nil {
 		if obs.ExistingDesiredCount == 0 {
 			health = append(health, controllerutils.ComponentHealth{
 				Component: componentProfileSet,
@@ -895,7 +895,7 @@ func nativeServingPathReady(spec *aimv1alpha1.AIMModelSpec, health []controlleru
 		return false
 	case spec.ModelID != "":
 		return componentsReady(health, componentProfiles)
-	case derivationSpec(spec) != nil:
+	case DerivationSpec(spec) != nil:
 		return componentsReady(health, componentProfileSet)
 	case nativeDiscoveryApplicable(spec):
 		return componentsReady(
@@ -937,7 +937,7 @@ func retireRemovedNativeModelState(
 	health []controllerutils.ComponentHealth,
 ) {
 	discoveryApplicable := nativeDiscoveryApplicable(spec)
-	profileSetApplicable := derivationSpec(spec) != nil
+	profileSetApplicable := DerivationSpec(spec) != nil
 	nodeInventoryApplicable := discoveryApplicable && !profileSetApplicable
 	managedProfilesApplicable := spec != nil &&
 		(spec.ModelID != "" || (discoveryApplicable && !profileSetApplicable))
@@ -1214,7 +1214,7 @@ func resolveImageMetadata(
 }
 
 func buildDesiredProfileSet(model *aimv1alpha2.AIMModel, cacheRef *aimv1alpha1.DiscoveryCacheReference, name string) *aimv1alpha2.AIMProfileSet {
-	derivation := derivationSpec(&model.Spec)
+	derivation := DerivationSpec(&model.Spec)
 	if derivation == nil {
 		return nil
 	}

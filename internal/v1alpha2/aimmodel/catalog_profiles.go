@@ -43,7 +43,7 @@ func CatalogSourceGroup(kind, namespace, name, uid string) string {
 // spec.modelSources and derivation models keep using their existing
 // resource-backed profiles.
 func PublishesCatalog(spec *aimv1alpha1.AIMModelSpec) bool {
-	return spec != nil && spec.Image != "" && spec.Profiles == nil && derivationSpec(spec) == nil &&
+	return spec != nil && spec.Image != "" && spec.Profiles == nil && DerivationSpec(spec) == nil &&
 		len(spec.ModelSources) == 0 && shouldRunNativeDiscovery(spec)
 }
 

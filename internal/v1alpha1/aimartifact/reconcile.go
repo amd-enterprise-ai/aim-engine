@@ -207,7 +207,7 @@ func (r *ArtifactReconciler) FetchRemoteState(
 		return r.fetchAdapterState(ctx, c, mc)
 	}
 
-	downloadJobName := getDownloadJobName(mc)
+	downloadJobName := DownloadJobName(mc)
 	downloadJob := &batchv1.Job{}
 	downloadJobPods := &corev1.PodList{}
 
@@ -703,12 +703,7 @@ func (r *ArtifactReconciler) planCachePvc(
 		return
 	}
 
-	headroomPercent := v1alpha1utils.GetPVCHeadroomPercent(runtimeConfig)
-	storageClassName := v1alpha1utils.ResolveStorageClass(mc.Spec.StorageClassName, runtimeConfig)
-	effectiveSize := obs.GetEffectiveSize()
-	pvcSize := v1alpha1utils.QuantityWithHeadroom(effectiveSize, headroomPercent)
-
-	result.Apply(buildCachePvc(mc, pvcSize, storageClassName))
+	result.Apply(BuildDesiredCachePvc(mc, runtimeConfig, obs.GetEffectiveSize()))
 }
 
 // planQuotaExceeded handles the over-quota branch: evict lower-priority artifacts

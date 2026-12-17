@@ -36,6 +36,10 @@ import (
 	v1alpha1utils "github.com/amd-enterprise-ai/aim-engine/internal/v1alpha1/utils"
 )
 
+// ControllerName is the name the AIMArtifact controller runs under. The
+// reconcile pipeline puts it in the labels of every object an artifact owns.
+const ControllerName = "artifact"
+
 func GenerateCachePvcName(mc *aimv1alpha1.AIMArtifact) string {
 	name, _ := utils.GenerateDerivedName([]string{mc.Name, "cache"}, utils.WithHashSource(mc.UID))
 	return name
@@ -125,6 +129,22 @@ func adapterDiskSize(mc *aimv1alpha1.AIMArtifact, runtimeConfig *aimv1alpha1.AIM
 		return *runtimeConfig.Storage.AdapterDiskSize
 	}
 	return DefaultAdapterDiskSize
+}
+
+// BuildDesiredCachePvc builds the cache PVC the controller applies for mc once
+// its size is known: sizeBytes plus the runtime config's headroom, on the
+// storage class the artifact or the runtime config selects. Clients that create
+// the PVC before the controller does must build it here, because the controller
+// later applies its own version over it.
+func BuildDesiredCachePvc(
+	mc *aimv1alpha1.AIMArtifact,
+	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
+	sizeBytes int64,
+) *corev1.PersistentVolumeClaim {
+	headroomPercent := v1alpha1utils.GetPVCHeadroomPercent(runtimeConfig)
+	storageClassName := v1alpha1utils.ResolveStorageClass(mc.Spec.StorageClassName, runtimeConfig)
+	pvcSize := v1alpha1utils.QuantityWithHeadroom(sizeBytes, headroomPercent)
+	return buildCachePvc(mc, pvcSize, storageClassName)
 }
 
 func buildCachePvc(mc *aimv1alpha1.AIMArtifact, pvcSize resource.Quantity, storageClassName string) *corev1.PersistentVolumeClaim {

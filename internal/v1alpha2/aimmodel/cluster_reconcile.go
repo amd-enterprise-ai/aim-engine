@@ -148,7 +148,7 @@ func (r *ClusterModelReconciler) FetchRemoteState(
 	}
 	clusterProfiles, err := listManagedClusterProfiles(ctx, c, string(model.UID))
 	result.existingClusterProfiles = controllerutils.FetchResult[[]managedProfile]{Value: clusterProfiles, Error: err}
-	if derivationSpec(&model.Spec) != nil {
+	if DerivationSpec(&model.Spec) != nil {
 		childName, childNameErr := childProfileSetName(model.Name)
 		if childNameErr != nil {
 			result.childProfileSet = controllerutils.FetchResult[*aimv1alpha2.AIMClusterProfileSet]{Error: childNameErr}
@@ -166,7 +166,7 @@ func (r *ClusterModelReconciler) ComposeState(
 ) ClusterModelObservation {
 	obs := ClusterModelObservation{ClusterModelFetchResult: fetch}
 	obs.Kind = classifyModelKind(&fetch.model.Spec)
-	derivation := derivationSpec(&fetch.model.Spec)
+	derivation := DerivationSpec(&fetch.model.Spec)
 	desiredProfilesKnown := derivation != nil
 	obs.BuildErr = profileInventoryReadError(
 		fetch.existingClusterProfiles.Error,
@@ -324,7 +324,7 @@ func (r *ClusterModelReconciler) PlanResources(
 		return plan
 	}
 	desiredNames := desiredProfileNames(obs.DesiredProfiles)
-	derivation := derivationSpec(&obs.model.Spec)
+	derivation := DerivationSpec(&obs.model.Spec)
 	if derivation != nil {
 		for _, existing := range obs.existingClusterProfiles.Value {
 			plan.Delete(existing.Object)
@@ -450,7 +450,7 @@ func buildDesiredOfficialClusterModelProfiles(
 }
 
 func buildDesiredClusterProfileSet(model *aimv1alpha2.AIMClusterModel, cacheRef *aimv1alpha1.DiscoveryCacheReference, name string) *aimv1alpha2.AIMClusterProfileSet {
-	derivation := derivationSpec(&model.Spec)
+	derivation := DerivationSpec(&model.Spec)
 	if derivation == nil {
 		return nil
 	}

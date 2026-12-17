@@ -817,22 +817,22 @@ func TestDerivationSpec_PreferDerivedFromOverProfileCopy(t *testing.T) {
 		DerivedFrom: derived,
 		ProfileCopy: copy,
 	}
-	got := derivationSpec(spec)
+	got := DerivationSpec(spec)
 	if got != derived {
-		t.Fatalf("derivationSpec() = %p, want spec.DerivedFrom %p (must win over ProfileCopy)", got, derived)
+		t.Fatalf("DerivationSpec() = %p, want spec.DerivedFrom %p (must win over ProfileCopy)", got, derived)
 	}
 
 	specCopyOnly := &aimv1alpha1.AIMModelSpec{ProfileCopy: copy}
-	if got := derivationSpec(specCopyOnly); got != copy {
-		t.Fatalf("derivationSpec() fallback = %p, want spec.ProfileCopy %p", got, copy)
+	if got := DerivationSpec(specCopyOnly); got != copy {
+		t.Fatalf("DerivationSpec() fallback = %p, want spec.ProfileCopy %p", got, copy)
 	}
 
-	if got := derivationSpec(&aimv1alpha1.AIMModelSpec{}); got != nil {
-		t.Fatalf("derivationSpec(empty) = %p, want nil", got)
+	if got := DerivationSpec(&aimv1alpha1.AIMModelSpec{}); got != nil {
+		t.Fatalf("DerivationSpec(empty) = %p, want nil", got)
 	}
 
-	if got := derivationSpec(nil); got != nil {
-		t.Fatalf("derivationSpec(nil) = %p, want nil", got)
+	if got := DerivationSpec(nil); got != nil {
+		t.Fatalf("DerivationSpec(nil) = %p, want nil", got)
 	}
 }
 

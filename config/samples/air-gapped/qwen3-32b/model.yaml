@@ -1,0 +1,9 @@
+# Qwen3-32B from its AIM image. The image's profiles use two model sources:
+# Qwen/Qwen3-32B (BF16, about 61 GiB) and Qwen/Qwen3-32B-FP8 (about 32 GiB).
+# "aimctl bundle resolve" lists which profiles need each one.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMClusterModel
+metadata:
+  name: qwen3-32b
+spec:
+  image: docker.io/amdenterpriseai/aim-qwen-qwen3-32b:0.13.0

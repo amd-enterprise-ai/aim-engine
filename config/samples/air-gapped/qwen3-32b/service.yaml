@@ -1,0 +1,17 @@
+# Serves Qwen3-32B in FP8 on one MI300X GPU, so it needs only the
+# Qwen/Qwen3-32B-FP8 model source. Change acceleratorModel to the GPU your
+# cluster has (MI325X, MI350X or MI355X); the FP8 profiles of each use the
+# same model source.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMService
+metadata:
+  name: qwen3-32b-chat
+spec:
+  model:
+    name: qwen3-32b
+  profile:
+    selector:
+      acceleratorModel: MI300X
+      acceleratorCount: 1
+      precision: fp8
+      metric: latency

@@ -1448,7 +1448,7 @@ func ownerUIDsFor(pc *aimv1alpha2.AIMProfileCache) []types.UID {
 
 func (f replacementFixture) replacement(status constants.AIMStatus) aimv1alpha1.AIMArtifact {
 	artifact := makeArtifact(f.replacementName, "hf://org/model-a", "org/model-a", status, "", ownerUIDsFor(f.pc)...)
-	filter := canonicalDownloadFilter(f.profile.Spec.ModelSources[0].DownloadFilter)
+	filter := CanonicalDownloadFilter(f.profile.Spec.ModelSources[0].DownloadFilter)
 	artifact.Spec.DownloadFilter = &filter
 	artifact.Status.PersistentVolumeClaim = f.replacementName + "-pvc"
 	return artifact
