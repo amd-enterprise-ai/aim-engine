@@ -1,0 +1,137 @@
+# Shared KV cache, part 1 of 3: the Mooncake Store. mooncake-master keeps the
+# metadata (TCP only). mooncake-store owns a 32 GB pool in host memory and serves
+# it over RDMA on rails 0 and 3. Neither pod needs a GPU. Both binaries ship in
+# the AIM image.
+#
+# Apply before store-engines.yaml. Values marked "cluster" need changing on
+# another cluster (see README.md).
+apiVersion: v1
+kind: Service
+metadata:
+  name: mooncake-master
+  namespace: kv-cache
+spec:
+  selector:
+    app.kubernetes.io/name: mooncake
+    app.kubernetes.io/component: master
+  ports:
+    - { name: rpc, port: 50051, targetPort: 50051 }
+    - { name: metrics, port: 9003, targetPort: 9003 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mooncake-master
+  namespace: kv-cache
+spec:
+  replicas: 1
+  strategy: { type: Recreate }                  # two masters would split the metadata
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mooncake
+      app.kubernetes.io/component: master
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mooncake
+        app.kubernetes.io/component: master
+    spec:
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: master
+          image: amdenterpriseai/aim-base:2026.42
+          command: ["mooncake_master"]
+          args:
+            - --rpc_address=0.0.0.0
+            - --rpc_port=50051
+            - --metrics_port=9003
+            - --eviction_high_watermark_ratio=0.9
+            - --eviction_ratio=0.05
+          ports:
+            - { name: rpc, containerPort: 50051 }
+            - { name: metrics, containerPort: 9003 }
+          readinessProbe:
+            httpGet: { path: /metrics, port: 9003 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /metrics, port: 9003 }
+            periodSeconds: 10
+            failureThreshold: 6
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              memory: 4Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: mooncake-store
+  namespace: kv-cache
+spec:
+  replicas: 1
+  strategy: { type: Recreate }                  # the pod holds the rails; a second pod can't start
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: mooncake
+      app.kubernetes.io/component: store
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: mooncake
+        app.kubernetes.io/component: store
+      annotations:
+        # cluster: one network attachment per rail the engines use
+        k8s.v1.cni.cncf.io/networks: rdma-bench/rdma-rail0, aim-wilanzen-dev/kv-rail3
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: ml-ai-ubuntu-gpu-mi325x8-2048gb-fabric-9   # cluster
+      terminationGracePeriodSeconds: 5          # mooncake_client ignores SIGTERM
+      initContainers:
+        - name: wait-master
+          image: amdenterpriseai/aim-base:2026.42
+          command: ["bash", "-c", "until (exec 3<>/dev/tcp/mooncake-master/50051) 2>/dev/null; do sleep 2; done"]
+      containers:
+        - name: store
+          image: amdenterpriseai/aim-base:2026.42
+          command: ["mooncake_client"]
+          args:
+            - --host=$(POD_IP)                  # handshake address; KV moves over the rail devices
+            - --port=50052
+            - --master_server_address=mooncake-master:50051
+            - --metadata_server=P2PHANDSHAKE
+            - --protocol=rdma
+            - --device_names=mlx5_0,mlx5_3      # cluster: rail N is mlx5_N inside the pods
+            - --global_segment_size=32GB
+            - --enable_http_server=true
+            - --http_port=9300
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef: { fieldPath: status.podIP }
+          ports:
+            - { name: client-rpc, containerPort: 50052 }
+            - { name: client-http, containerPort: 9300 }
+          startupProbe:
+            httpGet: { path: /health, port: 9300 }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: 9300 }
+            periodSeconds: 5
+          livenessProbe:
+            httpGet: { path: /health, port: 9300 }
+            periodSeconds: 10
+            failureThreshold: 6
+          securityContext:
+            capabilities:
+              add: ["IPC_LOCK"]                 # the pool is pinned for RDMA
+          resources:
+            requests:
+              cpu: "4"
+              memory: 40Gi
+            limits:
+              memory: 40Gi
+              rdma/rail0: 1
+              rdma/rail3: 1

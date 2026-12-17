@@ -1,0 +1,333 @@
+# pd.yaml plus a Mooncake Store for the prefill side. Ran as written on
+# 2026-12-15 (results in README.md, setup 3). The connector settings follow vLLM
+# v0.35.0's source and llm-d's Kimi-K3.1 guide.
+#
+# Prefill uses vLLM's MultiConnector: NixlConnector first, MooncakeStoreConnector
+# second. Before computing a prompt, prefill looks it up in the store and loads
+# what it finds. It saves every prompt to the store, and decode pulls the KV over
+# NIXL as with pd.yaml (only the part it doesn't already hold in its own GPU
+# memory). The store pays off with several prefill replicas, or after a prefill
+# pod is replaced or runs out of GPU memory for its prefix cache.
+# MultiConnector loads from the first sub-connector that has tokens and saves to
+# all of them.
+#
+# Rails: one pod per rail per node, and only rails 0 and 3 are free here.
+#   prefill   fabric-9    rail 0 (NIXL to decode) and rail 3 (to the store)
+#   decode    fabric-10   rail 0 (NIXL only; it can't reach the store, and with
+#                         KServe's always-disaggregate picker it never needs to)
+#   store     fabric-10   rail 3
+#   master    any node    TCP only
+#
+# Run alone: it uses the same rails as the other setups. Object names differ from
+# store.yaml and pd.yaml, so it can't overwrite them.
+#
+# To check the store: delete the prefill pod and send the same prompt again. The
+# new prefill pod's vllm:external_prefix_cache_hits_total grows by the prompt's
+# tokens up to its last full 64-token block (loaded from the store), and decode
+# still gets the KV over NIXL.
+#
+# Values marked "cluster" need changing on another cluster (see README.md).
+apiVersion: v1
+kind: Service
+metadata:
+  name: pd-mooncake-master
+  namespace: kv-cache
+spec:
+  selector:
+    app.kubernetes.io/name: pd-mooncake
+    app.kubernetes.io/component: master
+  ports:
+    - { name: rpc, port: 50051, targetPort: 50051 }
+    - { name: metrics, port: 9003, targetPort: 9003 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pd-mooncake-master
+  namespace: kv-cache
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pd-mooncake
+      app.kubernetes.io/component: master
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pd-mooncake
+        app.kubernetes.io/component: master
+    spec:
+      terminationGracePeriodSeconds: 10
+      containers:
+        - name: master
+          image: amdenterpriseai/aim-base:2026.42
+          command: ["mooncake_master"]
+          args:
+            - --rpc_address=0.0.0.0
+            - --rpc_port=50051
+            - --metrics_port=9003
+            - --eviction_high_watermark_ratio=0.9
+            - --eviction_ratio=0.05
+          ports:
+            - { name: rpc, containerPort: 50051 }
+            - { name: metrics, containerPort: 9003 }
+          readinessProbe:
+            httpGet: { path: /metrics, port: 9003 }
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: "2"
+              memory: 4Gi
+            limits:
+              memory: 4Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: pd-mooncake-store
+  namespace: kv-cache
+spec:
+  replicas: 1
+  strategy: { type: Recreate }
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: pd-mooncake
+      app.kubernetes.io/component: store
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: pd-mooncake
+        app.kubernetes.io/component: store
+      annotations:
+        k8s.v1.cni.cncf.io/networks: aim-wilanzen-dev/kv-rail3   # cluster
+    spec:
+      nodeSelector:
+        kubernetes.io/hostname: ml-ai-ubuntu-gpu-mi325x8-2048gb-fabric-10   # cluster
+      terminationGracePeriodSeconds: 5          # mooncake_client ignores SIGTERM
+      initContainers:
+        - name: wait-master
+          image: amdenterpriseai/aim-base:2026.42
+          command: ["bash", "-c", "until (exec 3<>/dev/tcp/pd-mooncake-master/50051) 2>/dev/null; do sleep 2; done"]
+      containers:
+        - name: store
+          image: amdenterpriseai/aim-base:2026.42
+          command: ["mooncake_client"]
+          args:
+            - --host=$(POD_IP)
+            - --port=50052
+            - --master_server_address=pd-mooncake-master:50051
+            - --metadata_server=P2PHANDSHAKE
+            - --protocol=rdma
+            - --device_names=mlx5_3             # cluster
+            - --global_segment_size=32GB
+            - --enable_http_server=true
+            - --http_port=9300
+          env:
+            - name: POD_IP
+              valueFrom:
+                fieldRef: { fieldPath: status.podIP }
+          startupProbe:
+            httpGet: { path: /health, port: 9300 }
+            periodSeconds: 5
+            failureThreshold: 60
+          readinessProbe:
+            httpGet: { path: /health, port: 9300 }
+            periodSeconds: 5
+          securityContext:
+            capabilities:
+              add: ["IPC_LOCK"]
+          resources:
+            requests:
+              cpu: "4"
+              memory: 40Gi
+            limits:
+              memory: 40Gi
+              rdma/rail3: 1
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: pd-mooncake-config
+  namespace: kv-cache
+data:
+  rail3.json: |
+    {"mode": "standalone-store", "metadata_server": "P2PHANDSHAKE",
+     "master_server_address": "pd-mooncake-master:50051", "global_segment_size": 0,
+     "local_buffer_size": "4GB", "protocol": "rdma", "device_name": "mlx5_3",
+     "enable_offload": false}
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: pd-store-prefill-gpu
+  namespace: kv-cache
+spec:
+  spec:
+    devices:
+      requests:
+        - name: gpu
+          exactly:
+            deviceClassName: gpu.amd.com
+            allocationMode: ExactCount
+            count: 1
+            selectors:
+              - cel:
+                  # cluster
+                  expression: 'device.attributes["resource.kubernetes.io"].pciBusID == "0000:8b:00.0"'
+---
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: pd-store
+  namespace: kv-cache
+spec:
+  model:
+    uri: hf://Qwen/Qwen3-0.6B
+    name: Qwen/Qwen3-0.6B
+  storageInitializer:
+    enabled: true
+  router:
+    route: {}
+    gateway:
+      refs:
+        - name: ai-gateway
+          namespace: envoy-gateway-system
+    scheduler: {}
+
+  # Decode: as in pd.yaml
+  replicas: 1
+  annotations:
+    k8s.v1.cni.cncf.io/networks: rdma-bench/rdma-rail0     # cluster
+  template:
+    nodeSelector:
+      kubernetes.io/hostname: ml-ai-ubuntu-gpu-mi325x8-2048gb-fabric-10   # cluster
+    initContainers:
+      - name: storage-initializer
+        resources:
+          requests:
+            memory: 512Mi
+          limits:
+            memory: 4Gi
+    containers:
+      - name: main
+        image: amdenterpriseai/aim-base:2026.42
+        command: ["./entrypoint.py"]
+        workingDir: /workspace
+        env:
+          - { name: AIM_MODEL_ID, value: Qwen/Qwen3-0.6B }
+          - { name: AIM_CACHE_PATH, value: /models/aim }
+          - { name: HF_HOME, value: /models/hf }
+          - { name: HF_HUB_CACHE, value: /models/hf/hub }
+          - { name: DO_NOT_TRACK, value: "1" }
+          - { name: AIM_PORT, value: "8001" }
+          - name: AIM_ENGINE_ARGS
+            value: '{"kv-transfer-config": {"kv_connector": "NixlConnector", "kv_role": "kv_both", "kv_connector_extra_config": {"ucx_backend_params": {"split_batch_size": 7}}}}'
+          - name: VLLM_NIXL_SIDE_CHANNEL_HOST
+            valueFrom:
+              fieldRef: { fieldPath: status.podIP }
+          - { name: VLLM_NIXL_SIDE_CHANNEL_PORT, value: "5600" }
+          - { name: UCX_TLS, value: "self,sm,rocm,rc" }
+          - { name: UCX_NET_DEVICES, value: "mlx5_0:1" }   # cluster
+        securityContext:
+          runAsNonRoot: false
+          capabilities:
+            add: ["IPC_LOCK"]
+        resources:
+          requests:
+            cpu: "8"
+            memory: 64Gi
+          limits:
+            memory: 64Gi
+            amd.com/gpu: "1"
+            rdma/rail0: "1"
+        startupProbe:
+          failureThreshold: 360
+          periodSeconds: 10
+          timeoutSeconds: 5
+        readinessProbe:
+          failureThreshold: 3
+          periodSeconds: 5
+          timeoutSeconds: 5
+        livenessProbe:
+          failureThreshold: 6
+          periodSeconds: 10
+          timeoutSeconds: 10
+    volumes:
+      - name: dshm
+        emptyDir: { medium: Memory, sizeLimit: 8Gi }
+
+  # Prefill: pd.yaml's, plus the store connector and rail 3
+  prefill:
+    replicas: 1
+    annotations:
+      k8s.v1.cni.cncf.io/networks: rdma-bench/rdma-rail0, aim-wilanzen-dev/kv-rail3   # cluster
+    template:
+      nodeSelector:
+        kubernetes.io/hostname: ml-ai-ubuntu-gpu-mi325x8-2048gb-fabric-9   # cluster
+      resourceClaims:
+        - name: gpu
+          resourceClaimTemplateName: pd-store-prefill-gpu
+      initContainers:
+        - name: storage-initializer
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 4Gi
+      containers:
+        - name: main
+          image: amdenterpriseai/aim-base:2026.42
+          command: ["./entrypoint.py"]
+          workingDir: /workspace
+          env:
+            - { name: AIM_MODEL_ID, value: Qwen/Qwen3-0.6B }
+            - { name: AIM_CACHE_PATH, value: /models/aim }
+            - { name: HF_HOME, value: /models/hf }
+            - { name: HF_HUB_CACHE, value: /models/hf/hub }
+            - { name: DO_NOT_TRACK, value: "1" }
+            - name: AIM_ENGINE_ARGS             # the scheduler reads the top-level failure policy
+              value: '{"kv-transfer-config": {"kv_connector": "MultiConnector", "kv_role": "kv_both", "kv_load_failure_policy": "recompute", "kv_connector_extra_config": {"connectors": [{"kv_connector": "NixlConnector", "kv_role": "kv_both", "kv_connector_extra_config": {"ucx_backend_params": {"split_batch_size": 7}}}, {"kv_connector": "MooncakeStoreConnector", "kv_role": "kv_both"}]}}}'
+            - name: VLLM_NIXL_SIDE_CHANNEL_HOST
+              valueFrom:
+                fieldRef: { fieldPath: status.podIP }
+            - { name: VLLM_NIXL_SIDE_CHANNEL_PORT, value: "5600" }
+            - { name: UCX_TLS, value: "self,sm,rocm,rc" }
+            - { name: UCX_NET_DEVICES, value: "mlx5_0:1" }   # cluster: NIXL on rail 0
+            - { name: MOONCAKE_CONFIG_PATH, value: /etc/mooncake/rail3.json }   # the store on rail 3
+            - { name: PYTHONHASHSEED, value: "0" }
+            - { name: MC_ENABLE_DEST_DEVICE_AFFINITY, value: "1" }
+          securityContext:
+            runAsNonRoot: false
+            capabilities:
+              add: ["IPC_LOCK"]
+          volumeMounts:
+            - { name: mooncake-config, mountPath: /etc/mooncake, readOnly: true }
+          resources:
+            requests:
+              cpu: "8"
+              memory: 64Gi
+            limits:
+              memory: 64Gi
+              rdma/rail0: "1"
+              rdma/rail3: "1"
+            claims:
+              - name: gpu
+          startupProbe:
+            failureThreshold: 360
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            failureThreshold: 3
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            failureThreshold: 6
+            periodSeconds: 10
+            timeoutSeconds: 10
+      volumes:
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 8Gi }
+        - name: mooncake-config
+          configMap:
+            name: pd-mooncake-config

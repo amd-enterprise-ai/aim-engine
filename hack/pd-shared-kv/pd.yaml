@@ -1,0 +1,184 @@
+# Prefill/decode disaggregation: one KServe LLMInferenceService with spec.prefill,
+# running the AIM image unchanged. Prefill on fabric-9, decode on fabric-10, both
+# on rail 0. Rails don't reach each other, so both pods must use the same rail.
+#
+# spec.prefill makes KServe use its decode and prefill templates and a P/D
+# endpoint picker; router.route and router.gateway.refs add an HTTPRoute on
+# ai-gateway at /kv-cache/pd/v1/completions. The decode pod gets llm-d's routing
+# sidecar on port 8000: it sends the prompt to the prefill pod first, then to its
+# own vLLM on 8001, which pulls the prompt's KV from the prefill GPU over RDMA
+# (NixlConnector, UCX rc_mlx5).
+#
+# The AIM image replaces KServe's vLLM command, so the NIXL and UCX settings that
+# KServe's script would set (VLLM_ADDITIONAL_ARGS, KSERVE_INFER_ROCE) are set
+# here: the connector in AIM_ENGINE_ARGS, UCX in env.
+#
+# The storage initializer stays on: the picker's tokenizer gets the model only
+# through it (AIM downloads the model again itself). KServe's 1Gi default limit
+# OOM-kills the download, hence 4Gi.
+#
+# Values marked "cluster" need changing on another cluster (see README.md).
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaimTemplate
+metadata:
+  name: pd-prefill-gpu
+  namespace: kv-cache
+spec:
+  spec:
+    devices:
+      requests:
+        - name: gpu
+          exactly:
+            deviceClassName: gpu.amd.com
+            allocationMode: ExactCount
+            count: 1
+            selectors:
+              - cel:
+                  # cluster: a GPU on the same NUMA node as rail 0's NIC
+                  expression: 'device.attributes["resource.kubernetes.io"].pciBusID == "0000:8b:00.0"'
+---
+apiVersion: serving.kserve.io/v1alpha2
+kind: LLMInferenceService
+metadata:
+  name: pd
+  namespace: kv-cache
+spec:
+  model:
+    uri: hf://Qwen/Qwen3-0.6B
+    name: Qwen/Qwen3-0.6B
+  storageInitializer:
+    enabled: true
+  router:
+    route: {}
+    gateway:
+      refs:
+        - name: ai-gateway
+          namespace: envoy-gateway-system
+    scheduler: {}
+
+  # Decode
+  replicas: 1
+  annotations:
+    k8s.v1.cni.cncf.io/networks: rdma-bench/rdma-rail0     # cluster
+  template:
+    nodeSelector:
+      kubernetes.io/hostname: ml-ai-ubuntu-gpu-mi325x8-2048gb-fabric-10   # cluster
+    initContainers:
+      - name: storage-initializer
+        resources:
+          requests:
+            memory: 512Mi
+          limits:
+            memory: 4Gi
+    containers:
+      - name: main
+        image: amdenterpriseai/aim-base:2026.42
+        command: ["./entrypoint.py"]
+        workingDir: /workspace
+        env:
+          - { name: AIM_MODEL_ID, value: Qwen/Qwen3-0.6B }
+          - { name: AIM_CACHE_PATH, value: /models/aim }
+          - { name: HF_HOME, value: /models/hf }
+          - { name: HF_HUB_CACHE, value: /models/hf/hub }
+          - { name: DO_NOT_TRACK, value: "1" }
+          - { name: AIM_PORT, value: "8001" }   # the sidecar has 8000; a "port" in AIM_ENGINE_ARGS is overridden
+          - name: AIM_ENGINE_ARGS               # split_batch_size 7 lets UCX use 4 threads: 45 instead of 17 GB/s
+            value: '{"kv-transfer-config": {"kv_connector": "NixlConnector", "kv_role": "kv_both", "kv_connector_extra_config": {"ucx_backend_params": {"split_batch_size": 7}}}}'
+          - name: VLLM_NIXL_SIDE_CHANNEL_HOST
+            valueFrom:
+              fieldRef: { fieldPath: status.podIP }
+          - { name: VLLM_NIXL_SIDE_CHANNEL_PORT, value: "5600" }
+          - { name: UCX_TLS, value: "self,sm,rocm,rc" }
+          - { name: UCX_NET_DEVICES, value: "mlx5_0:1" }   # cluster: rail 0's RDMA device inside the pod
+        securityContext:
+          runAsNonRoot: false
+          capabilities:
+            add: ["IPC_LOCK"]
+        resources:
+          requests:
+            cpu: "8"
+            memory: 64Gi
+          limits:
+            memory: 64Gi
+            amd.com/gpu: "1"
+            rdma/rail0: "1"
+        startupProbe:
+          failureThreshold: 360
+          periodSeconds: 10
+          timeoutSeconds: 5
+        readinessProbe:
+          failureThreshold: 3
+          periodSeconds: 5
+          timeoutSeconds: 5
+        livenessProbe:
+          failureThreshold: 6
+          periodSeconds: 10
+          timeoutSeconds: 10
+    volumes:
+      - name: dshm
+        emptyDir: { medium: Memory, sizeLimit: 8Gi }
+
+  prefill:
+    replicas: 1
+    annotations:
+      k8s.v1.cni.cncf.io/networks: rdma-bench/rdma-rail0   # cluster
+    template:
+      nodeSelector:
+        kubernetes.io/hostname: ml-ai-ubuntu-gpu-mi325x8-2048gb-fabric-9   # cluster
+      resourceClaims:                           # cluster: fabric-9 offers GPUs through DRA only
+        - name: gpu
+          resourceClaimTemplateName: pd-prefill-gpu
+      initContainers:
+        - name: storage-initializer
+          resources:
+            requests:
+              memory: 512Mi
+            limits:
+              memory: 4Gi
+      containers:
+        - name: main
+          image: amdenterpriseai/aim-base:2026.42
+          command: ["./entrypoint.py"]
+          workingDir: /workspace
+          env:
+            - { name: AIM_MODEL_ID, value: Qwen/Qwen3-0.6B }
+            - { name: AIM_CACHE_PATH, value: /models/aim }
+            - { name: HF_HOME, value: /models/hf }
+            - { name: HF_HUB_CACHE, value: /models/hf/hub }
+            - { name: DO_NOT_TRACK, value: "1" }
+            - name: AIM_ENGINE_ARGS
+              value: '{"kv-transfer-config": {"kv_connector": "NixlConnector", "kv_role": "kv_both", "kv_connector_extra_config": {"ucx_backend_params": {"split_batch_size": 7}}}}'
+            - name: VLLM_NIXL_SIDE_CHANNEL_HOST
+              valueFrom:
+                fieldRef: { fieldPath: status.podIP }
+            - { name: VLLM_NIXL_SIDE_CHANNEL_PORT, value: "5600" }
+            - { name: UCX_TLS, value: "self,sm,rocm,rc" }
+            - { name: UCX_NET_DEVICES, value: "mlx5_0:1" }   # cluster
+          securityContext:
+            runAsNonRoot: false
+            capabilities:
+              add: ["IPC_LOCK"]
+          resources:
+            requests:
+              cpu: "8"
+              memory: 64Gi
+            limits:
+              memory: 64Gi
+              rdma/rail0: "1"
+            claims:
+              - name: gpu
+          startupProbe:
+            failureThreshold: 360
+            periodSeconds: 10
+            timeoutSeconds: 5
+          readinessProbe:
+            failureThreshold: 3
+            periodSeconds: 5
+            timeoutSeconds: 5
+          livenessProbe:
+            failureThreshold: 6
+            periodSeconds: 10
+            timeoutSeconds: 10
+      volumes:
+        - name: dshm
+          emptyDir: { medium: Memory, sizeLimit: 8Gi }
