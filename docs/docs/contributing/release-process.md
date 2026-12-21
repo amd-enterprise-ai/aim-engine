@@ -183,8 +183,11 @@ so call it out in the release notes.
 (`DOWNLOADER_LOCK_COOLDOWN`), so a broken or compromised release has time to be
 yanked before it's locked for a cycle. Under the cooldown it lowers any pin
 newer than the window. `uv run --script hack/lock-changes.py OLD NEW` lists
-the version changes between two locks and exits 1 when a package was lowered;
-the refresh uses it to skip rather than downgrade. `make downloader-lock` and
+the version changes between two locks and exits 3 when a package was lowered,
+and 1 or 2 when it or `uv` fails. The workflow runs the upgrade and this
+comparison through `hack/refresh-downloader-lock.sh`, which skips the refresh
+on 3 rather than downgrade, and fails on any other non-zero status.
+`make downloader-lock` and
 `make downloader-lock-check` have no cooldown, so a deliberate edit can take a
 fresh fix and the check doesn't depend on the date.
 

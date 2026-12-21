@@ -81,26 +81,7 @@ jobs:
       - name: Refresh the lock
         id: refresh
         if: steps.release.outputs.branch != ''
-        run: |
-          cp "${LOCK}" "${RUNNER_TEMP}/before.txt"
-          make downloader-lock-upgrade
-          status=0
-          uv run --quiet --script hack/lock-changes.py "${RUNNER_TEMP}/before.txt" "${LOCK}" \
-            > "${RUNNER_TEMP}/changes.md" || status=$?
-          cat "${RUNNER_TEMP}/changes.md"
-          case "${status}" in
-            0) ;;
-            1)
-              lowered=$(grep -F '(lowered)' "${RUNNER_TEMP}/changes.md" | sed 's/^- //; s/ (lowered)$//' | paste -sd ',' -)
-              echo "::notice::Not opening a pull request: the cooldown would lower ${lowered//,/, }. The daily run tries again."
-              exit 0 ;;
-            *) exit "${status}" ;;
-          esac
-          if [[ ! -s "${RUNNER_TEMP}/changes.md" ]]; then
-            echo "::notice::Not opening a pull request: no version in the lock moved. The daily run tries again."
-            exit 0
-          fi
-          echo "changed=true" >> "$GITHUB_OUTPUT"
+        run: hack/refresh-downloader-lock.sh "${RUNNER_TEMP}/changes.md"
 
       - name: Open the draft pull request
         if: steps.refresh.outputs.changed == 'true'

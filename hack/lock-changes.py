@@ -31,11 +31,12 @@ Usage: uv run --script hack/lock-changes.py OLD NEW
 
 Prints a Markdown list item for each package that NEW adds, removes, raises or
 lowers compared with OLD, sorted by name, and nothing when the pins are the
-same. The refresh-downloader-lock workflow puts this list in its pull request,
-and skips the refresh when a package was lowered.
+same. hack/refresh-downloader-lock.sh puts this list in the refresh pull
+request, and skips the refresh when a package was lowered.
 
-Exit status: 0 when no package moved to a lower version; 1 when one did; 2 on
-any error, so a failure is never read as a lowered package.
+Exit status: 0 when no package moved to a lower version; 3 when one did; 2 on
+any error. uv exits 1 or 2 when it can't run the script, so neither a uv
+failure nor an error here is read as a lowered package.
 """
 
 import re
@@ -45,6 +46,7 @@ import traceback
 from packaging.version import Version
 
 PIN = re.compile(r"^([A-Za-z0-9][A-Za-z0-9_.-]*)==([^\s;\\]+)", re.M)
+LOWERED = 3
 
 
 def read_pins(path):
@@ -84,13 +86,13 @@ def main(argv):
     changes = compare_pins(locks[0][1], locks[1][1])
     for change in changes:
         print(format_change(*change))
-    return 1 if any(is_lowered(old_version, new_version) for _, old_version, new_version in changes) else 0
+    return LOWERED if any(is_lowered(old_version, new_version) for _, old_version, new_version in changes) else 0
 
 
 if __name__ == "__main__":
     try:
         sys.exit(main(sys.argv[1:]))
     except Exception:
-        # Exit status 1 means a package was lowered; a crash must not look like one.
+        # Python exits 1 on an uncaught exception; keep every error at 2.
         traceback.print_exc()
         sys.exit(2)

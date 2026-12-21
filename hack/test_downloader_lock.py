@@ -20,16 +20,17 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Tests the scripts that check the artifact downloader's lock.
+"""Tests the scripts that check and refresh the artifact downloader's lock.
 
 No test asks PyPI about a pin. lock-changes.py runs through `uv run --script`,
-as the refresh-downloader-lock workflow runs it, so uv must be on PATH (use
+as refresh-downloader-lock.sh runs it, so uv must be on PATH (use
 `mise exec --`) and may download the script's pinned `packaging`.
 """
 
 import contextlib
 import importlib.util
 import io
+import os
 import shutil
 import subprocess
 import tempfile
@@ -40,6 +41,7 @@ from unittest import mock
 
 HACK = Path(__file__).resolve().parent
 LOCK_CHANGES = HACK / "lock-changes.py"
+REFRESH = HACK / "refresh-downloader-lock.sh"
 
 spec = importlib.util.spec_from_file_location("check_yanked_pins", HACK / "check-yanked-pins.py")
 check_yanked_pins = importlib.util.module_from_spec(spec)
@@ -178,13 +180,13 @@ class LockChangesTest(unittest.TestCase):
             ),
         )
 
-    def test_a_lowered_package_fails_and_is_marked(self):
+    def test_a_lowered_package_exits_3_and_is_marked(self):
         before = uv_lock("filelock==4.5.3", "huggingface-hub==2.7.0", "idna==3.21")
         after = uv_lock("filelock==4.4.1", "huggingface-hub==2.6.0", "idna==3.22")
         self.assertEqual(
             self.lock_changes(before, after),
             (
-                1,
+                3,
                 "- `filelock`: 4.5.3 → 4.4.1 (lowered)\n"
                 "- `huggingface-hub`: 2.7.0 → 2.6.0 (lowered)\n"
                 "- `idna`: 3.21 → 3.22\n",
@@ -194,7 +196,7 @@ class LockChangesTest(unittest.TestCase):
     def test_versions_compare_by_pep_440_not_as_text(self):
         before = uv_lock("python-dateutil==2.9.0.post0", "tqdm==4.9.0")
         self.assertEqual(self.lock_changes(before, uv_lock("python-dateutil==2.9.0.post0", "tqdm==4.10.0"))[0], 0)
-        self.assertEqual(self.lock_changes(before, uv_lock("python-dateutil==2.9.0", "tqdm==4.9.0"))[0], 1)
+        self.assertEqual(self.lock_changes(before, uv_lock("python-dateutil==2.9.0", "tqdm==4.9.0"))[0], 3)
 
     def test_a_lock_without_pins_is_an_error_not_a_downgrade(self):
         self.assertEqual(self.lock_changes(uv_lock(*self.BEFORE), "# empty\n")[0], 2)
@@ -204,6 +206,109 @@ class LockChangesTest(unittest.TestCase):
             new_path = Path(tmp, "new.txt")
             new_path.write_text(uv_lock(*self.BEFORE))
             self.assertEqual(run_lock_changes(Path(tmp, "missing.txt"), new_path)[0], 2)
+
+
+# Stands in for `make downloader-lock-upgrade`: replaces the lock with
+# $FAKE_UPGRADED_LOCK, or deletes it when that is empty.
+FAKE_MAKE = """#!/bin/sh
+[ "$*" = downloader-lock-upgrade ] || { echo "fake make: unexpected arguments $*" >&2; exit 99; }
+if [ -n "$FAKE_UPGRADED_LOCK" ]; then
+  cp "$FAKE_UPGRADED_LOCK" images/artifact-downloader/requirements.txt
+else
+  rm images/artifact-downloader/requirements.txt
+fi
+"""
+
+# Stands in for uv when a test needs uv itself to fail, or lock-changes.py to
+# report a lowered package without listing one.
+FAKE_UV = """#!/bin/sh
+echo "$FAKE_UV_STDERR" >&2
+exit "$FAKE_UV_STATUS"
+"""
+
+
+class RefreshDownloaderLockTest(unittest.TestCase):
+    """Runs hack/refresh-downloader-lock.sh as the refresh-downloader-lock workflow does."""
+
+    BEFORE = uv_lock("filelock==4.5.3", "huggingface-hub==2.7.0", "idna==3.21")
+
+    @classmethod
+    def setUpClass(cls):
+        if shutil.which("uv") is None:
+            raise RuntimeError("uv not found on PATH; run `mise exec -- make test-downloader-lock`")
+
+    def refresh(self, upgraded_lock, fake_uv=None):
+        """Run the script in a checkout whose lock is BEFORE; return (status, stdout, $GITHUB_OUTPUT)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "images" / "artifact-downloader").mkdir(parents=True)
+            (root / "images" / "artifact-downloader" / "requirements.txt").write_text(self.BEFORE)
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            executables = {"make": FAKE_MAKE, **({"uv": FAKE_UV} if fake_uv else {})}
+            for name, text in executables.items():
+                (fake_bin / name).write_text(text)
+                (fake_bin / name).chmod(0o755)
+            upgraded = root / "upgraded.txt"
+            if upgraded_lock is not None:
+                upgraded.write_text(upgraded_lock)
+            github_output = root / "github-output"
+            github_output.touch()
+            env = {
+                **os.environ,
+                "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
+                "FAKE_UPGRADED_LOCK": str(upgraded) if upgraded_lock is not None else "",
+                "GITHUB_OUTPUT": str(github_output),
+                "UV_SYSTEM_CERTS": "1",
+                **(fake_uv or {}),
+            }
+            result = subprocess.run(
+                ["bash", REFRESH, root / "changes.md"], cwd=root, env=env, capture_output=True, text=True
+            )
+            return result.returncode, result.stdout + result.stderr, github_output.read_text()
+
+    def test_raised_versions_are_proposed(self):
+        status, output, github_output = self.refresh(
+            uv_lock("filelock==4.5.3", "huggingface-hub==2.8.0", "idna==3.22")
+        )
+        self.assertEqual((status, github_output), (0, "changed=true\n"), output)
+        self.assertIn("- `huggingface-hub`: 2.7.0 → 2.8.0\n- `idna`: 3.21 → 3.22\n", output)
+
+    def test_no_change_proposes_nothing(self):
+        status, output, github_output = self.refresh(self.BEFORE)
+        self.assertEqual((status, github_output), (0, ""), output)
+        self.assertIn("::notice::Not opening a pull request: no version in the lock moved.", output)
+
+    def test_a_lowered_package_proposes_nothing_and_is_named(self):
+        status, output, github_output = self.refresh(
+            uv_lock("filelock==4.4.1", "huggingface-hub==2.7.0", "idna==3.22")
+        )
+        self.assertEqual((status, github_output), (0, ""), output)
+        self.assertIn("::notice::Not opening a pull request: the cooldown would lower `filelock`: 4.5.3 → 4.4.1.", output)
+
+    def test_a_crash_in_lock_changes_fails(self):
+        status, output, github_output = self.refresh(None)
+        self.assertNotEqual(status, 0, output)
+        self.assertEqual(github_output, "")
+        self.assertIn("::error::Comparing the locks failed with exit status 2", output)
+
+    def test_a_uv_failure_fails(self):
+        for uv_status in ("1", "2"):
+            with self.subTest(uv_status=uv_status):
+                status, output, github_output = self.refresh(
+                    self.BEFORE,
+                    fake_uv={"FAKE_UV_STATUS": uv_status, "FAKE_UV_STDERR": "error: No solution found"},
+                )
+                self.assertNotEqual(status, 0, output)
+                self.assertEqual(github_output, "")
+                self.assertIn(f"::error::Comparing the locks failed with exit status {uv_status}", output)
+                self.assertNotIn("::notice::", output)
+
+    def test_a_lowered_status_without_a_lowered_package_fails(self):
+        status, output, github_output = self.refresh(self.BEFORE, fake_uv={"FAKE_UV_STATUS": "3", "FAKE_UV_STDERR": ""})
+        self.assertNotEqual(status, 0, output)
+        self.assertEqual(github_output, "")
+        self.assertIn("::error::lock-changes.py reported a lowered package but listed none.", output)
 
 
 if __name__ == "__main__":
