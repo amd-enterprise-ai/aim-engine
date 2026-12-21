@@ -434,13 +434,25 @@ kubectl rollout status deployment/aim-engine-controller-manager -n aim-system --
 ```
 
 Without a revision, `helm rollback` returns to the previous revision;
-`helm history` lists the others. If you install the CRDs with kubectl, replace
+`helm history` lists the others. If an upgrade failed and you ran it again, the
+previous revision is the failed attempt, whose manifest has the new version.
+Pass the revision of the version you roll back to instead, for example
+`helm rollback aim-engine 1 -n aim-system`. Look up the `aim-engine-crds`
+revision in its own history: the two releases have separate histories, so the
+numbers can differ. If you install the CRDs with kubectl, replace
 the second command with `kubectl apply --server-side -f crds.yaml`, using the
 `crds.yaml` of the release you roll back to.
 
 The operator chart goes first because its manifest contains a v1alpha2
 `AIMClusterRuntimeConfig`, which v0.2.7's CRDs don't serve: once they are
-back, `helm rollback aim-engine` can't read the current release's manifest.
+back, `helm rollback aim-engine` can't read the manifest of the operator
+release's latest revision. It fails with
+`no matches for kind "AIMClusterRuntimeConfig" in version "aim.eai.amd.com/v1alpha2"`,
+and still adds a `pending-rollback` revision, so `helm rollback aim-engine`
+without a revision would now return to the new version. Apply the CRDs of the
+version you upgraded to again, then run the commands again, passing each
+release's v0.2.7 revision from `helm history`.
+
 v0.2.7 needs the template CRDs and v1alpha1 AIMService, AIMModel and
 AIMClusterModel, so until the CRDs are rolled back its pod exits on
 `no matches for kind "AIMTemplateCache"`, and the rolling update keeps the
@@ -642,6 +654,26 @@ By default, KServe still creates the `OpenTelemetryCollector` `<isvc-name>-predi
 To go back to KServe's collector, remove the provider or set it to `KServe`. AIM Engine passes `spec.autoScaling` to the InferenceService again, and KServe replaces the collector with its own without restarting running pods, as after a [rollback](#rollback).
 
 Both collectors forward only the metrics in `metricNames`. A metric that sets `query` without `metricNames` receives no data; such a service has the condition `PodMetricsForwarded=False` with reason `QueryMetricsNotListed`. List the metrics that each query reads in `metricNames`.
+
+### Registry credentials for image inspection
+
+The operator reads image metadata for `AIMModel` and `AIMClusterModel`, and lists tags for `AIMClusterModelSource`, with the credentials in the resource's `imagePullSecrets` only. Earlier versions also tried the Amazon ECR, Azure Container Registry and Google credential helpers whenever a resource listed `imagePullSecrets`, which could authenticate with the operator pod's cloud identity: workload identity, or the node's instance role or managed identity. See [Model discovery secrets](../guides/private-registries.md#model-discovery-secrets).
+
+Resources that list `imagePullSecrets` for an image in ECR, Azure Container Registry or Google Artifact Registry, and whose pull secret holds no credential for that registry, lose access after the upgrade:
+
+- An `AIMModel` or `AIMClusterModel` reports `AuthValid=False` with reason `ImagePullAuthFailure`. Its discovery Job still runs, because the kubelet pulls it with the node's credentials.
+- An `AIMClusterModelSource` reports `SomeFiltersFailed` or `AllFiltersFailed`. The status message counts the failed filters but doesn't include the registry error.
+
+Resources without `imagePullSecrets`, and inference pods, are not affected. To list the resources to check:
+
+```bash
+kubectl get aimmodels,aimclustermodels -A \
+  -o jsonpath='{range .items[?(@.spec.imagePullSecrets)]}{.kind}{"\t"}{.metadata.namespace}{"\t"}{.metadata.name}{"\t"}{.spec.image}{"\n"}{end}'
+kubectl get aimclustermodelsources \
+  -o jsonpath='{range .items[?(@.spec.imagePullSecrets)]}{.metadata.name}{"\t"}{.spec.registry}{"\n"}{end}'
+```
+
+For each image in ECR (`*.dkr.ecr.*.amazonaws.com`), Azure Container Registry (`*.azurecr.io`) or Artifact Registry (`*-docker.pkg.dev`, `gcr.io`), add a registry credential to the pull secret before you upgrade. ECR authorization tokens expire after 12 hours, so an ECR pull secret needs something that refreshes it, such as the External Secrets Operator `ECRAuthorizationToken` generator.
 
 ## Migration window
 
