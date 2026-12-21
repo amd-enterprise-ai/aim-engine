@@ -88,5 +88,73 @@ class TriggerTest(unittest.TestCase):
         self.assertTrue(all_checks.is_triggered({}, ["a"], "main", "reopened"))
 
 
+def run(run_id, conclusion, path="lint.yml", status="completed"):
+    return {"id": run_id, "path": path, "status": status, "conclusion": conclusion}
+
+
+class GatingRunsTest(unittest.TestCase):
+    def test_skipped_run_does_not_hide_an_earlier_result(self):
+        runs = all_checks.gating_runs([run(1, "failure"), run(2, "skipped")])
+        self.assertEqual(runs["lint.yml"]["id"], 1)
+
+    def test_newest_run_that_did_work_wins(self):
+        runs = all_checks.gating_runs([run(1, "failure"), run(2, "skipped"), run(3, "success")])
+        self.assertEqual(runs["lint.yml"]["id"], 3)
+
+    def test_in_progress_run_is_waited_for(self):
+        runs = all_checks.gating_runs([run(1, "success"), run(2, None, status="in_progress")])
+        self.assertEqual(runs["lint.yml"]["id"], 2)
+
+    def test_workflow_that_only_skips(self):
+        runs = all_checks.gating_runs([run(1, "skipped"), run(2, "skipped")])
+        self.assertEqual(runs["lint.yml"]["id"], 2)
+
+    def test_workflows_are_independent(self):
+        runs = all_checks.gating_runs([run(1, "success", "lint.yml"), run(2, "skipped", "docs.yml")])
+        self.assertEqual({path: r["id"] for path, r in runs.items()}, {"lint.yml": 1, "docs.yml": 2})
+
+
+class ReadyForReviewContractTest(unittest.TestCase):
+    """Pull requests opened by GITHUB_TOKEN start no workflows until marked ready for review."""
+
+    WORKFLOWS = Path(__file__).resolve().parents[1] / "workflows"
+    GATE = "github.event.action != 'ready_for_review' || github.event.pull_request.user.login == 'github-actions[bot]'"
+    STATUS_FUNCTIONS = ("always()", "cancelled()", "failure()")
+
+    def pull_request_workflows(self):
+        for path in sorted(self.WORKFLOWS.iterdir()):
+            if path.suffix not in (".yml", ".yaml"):
+                continue
+            workflow = yaml.safe_load(path.read_text()) or {}
+            filters = all_checks.pull_request_filters(workflow)
+            if filters is not None:
+                yield path.name, filters, workflow.get("jobs", {})
+
+    def test_every_pull_request_workflow_runs_on_ready_for_review(self):
+        for name, filters, _ in self.pull_request_workflows():
+            self.assertIn(
+                "ready_for_review",
+                all_checks.as_list(filters.get("types", all_checks.DEFAULT_PR_TYPES)),
+                f"{name}: add ready_for_review to on.pull_request.types, or pull requests "
+                "opened by GITHUB_TOKEN merge without this workflow running",
+            )
+
+    def test_jobs_skip_ready_for_review_except_on_token_pull_requests(self):
+        for name, _, jobs in self.pull_request_workflows():
+            for job_id, job in jobs.items():
+                condition = str(job.get("if", ""))
+                if name == "all-checks.yml":
+                    self.assertEqual(condition, "", "all-checks must never skip: a skipped required check passes")
+                    continue
+                inherits_skip = job.get("needs") and not any(f in condition for f in self.STATUS_FUNCTIONS)
+                if not inherits_skip:
+                    self.assertIn(
+                        self.GATE,
+                        condition,
+                        f"{name} job {job_id}: its `if` must include the ready_for_review gate, or marking "
+                        "any pull request ready for review reruns it",
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()

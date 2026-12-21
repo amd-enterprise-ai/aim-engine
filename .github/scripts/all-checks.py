@@ -25,8 +25,8 @@
 
 Evaluates the ``on.pull_request`` filters of each workflow in
 ``.github/workflows`` against the pull request's changed files, waits for the
-latest run of every triggered workflow on the head commit, and exits non-zero
-unless all of them pass.
+gating run (see ``gating_runs``) of every triggered workflow on the head
+commit, and exits non-zero unless all of them pass.
 
 Inputs come from the environment: ``GITHUB_REPOSITORY``, ``GITHUB_WORKFLOW_REF``,
 ``PR_NUMBER``, ``HEAD_SHA``, ``BASE_REF``, ``PR_ACTION``, and optionally
@@ -153,17 +153,34 @@ def changed_files(repo, pr_number):
     return gh_api_lines(f"repos/{repo}/pulls/{pr_number}/files?per_page=100", ".[].filename")
 
 
+def gating_runs(runs):
+    """Pick the run that gates each workflow file: its newest run that wasn't skipped, else its newest run.
+
+    Marking a pull request ready for review starts every workflow again, and
+    their jobs skip unless GITHUB_TOKEN opened the pull request. Those skipped
+    runs must not replace the result of the runs that did the work.
+    """
+    newest, newest_not_skipped = {}, {}
+    for run in runs:
+        path = run["path"]
+        if path not in newest or run["id"] > newest[path]["id"]:
+            newest[path] = run
+        if run["conclusion"] != "skipped" and (
+            path not in newest_not_skipped or run["id"] > newest_not_skipped[path]["id"]
+        ):
+            newest_not_skipped[path] = run
+    return {path: newest_not_skipped.get(path, run) for path, run in newest.items()}
+
+
 def latest_runs(repo, head_sha):
-    """Return the newest pull_request run of each workflow file for the head commit."""
-    latest = {}
-    for line in gh_api_lines(
-        f"repos/{repo}/actions/runs?event=pull_request&head_sha={head_sha}&per_page=100",
-        ".workflow_runs[] | @json",
-    ):
-        run = json.loads(line)
-        if run["path"] not in latest or run["id"] > latest[run["path"]]["id"]:
-            latest[run["path"]] = run
-    return latest
+    """Return the gating pull_request run of each workflow file for the head commit."""
+    return gating_runs(
+        json.loads(line)
+        for line in gh_api_lines(
+            f"repos/{repo}/actions/runs?event=pull_request&head_sha={head_sha}&per_page=100",
+            ".workflow_runs[] | @json",
+        )
+    )
 
 
 def describe(run):

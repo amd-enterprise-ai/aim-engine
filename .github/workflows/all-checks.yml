@@ -10,6 +10,10 @@ name: All checks
 # waits for in-progress runs, so both can be re-run at the same time.
 on:
   pull_request:
+    # Unlike the workflows it gates, this job also runs when any other pull
+    # request is marked ready for review: a skipped required check counts as
+    # passing, so skipping it would let a failing pull request merge.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   actions: read

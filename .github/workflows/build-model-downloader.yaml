@@ -4,6 +4,10 @@ name: build-artifact-downloader
 # pushes the downloader for every tag.
 on:
   pull_request:
+    # A pull request opened by GITHUB_TOKEN starts no workflows; marking it
+    # ready for review starts them. Jobs skip ready_for_review on any other
+    # pull request, whose checks already ran.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "images/artifact-downloader/**"
       - ".github/workflows/build-model-downloader.yaml"
@@ -32,6 +36,7 @@ jobs:
   # Kept apart from build so that the tools it downloads never run in the job
   # that holds the Docker Hub push credentials.
   lock-check:
+    if: github.event.action != 'ready_for_review' || github.event.pull_request.user.login == 'github-actions[bot]'
     runs-on: ubuntu-latest
 
     steps:

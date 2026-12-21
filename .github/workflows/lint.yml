@@ -2,6 +2,10 @@ name: Lint
 
 on:
   pull_request:
+    # A pull request opened by GITHUB_TOKEN starts no workflows; marking it
+    # ready for review starts them. Jobs skip ready_for_review on any other
+    # pull request, whose checks already ran.
+    types: [opened, synchronize, reopened, ready_for_review]
 
 permissions:
   contents: read
@@ -14,6 +18,7 @@ env:
 jobs:
   lint:
     name: lint
+    if: github.event.action != 'ready_for_review' || github.event.pull_request.user.login == 'github-actions[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Clone the code

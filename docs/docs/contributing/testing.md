@@ -337,6 +337,8 @@ Pull requests merge on a single required status check, `all-checks` (`.github/wo
 
 Re-running a failed workflow does not re-run `all-checks`. Re-run the **All checks** workflow as well; it waits for in-progress runs, so both can be re-run at the same time.
 
+A pull request opened by a workflow's `GITHUB_TOKEN` starts no workflows, so automated pull requests are opened as drafts: marking one ready for review starts its checks. Every pull request workflow lists `ready_for_review` in `on.pull_request.types`, and its jobs skip that event unless `github-actions[bot]` opened the pull request, so marking your own draft ready doesn't rerun anything. `all-checks` still runs, and ignores those skipped runs in favour of the earlier result on the same commit. `.github/scripts/test_all_checks.py` fails when a pull request workflow is missing either part. When the bot pushes to its pull request again, convert it to a draft and mark it ready once more.
+
 ## Next Steps
 
 - [Development Setup](development-setup.md) — Local environment configuration
