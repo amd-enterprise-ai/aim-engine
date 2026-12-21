@@ -132,6 +132,7 @@ type ClusterProfileSetFetchResult struct {
 }
 
 type ProfileSetObservation struct {
+	runtimeConfig        *aimv1alpha1.AIMRuntimeConfigCommon
 	desiredProfiles      []desiredProfile
 	existingManaged      []managedProfile
 	managedProfiles      aimv1alpha1.ManagedProfileCounts
@@ -147,6 +148,7 @@ func (obs ProfileSetObservation) GetComponentHealth(_ context.Context, _ kuberne
 }
 
 type ClusterProfileSetObservation struct {
+	runtimeConfig        *aimv1alpha1.AIMRuntimeConfigCommon
 	desiredProfiles      []desiredProfile
 	existingManaged      []managedProfile
 	managedProfiles      aimv1alpha1.ManagedProfileCounts
@@ -200,7 +202,7 @@ func (r *ProfileSetReconciler) ComposeState(
 	_ controllerutils.ReconcileContext[*aimv1alpha2.AIMProfileSet],
 	fetch ProfileSetFetchResult,
 ) ProfileSetObservation {
-	obs := ProfileSetObservation{}
+	obs := ProfileSetObservation{runtimeConfig: fetch.runtimeConfig.Value}
 	if fetch.runtimeConfig.Error == nil && fetch.candidates.Error == nil && fetch.managed.Error == nil {
 		var selected []aimprofile.ProfileCopyCandidate
 		req := profileCopyRequest(fetch.set.Spec)
@@ -233,7 +235,7 @@ func (r *ClusterProfileSetReconciler) ComposeState(
 	_ controllerutils.ReconcileContext[*aimv1alpha2.AIMClusterProfileSet],
 	fetch ClusterProfileSetFetchResult,
 ) ClusterProfileSetObservation {
-	obs := ClusterProfileSetObservation{}
+	obs := ClusterProfileSetObservation{runtimeConfig: fetch.runtimeConfig.Value}
 	if fetch.runtimeConfig.Error == nil && fetch.candidates.Error == nil && fetch.managed.Error == nil {
 		var selected []aimprofile.ProfileCopyCandidate
 		req := profileCopyRequest(fetch.set.Spec)
@@ -281,6 +283,18 @@ func (r *ClusterProfileSetReconciler) PlanResources(
 		return controllerutils.PlanResult{}
 	}
 	return planDerivedProfiles(obs.desiredProfiles, obs.existingManaged)
+}
+
+// GetApplyOptions uses the runtime config named default; a profile set has no
+// field to name another one.
+func (r *ProfileSetReconciler) GetApplyOptions(obs ProfileSetObservation) controllerutils.ApplyOptions {
+	return aimruntimeconfig.GetApplyOptions(obs.runtimeConfig)
+}
+
+// GetApplyOptions uses the cluster runtime config named default; a profile set
+// has no field to name another one.
+func (r *ClusterProfileSetReconciler) GetApplyOptions(obs ClusterProfileSetObservation) controllerutils.ApplyOptions {
+	return aimruntimeconfig.GetApplyOptions(obs.runtimeConfig)
 }
 
 // planDerivedProfiles applies the desired profiles and prunes managed profiles
