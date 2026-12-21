@@ -11,6 +11,7 @@ on:
     paths:
       - "images/artifact-downloader/**"
       - ".github/workflows/build-model-downloader.yaml"
+      - "hack/check-yanked-pins.py"
       - "mise.toml"
   workflow_dispatch:
     inputs:

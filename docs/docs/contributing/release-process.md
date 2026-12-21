@@ -110,6 +110,37 @@ Consumers must provision the secret themselves (the branch README has the detail
 make helm-push-oci
 ```
 
+## Artifact Downloader Lock
+
+The artifact downloader image installs its Python packages from a hash-pinned
+lock, `images/artifact-downloader/requirements.txt`, generated from
+`requirements.in` with `uv` (installed by `mise install`). A release ships the
+lock that `main` built and tested during the cycle, so preparing a release
+never changes it:
+
+- `make release-prep` runs `make downloader-lock-check` before it creates the
+  release branch. It stops if the lock is out of date with `requirements.in`,
+  or pins a version that has been yanked on PyPI. Fix the lock on `main`
+  through a pull request, then run `make release-prep` again.
+- The release context's `downloader-lock.diff` shows how the lock moved since
+  the previous release, for the release notes.
+- The release pull request commits only `CHANGELOG.md`. Don't merge a lock
+  change between a release candidate and its final release: the final must
+  ship the packages the candidates were tested with.
+
+Between releases the lock changes only on purpose, for example to take a
+security fix: edit `requirements.in` and run `make downloader-lock`, which
+keeps every other pin. Such a change gets less time on `main` before it ships,
+so call it out in the release notes.
+
+`uv` keeps a version the lock already pins even after it's yanked, so
+`make downloader-lock-check` also asks PyPI about every pin. To move off a
+yanked version, exclude it in `requirements.in` (`name!=1.2.3`, or change its
+`==` pin) and run `make downloader-lock`.
+
+The lock targets use the system CA store (`uv pip compile --system-certs`), so
+they also work behind a TLS-intercepting proxy whose CA is installed there.
+
 ## Third-Party Licenses
 
 Generate license information for all dependencies:

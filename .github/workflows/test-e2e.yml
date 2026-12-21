@@ -92,6 +92,7 @@ jobs:
           set -o pipefail
           make test-artifact-downloader
           make test-upgrade-preflight
+          make test-downloader-lock
           # The operator-start test in cmd/ runs against an envtest control plane.
           KUBEBUILDER_ASSETS="$(make -s envtest)"
           export KUBEBUILDER_ASSETS

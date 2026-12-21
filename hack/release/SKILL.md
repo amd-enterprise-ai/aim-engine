@@ -46,11 +46,10 @@ Run:
 mise exec -- make release-prep VERSION=vX.Y.Z
 ```
 
-This creates branch `release/vX.Y.Z` and generates `.tmp/release-context/`. It also runs `make downloader-lock-upgrade`, which moves the artifact downloader's Python dependencies (`images/artifact-downloader/requirements.txt`) to the newest versions `requirements.in` allows. The refreshed lock stays uncommitted so it ships in the release PR, where CI builds and tests the image with it. The release candidates and the final release are then built from the same lock. `uv` comes from `mise install`.
+This creates branch `release/vX.Y.Z` and generates `.tmp/release-context/`. Before it creates the branch, it runs `make downloader-lock-check` and stops if the artifact downloader's Python lock (`images/artifact-downloader/requirements.txt`) is out of date with `requirements.in` or pins a version that was yanked on PyPI. Tell the user to fix the lock on `main` through a pull request, as the error says, and rerun once it's merged. Release prep never changes the lock: a release ships the lock that `main` built and tested during the cycle. `uv` comes from `mise install`.
 
-Check the `Base:` line in `release-context.md`: it should be the previous release. The script picks the most recent tag reachable from `main`, skipping release candidates and `*int-test` tags. If it picked the wrong one, discard the lock refresh and rerun with the base explicitly:
+Check the `Base:` line in `release-context.md`: it should be the previous release. The script picks the most recent tag reachable from `main`, skipping release candidates and `*int-test` tags. If it picked the wrong one, rerun with the base explicitly:
 ```bash
-git checkout -- images/artifact-downloader/requirements.txt
 git checkout main
 mise exec -- bash hack/release/prep.sh vX.Y.Z vPREVIOUS
 ```
@@ -114,7 +113,7 @@ The user should review the changelog, then commit and push the release branch.
 
 If asked, help with:
 ```bash
-git add CHANGELOG.md images/artifact-downloader/requirements.txt
+git add CHANGELOG.md
 git commit -m "Release notes for vX.Y.Z"
 git push -u origin release/vX.Y.Z
 ```
@@ -129,7 +128,7 @@ git pull
 
 ## Stage 4: Release candidates (optional)
 
-Candidates don't need a `CHANGELOG.md` section. Don't run `make downloader-lock-upgrade` between a candidate and the final release: the final must ship the downloader dependencies the candidates were tested with. Confirm with the user before tagging, then either ask them to use the Run workflow button with `vX.Y.Z-rc1`, or run:
+Candidates don't need a `CHANGELOG.md` section. Don't merge a change to `images/artifact-downloader/requirements.txt` between a candidate and the final release: the final must ship the downloader dependencies the candidates were tested with. Confirm with the user before tagging, then either ask them to use the Run workflow button with `vX.Y.Z-rc1`, or run:
 
 ```bash
 git checkout main

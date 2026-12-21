@@ -1,9 +1,8 @@
 # Direct Python dependencies of the artifact downloader. The image installs
 # requirements.txt, which pins these and everything they pull in, with hashes.
 # After editing this file, run `make downloader-lock`: it adds or adjusts only
-# what the edit requires and keeps every other pin. `make release-prep` runs
-# `make downloader-lock-upgrade`, which moves everything to the newest versions
-# allowed here.
+# what the edit requires and keeps every other pin. `make downloader-lock-upgrade`
+# moves everything to the newest versions allowed here.
 
 # Pulls in hf_xet with the version range it supports.
 huggingface_hub>=2.6.0,<3

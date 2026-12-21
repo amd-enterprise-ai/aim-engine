@@ -17,10 +17,11 @@
 #   workflows.diff      - CI workflow changes (.github/workflows/)
 #   docs.diff           - Documentation changes (docs/) - diffstat only
 #   tests.diff          - Test changes (tests/) - diffstat only
-#   downloader-lock.diff - Artifact-downloader lock refresh (make downloader-lock-upgrade)
+#   downloader-lock.diff - Artifact-downloader lock changes (images/artifact-downloader/requirements.txt)
 #
-# Also refreshes images/artifact-downloader/requirements.txt and leaves it
-# uncommitted for the release PR.
+# Stops before creating the branch if the artifact-downloader lock fails
+# make downloader-lock-check. It never changes the lock: a release ships the
+# lock main built and tested.
 #
 # base-ref defaults to the most recent release tag reachable from HEAD,
 # skipping release candidates and *int-test tags.
@@ -70,7 +71,21 @@ if [[ -n "$(git status --porcelain)" ]]; then
 fi
 
 if ! command -v uv >/dev/null 2>&1; then
-    echo "ERROR: uv not found; it refreshes the artifact-downloader lock. Run 'mise install' and use 'mise exec -- make release-prep'."
+    echo "ERROR: uv not found; it checks the artifact-downloader lock. Run 'mise install' and use 'mise exec -- make release-prep'."
+    exit 1
+fi
+
+# --- Check the artifact-downloader lock ---
+# The release ships the lock main tested, so a lock that no longer resolves,
+# for example because a pinned version was yanked, is fixed on main first.
+
+DOWNLOADER_LOCK="images/artifact-downloader/requirements.txt"
+echo "Checking ${DOWNLOADER_LOCK}..."
+if ! make downloader-lock-check; then
+    echo "ERROR: ${DOWNLOADER_LOCK} failed make downloader-lock-check (see above)."
+    echo "Fix it on main through a pull request as the message above says, then rerun:"
+    echo "  mise exec -- make release-prep VERSION=${VERSION}"
+    echo "If PyPI couldn't be reached, just rerun."
     exit 1
 fi
 
@@ -87,20 +102,6 @@ else
     git checkout -b "$BRANCH"
 fi
 
-# --- Refresh the artifact-downloader lock ---
-# Every release picks up current Python dependencies for the downloader image.
-# The refreshed lock is left uncommitted so it lands in the release PR, where
-# CI builds and tests the image with it before the RC and final tags.
-
-DOWNLOADER_LOCK="images/artifact-downloader/requirements.txt"
-echo "Refreshing ${DOWNLOADER_LOCK}..."
-if ! make downloader-lock-upgrade; then
-    echo "ERROR: refreshing ${DOWNLOADER_LOCK} failed (see above). You are on ${BRANCH}."
-    echo "To retry: git checkout main && mise exec -- make release-prep VERSION=${VERSION}"
-    exit 1
-fi
-git diff -- "$DOWNLOADER_LOCK" > "$OUT_DIR/downloader-lock.diff"
-
 # --- Generate detail diffs ---
 
 RANGE="${BASE}..HEAD"
@@ -112,6 +113,7 @@ git diff "$RANGE" -- config/helm/               > "$OUT_DIR/helm.diff" 2>/dev/nu
 git diff "$RANGE" -- .github/workflows/         > "$OUT_DIR/workflows.diff" 2>/dev/null || true
 git diff --stat "$RANGE" -- docs/               > "$OUT_DIR/docs.diff" 2>/dev/null || true
 git diff --stat "$RANGE" -- tests/              > "$OUT_DIR/tests.diff" 2>/dev/null || true
+git diff "$RANGE" -- "$DOWNLOADER_LOCK"         > "$OUT_DIR/downloader-lock.diff" 2>/dev/null || true
 
 # --- Generate summary ---
 
@@ -154,7 +156,7 @@ Only read a file if the diffstat shows relevant changes in that area.
 | \`workflows.diff\` | $(non_empty workflows.diff) | full diff | CI workflow changes (.github/workflows/) |
 | \`docs.diff\` | $(non_empty docs.diff) | diffstat | Documentation changes (docs/) |
 | \`tests.diff\` | $(non_empty tests.diff) | diffstat | Test changes (tests/) |
-| \`downloader-lock.diff\` | $(non_empty downloader-lock.diff) | full diff | Uncommitted artifact-downloader lock refresh (${DOWNLOADER_LOCK}) |
+| \`downloader-lock.diff\` | $(non_empty downloader-lock.diff) | full diff | Artifact-downloader lock changes (${DOWNLOADER_LOCK}) |
 
 All files are in \`.tmp/release-context/\`.
 EOF
@@ -179,5 +181,5 @@ echo "Examples:"
 echo "  Cursor:     \"Generate release notes for ${VERSION}\""
 echo "  Claude CLI: claude \"Follow hack/release/SKILL.md to generate release notes for ${VERSION}\""
 echo ""
-echo "Then: review CHANGELOG.md, commit it with ${DOWNLOADER_LOCK}, push, PR ${BRANCH} → main"
+echo "Then: review CHANGELOG.md, commit it, push, PR ${BRANCH} → main"
 echo "After merge: git checkout main && make release VERSION=${VERSION}"
