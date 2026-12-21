@@ -674,6 +674,69 @@ kubectl get aimclustermodelsources \
 ```
 
 For each image in ECR (`*.dkr.ecr.*.amazonaws.com`), Azure Container Registry (`*.azurecr.io`) or Artifact Registry (`*-docker.pkg.dev`, `gcr.io`), add a registry credential to the pull secret before you upgrade. ECR authorization tokens expire after 12 hours, so an ECR pull secret needs something that refreshes it, such as the External Secrets Operator `ECRAuthorizationToken` generator.
+### Host memory floor of discovered profiles
+
+AIM images can declare the host memory a profile needs with `metadata.min_host_memory_gi` in their profile YAML, and discovered profiles carry it as `spec.minHostMemory` (see [Host memory floor](../concepts/profiles.md#host-memory-floor)). Upgrading the operator does not change profiles discovered from images that make no declaration. If the cluster discovered a declaring image under an earlier release, the floor is applied by the first reconcile of its `AIMModel` or `AIMClusterModel` after the upgrade, because profiles are rebuilt from the stored discovery results.
+
+When a profile gains a floor:
+
+- Its generated memory request rises to the floor, and its generated memory limit to the floor plus the `/dev/shm` size. The predictors of the services that use it restart with the larger values. A `ResourceQuota` on `requests.memory` or `limits.memory` can refuse the new pods.
+- If no matching node has that much allocatable memory, the profile reports `NotAvailable`. Services stay bound to it, and its `AIMProfileCache` stays `Ready`, so the predictors keep their model cache. A service whose `spec.resources` fit a node keeps running. A service without a fitting `spec.resources` gets a new predictor pod with the larger request, which cannot be scheduled; setting memory in its `spec.resources` lets it recover.
+
+Before you upgrade, find the discovery results that declare a floor:
+
+```bash
+kubectl get configmaps -A -o json | jq -r '.items[] | .metadata as $m | (.data // {}) | to_entries[]
+  | select((.key | startswith("profiles.")) and (.value | test("min_host_memory_gi")))
+  | "\($m.namespace)/\($m.name) \(.key)"'
+```
+
+To keep a service's current memory, set both `requests.memory` and `limits.memory` in its `spec.resources` before you upgrade. Service values win over the floor, so the predictor keeps its memory. Setting only the request keeps the limit that the floor raises. Such a service reports `HostMemoryFloorMet=False` while its limit is below the floor plus `/dev/shm`.
+
+After the upgrade, list the profiles that have a floor and their status:
+
+```bash
+kubectl get aimprofiles.aim.eai.amd.com,aimclusterprofiles.aim.eai.amd.com -A -o json | jq -r '.items[]
+  | select(.spec.minHostMemory)
+  | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name) minHostMemory=\(.spec.minHostMemory) status=\(.status.status)"'
+```
+
+### Explicit limits of EPYC profiles
+
+An EPYC profile (`acceleratorType: cpu` with an `acceleratorModel` starting with `EPYC`) that sets a memory or CPU limit in its `spec.resources` without the matching request resolves differently after the upgrade, so that its pods keep Guaranteed QoS (see [Host memory floor](../concepts/profiles.md#host-memory-floor)):
+
+- **Memory.** Earlier releases replaced the explicit limit with the generated value, twice `VLLM_CPU_KVCACHE_SPACE`, as both request and limit. The explicit limit is now kept and is also the request.
+- **CPU.** Earlier releases requested the `acceleratorCount` when the explicit limit was above it. The explicit limit is now also the request.
+
+The profile's `status.resources` changes on its first reconcile after the upgrade, and the predictors of the services that use it restart with the new values. If the new request exceeds every matching node's allocatable memory or CPU, the profile reports `NotAvailable`. A `ResourceQuota` can refuse the new pods. Profiles that set both the request and the limit, or neither, are unchanged, and so are other CPU profiles.
+
+Before you upgrade, find the affected profiles:
+
+```bash
+kubectl get aimprofiles.aim.eai.amd.com,aimclusterprofiles.aim.eai.amd.com -A -o json | jq -r '.items[]
+  | select(.spec.acceleratorType == "cpu" and ((.spec.acceleratorModel // "") | startswith("EPYC")))
+  | (.spec.resources // {}) as $r
+  | [("memory", "cpu") | select(($r.limits // {})[.] != null and ($r.requests // {})[.] == null)] as $keys
+  | select($keys | length > 0)
+  | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name) limits without requests: \($keys | join(","))"'
+```
+
+To keep a profile's current values, set the request next to the limit in its `spec.resources` before you upgrade. For memory, an earlier release applies neither value unless the request is set, so set both to the values in the profile's `status.resources`.
+
+### Caches of NotAvailable profiles
+
+The `AIMProfileCache` of a profile that no node fits, by accelerator labels or resources, now becomes `Ready` once its artifacts are, with `ProfileReady=False / HardwareNotAvailable`. Earlier releases kept such a cache `NotAvailable`. This applies to every such profile, with or without a host memory floor. After the upgrade:
+
+- A service whose `spec.resources` fit a node, and that waited at `ProfileCacheNotReady`, creates its InferenceService and starts predictor pods, which take accelerators.
+- Predictors that kept running after their profile turned `NotAvailable` had lost the model cache mount. The profile's ServingRuntime mounts it again, so they restart once.
+
+To find these caches after the upgrade:
+
+```bash
+kubectl get aimprofilecaches.aim.eai.amd.com -A -o json | jq -r '.items[]
+  | select(any(.status.conditions[]?; .type == "ProfileReady" and .reason == "HardwareNotAvailable"))
+  | "\(.metadata.namespace)/\(.metadata.name) profile=\(.spec.profileName) status=\(.status.status)"'
+```
 
 ## Migration window
 

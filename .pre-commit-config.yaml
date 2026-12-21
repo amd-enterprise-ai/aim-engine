@@ -1,3 +1,8 @@
+# Hooks run at commit only, unless they set their own stages. A hook without
+# stages would otherwise run at every installed hook type, including pre-push,
+# which branch-name-check needs.
+default_stages: [pre-commit]
+
 repos:
 - repo: local
   hooks:
