@@ -339,6 +339,8 @@ Re-running a failed workflow does not re-run `all-checks`. Re-run the **All chec
 
 A pull request opened by a workflow's `GITHUB_TOKEN` starts no workflows, so automated pull requests are opened as drafts: marking one ready for review starts its checks. Every pull request workflow lists `ready_for_review` in `on.pull_request.types`, and its jobs skip that event unless `github-actions[bot]` opened the pull request, so marking your own draft ready doesn't rerun anything. `all-checks` still runs, and ignores those skipped runs in favour of the earlier result on the same commit. `.github/scripts/test_all_checks.py` fails when a pull request workflow is missing either part. When the bot pushes to its pull request again, convert it to a draft and mark it ready once more.
 
+GitHub's runs API doesn't say which pull request action started a run, so when a workflow's only runs on the head commit were skipped, `all-checks` counts the newest one as passing. If GitHub never starts a triggered workflow for a commit, `all-checks` fails once it has waited for the run to start, but converting the pull request to a draft and marking it ready for review again gives that workflow a skipped run, which passes. Before merging a pull request that was marked ready for review, check the **All checks** run summary: a workflow listed as `skipped` ran none of its jobs on the head commit. Only `build-aim-dummy` skips its jobs on purpose, unless the `ACTIVATE_AIM_DUMMY_WORKFLOW` repository variable is `true`. For any other workflow, start it again by closing and reopening the pull request, or by pushing a commit, and merge once it passes.
+
 ## Next Steps
 
 - [Development Setup](development-setup.md) — Local environment configuration

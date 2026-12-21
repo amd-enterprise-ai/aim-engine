@@ -159,6 +159,13 @@ def gating_runs(runs):
     Marking a pull request ready for review starts every workflow again, and
     their jobs skip unless GITHUB_TOKEN opened the pull request. Those skipped
     runs must not replace the result of the runs that did the work.
+
+    The runs API doesn't say which pull request action created a run, so a
+    workflow whose only runs were skipped is gated by a skipped run, which
+    passes. If GitHub never started a workflow's run for the head commit,
+    converting the pull request to a draft and back gives it such a run, and
+    the gate no longer times out on it. The "Continuous Integration" section of
+    docs/docs/contributing/testing.md says how to catch this before merging.
     """
     newest, newest_not_skipped = {}, {}
     for run in runs:
