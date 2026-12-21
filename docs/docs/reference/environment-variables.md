@@ -42,6 +42,16 @@ These are set automatically by the operator on download jobs. To override one, o
 | `TMPDIR` | `/tmp/` | Temporary directory for downloads. |
 | `HF_HOME` | `/tmp/.hf` | HuggingFace cache directory. |
 
+### Image Defaults
+
+The artifact downloader image sets these itself, so download jobs get them without the operator setting them. `spec.caching.env` overrides them like the variables above.
+
+| Variable | Default | Description |
+|----------|---------|-------------|
+| `HF_HUB_DISABLE_UPDATE_CHECK` | `1` | Stops the `hf` CLI from checking PyPI for a newer `huggingface_hub` each time it starts. |
+| `HF_HUB_DISABLE_TELEMETRY` | `1` | Turns off Hugging Face telemetry, including the download reports that hf_xet sends to the Xet servers. The `hf` CLI still fetches its list of AI agent harnesses from `HF_ENDPOINT` when it starts. |
+| `NO_COLOR` | `1` | Stops the `hf` CLI from colouring its output. The operator copies its error lines into `AIMArtifact` condition messages. |
+
 ### Download Protocols
 
 The `AIM_DOWNLOADER_PROTOCOL` variable accepts a comma-separated list of:
