@@ -19,7 +19,10 @@ before=$(mktemp)
 trap 'rm -f "${before}"' EXIT
 
 cp "${lock}" "${before}"
-make downloader-lock-upgrade
+if ! make downloader-lock-upgrade; then
+  echo "::error::make downloader-lock-upgrade failed; see the output above. If uv says a package was filtered by exclude-newer, an == pin or >= floor in requirements.in matches only uploads newer than DOWNLOADER_LOCK_COOLDOWN, and the daily run succeeds once they're older."
+  exit 1
+fi
 status=0
 uv run --quiet --script "$(dirname "$0")/lock-changes.py" "${before}" "${lock}" > "${changes}" || status=$?
 cat "${changes}"

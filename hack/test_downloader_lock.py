@@ -209,9 +209,14 @@ class LockChangesTest(unittest.TestCase):
 
 
 # Stands in for `make downloader-lock-upgrade`: replaces the lock with
-# $FAKE_UPGRADED_LOCK, or deletes it when that is empty.
+# $FAKE_UPGRADED_LOCK, or deletes it when that is empty. With $FAKE_MAKE_ERROR
+# set, prints it and fails as make does when uv can't resolve.
 FAKE_MAKE = """#!/bin/sh
 [ "$*" = downloader-lock-upgrade ] || { echo "fake make: unexpected arguments $*" >&2; exit 99; }
+if [ -n "$FAKE_MAKE_ERROR" ]; then
+  echo "$FAKE_MAKE_ERROR" >&2
+  exit 2
+fi
 if [ -n "$FAKE_UPGRADED_LOCK" ]; then
   cp "$FAKE_UPGRADED_LOCK" images/artifact-downloader/requirements.txt
 else
@@ -237,7 +242,7 @@ class RefreshDownloaderLockTest(unittest.TestCase):
         if shutil.which("uv") is None:
             raise RuntimeError("uv not found on PATH; run `mise exec -- make test-downloader-lock`")
 
-    def refresh(self, upgraded_lock, fake_uv=None):
+    def refresh(self, upgraded_lock, fake_uv=None, make_error=""):
         """Run the script in a checkout whose lock is BEFORE; return (status, stdout, $GITHUB_OUTPUT)."""
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -258,6 +263,7 @@ class RefreshDownloaderLockTest(unittest.TestCase):
                 **os.environ,
                 "PATH": f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
                 "FAKE_UPGRADED_LOCK": str(upgraded) if upgraded_lock is not None else "",
+                "FAKE_MAKE_ERROR": make_error,
                 "GITHUB_OUTPUT": str(github_output),
                 "UV_SYSTEM_CERTS": "1",
                 **(fake_uv or {}),
@@ -285,6 +291,17 @@ class RefreshDownloaderLockTest(unittest.TestCase):
         )
         self.assertEqual((status, github_output), (0, ""), output)
         self.assertIn("::notice::Not opening a pull request: the cooldown would lower `filelock`: 4.5.3 → 4.4.1.", output)
+
+    def test_a_failed_upgrade_fails_and_names_the_cooldown(self):
+        status, output, github_output = self.refresh(
+            self.BEFORE,
+            make_error="hint: `huggingface-hub` was filtered by `exclude-newer` to only include packages uploaded before ...",
+        )
+        self.assertNotEqual(status, 0, output)
+        self.assertEqual(github_output, "")
+        self.assertIn("::error::make downloader-lock-upgrade failed; see the output above.", output)
+        self.assertIn("newer than DOWNLOADER_LOCK_COOLDOWN", output)
+        self.assertNotIn("Comparing the locks", output)
 
     def test_a_crash_in_lock_changes_fails(self):
         status, output, github_output = self.refresh(None)

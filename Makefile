@@ -201,7 +201,9 @@ downloader-lock: ## Update the artifact-downloader Python lock (requirements.txt
 # downloader-lock-upgrade skips files uploaded within this window, so a broken
 # or compromised release has time to be yanked before it's locked for a release
 # cycle. Takes any uv --exclude-newer value, such as "3 days" or 2026-12-01.
-# Under a cooldown, --upgrade lowers a pin newer than the window.
+# Under a cooldown, --upgrade lowers a pin newer than the window. An == pin or
+# >= floor in requirements.in that only newer uploads satisfy can't resolve, so
+# the upgrade fails until those uploads are older than the window.
 DOWNLOADER_LOCK_COOLDOWN ?= 7 days
 
 .PHONY: downloader-lock-upgrade

@@ -194,7 +194,13 @@ so call it out in the release notes.
 `requirements.in` allows, but skips files uploaded in the last 7 days
 (`DOWNLOADER_LOCK_COOLDOWN`), so a broken or compromised release has time to be
 yanked before it's locked for a cycle. Under the cooldown it lowers any pin
-newer than the window. `uv run --script hack/lock-changes.py OLD NEW` lists
+newer than the window. It fails when an `==` pin or `>=` floor in
+`requirements.in` is satisfied only by uploads newer than the window, for
+example after a deliberate edit took a fresh fix: `uv` reports the package as
+filtered by `exclude-newer`. The refresh then fails every day, with an error
+that names this cause, until those uploads are older than the window. Nothing
+needs changing; the next run after that succeeds.
+`uv run --script hack/lock-changes.py OLD NEW` lists
 the version changes between two locks and exits 3 when a package was lowered,
 and 1 or 2 when it or `uv` fails. The workflow runs the upgrade and this
 comparison through `hack/refresh-downloader-lock.sh`, which skips the refresh
