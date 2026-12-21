@@ -76,8 +76,8 @@ func TestClusterModelSourceFetch_GetComponentHealth_AllSuccess(t *testing.T) {
 
 	health := fetch.GetComponentHealth()
 
-	if len(health) != 2 {
-		t.Fatalf("expected 2 health components, got %d", len(health))
+	if len(health) != 3 {
+		t.Fatalf("expected 3 health components, got %d", len(health))
 	}
 
 	// Check ExistingModels health
@@ -96,6 +96,34 @@ func TestClusterModelSourceFetch_GetComponentHealth_AllSuccess(t *testing.T) {
 	}
 	if filterHealth.State != constants.AIMStatusReady {
 		t.Errorf("expected state Ready, got %v", filterHealth.State)
+	}
+
+	runtimeConfigHealth := health[2]
+	if runtimeConfigHealth.Component != "RuntimeConfig" || len(runtimeConfigHealth.Errors) != 0 {
+		t.Errorf("runtime config health = %+v, want no errors when the default config is absent", runtimeConfigHealth)
+	}
+}
+
+func TestClusterModelSourceFetch_GetComponentHealth_RuntimeConfigError(t *testing.T) {
+	fetch := ClusterModelSourceFetch{
+		source: &aimv1alpha1.AIMClusterModelSource{
+			ObjectMeta: metav1.ObjectMeta{Name: testSourceName},
+		},
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{},
+		},
+		runtimeConfig: controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]{
+			Error: errors.New("cache not synced"),
+		},
+	}
+
+	health := fetch.GetComponentHealth()
+
+	if len(health) != 3 {
+		t.Fatalf("expected 3 health components, got %d", len(health))
+	}
+	if health[2].Component != "RuntimeConfig" || len(health[2].Errors) != 1 {
+		t.Fatalf("runtime config health = %+v, want the fetch error so models are not applied without their labels", health[2])
 	}
 }
 
@@ -682,6 +710,54 @@ func TestClusterModelSource_DiscoveredImageCreatesV1Alpha2ClusterModel(t *testin
 	}
 	if _, ok := plan.GetToApply()[0].(*aimv1alpha2.AIMClusterModel); !ok {
 		t.Fatalf("applied object = %T, want v1alpha2 AIMClusterModel", plan.GetToApply()[0])
+	}
+}
+
+func TestClusterModelSource_PropagatesLabelsToClusterModels(t *testing.T) {
+	t.Parallel()
+
+	source := &aimv1alpha1.AIMClusterModelSource{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "models",
+			Labels: map[string]string{"example.com/team": "inference"},
+		},
+		Spec: aimv1alpha1.AIMClusterModelSourceSpec{
+			Images: []string{"amdenterpriseai/aim-qwen-qwen3-32b:0.8.4"},
+			Models: []aimv1alpha1.AIMClusterModelSourceModel{{ModelID: "Qwen/Qwen3.5-0.8B"}},
+		},
+	}
+	runtimeConfig := &aimv1alpha1.AIMRuntimeConfigCommon{}
+	runtimeConfig.LabelPropagation = &aimv1alpha1.AIMRuntimeConfigLabelPropagationSpec{
+		Enabled: true,
+		Match:   []string{"example.com/team"},
+	}
+	reconciler := &ClusterModelSourceReconciler{}
+	rc := controllerutils.ReconcileContext[*aimv1alpha1.AIMClusterModelSource]{Object: source}
+	obs := reconciler.ComposeState(context.Background(), rc, ClusterModelSourceFetch{
+		source: source,
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{},
+		},
+		runtimeConfig: controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]{Value: runtimeConfig},
+		filterResults: []FilterResult{{
+			Images: []RegistryImage{{
+				Registry:   "docker.io",
+				Repository: "amdenterpriseai/aim-qwen-qwen3-32b",
+				Tag:        "0.8.4",
+			}},
+		}},
+	})
+	plan := reconciler.PlanResources(context.Background(), rc, obs)
+	controllerutils.PropagateLabelsForResult(source, &plan, reconciler.GetApplyOptions(obs).LabelPropagation)
+
+	applied := plan.GetToApply()
+	if len(applied) != 2 {
+		t.Fatalf("len(toApply) = %d, want the discovered and the declared model", len(applied))
+	}
+	for _, obj := range applied {
+		if got := obj.GetLabels()["example.com/team"]; got != "inference" {
+			t.Fatalf("model %s label example.com/team = %q, want inference", obj.GetName(), got)
+		}
 	}
 }
 
