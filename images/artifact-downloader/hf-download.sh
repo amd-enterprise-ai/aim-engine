@@ -26,6 +26,7 @@ set -eu
 URL="$1"
 TARGET_DIR="$2"
 MODEL_PATH="${URL#hf://}"
+applied_protocol=""
 
 # ── Status patching helper ──────────────────────────────────
 patch_download_status() {
@@ -39,25 +40,25 @@ patch_download_status() {
 }
 
 # ── Apply protocol env vars ─────────────────────────────────
+# huggingface_hub 2.x has no hf_transfer downloader, so HF_TRANSFER downloads
+# over plain HTTP like HTTP. It reads HF_HUB_ENABLE_HF_TRANSFER only to print a
+# deprecation warning, so the variable is unset. applied_protocol names the
+# protocol for simulation mode.
 apply_protocol() {
     case "$1" in
         XET)
             export HF_HUB_DISABLE_XET=0
-            export HF_HUB_ENABLE_HF_TRANSFER=0
             ;;
-        HF_TRANSFER)
+        HF_TRANSFER|HTTP)
             export HF_HUB_DISABLE_XET=1
-            export HF_HUB_ENABLE_HF_TRANSFER=1
-            ;;
-        HTTP)
-            export HF_HUB_DISABLE_XET=1
-            export HF_HUB_ENABLE_HF_TRANSFER=0
             ;;
         *)
             echo "WARNING: Unknown protocol '$1'" >&2
             return 1
             ;;
     esac
+    unset HF_HUB_ENABLE_HF_TRANSFER
+    applied_protocol="$1"
 }
 
 # ── Clean incomplete files (between protocol switches) ──────
@@ -114,7 +115,7 @@ build_filter_args() {
 
 # ── Download + verify ───────────────────────────────────────
 do_hf_download() {
-    echo "Environment: HF_HUB_DISABLE_XET=${HF_HUB_DISABLE_XET:-unset} HF_HUB_ENABLE_HF_TRANSFER=${HF_HUB_ENABLE_HF_TRANSFER:-unset}"
+    echo "Environment: HF_HUB_DISABLE_XET=${HF_HUB_DISABLE_XET:-unset}"
     echo "Download filter: include=[${AIM_HF_INCLUDE:-}] exclude=[${AIM_HF_EXCLUDE:-}]"
     FILTER_ARGS=$(build_filter_args)
 
@@ -124,13 +125,15 @@ do_hf_download() {
     # bypass the code path the original bug lived in, making the test
     # unable to catch a regression of that bug.
     if [ -n "${AIM_DEBUG_SIMULATE_HF_DOWNLOAD:-}" ]; then
-        _current_proto="${HF_HUB_DISABLE_XET:-0}:${HF_HUB_ENABLE_HF_TRANSFER:-0}"
-        case "$_current_proto" in
-            0:0) _proto_name="XET" ;;
-            1:1) _proto_name="HF_TRANSFER" ;;
-            1:0) _proto_name="HTTP" ;;
-            *)   _proto_name="UNKNOWN" ;;
-        esac
+        _proto_name="${applied_protocol:-}"
+        if [ -z "$_proto_name" ]; then
+            # The single-attempt mode applies no protocol.
+            case "${HF_HUB_DISABLE_XET:-0}" in
+                0) _proto_name="XET" ;;
+                1) _proto_name="HTTP" ;;
+                *) _proto_name="UNKNOWN" ;;
+            esac
+        fi
         hf() {
             _fail_protos="${AIM_DEBUG_SIMULATE_HF_FAIL_PROTOCOLS:-}"
             _hang_protos="${AIM_DEBUG_SIMULATE_HF_HANG_PROTOCOLS:-}"

@@ -96,6 +96,48 @@ class HfDownloadTests(unittest.TestCase):
                 self.assertIn("[SIMULATE] Download SUCCEEDING", result.stdout)
                 self.assertTrue((self.roots["target"] / "simulated_data").is_file())
 
+    def test_falls_back_through_each_protocol_by_name(self):
+        result = self.run_download(
+            AIM_DOWNLOADER_PROTOCOL="XET,HF_TRANSFER,HTTP",
+            AIM_DEBUG_SIMULATE_HF_FAIL_PROTOCOLS="XET,HF_TRANSFER",
+        )
+
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        simulated = [line for line in result.stdout.splitlines() if line.startswith("[SIMULATE]")]
+        self.assertEqual(simulated, [
+            "[SIMULATE] Download FAILING for protocol XET (rc=137)",
+            "[SIMULATE] Download FAILING for protocol HF_TRANSFER (rc=137)",
+            "[SIMULATE] Download SUCCEEDING for protocol HTTP",
+        ])
+        self.assertIn("SUCCESS: HTTP (attempt 3/3)", result.stdout)
+
+    def test_passes_hf_only_the_xet_switch(self):
+        fake_bin = self.root / "bin"
+        fake_bin.mkdir()
+        calls = self.root / "hf-calls.log"
+        hf = fake_bin / "hf"
+        hf.write_text(
+            "#!/bin/sh\n"
+            f'echo "HF_HUB_DISABLE_XET=${{HF_HUB_DISABLE_XET-unset}}'
+            f' HF_HUB_ENABLE_HF_TRANSFER=${{HF_HUB_ENABLE_HF_TRANSFER-unset}}" >> "{calls}"\n'
+            "exit 1\n"
+        )
+        hf.chmod(0o755)
+
+        result = self.run_download(
+            PATH=f"{fake_bin}{os.pathsep}{os.environ['PATH']}",
+            AIM_DEBUG_SIMULATE_HF_DOWNLOAD="",
+            AIM_DOWNLOADER_PROTOCOL="XET,HF_TRANSFER,HTTP",
+            HF_HUB_ENABLE_HF_TRANSFER="1",
+        )
+
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertEqual(calls.read_text().splitlines(), [
+            "HF_HUB_DISABLE_XET=0 HF_HUB_ENABLE_HF_TRANSFER=unset",
+            "HF_HUB_DISABLE_XET=1 HF_HUB_ENABLE_HF_TRANSFER=unset",
+            "HF_HUB_DISABLE_XET=1 HF_HUB_ENABLE_HF_TRANSFER=unset",
+        ])
+
 
 if __name__ == "__main__":
     unittest.main()

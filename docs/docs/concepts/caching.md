@@ -317,7 +317,7 @@ kubectl get aimart my-model -o yaml
 ### How protocol switching works
 
 1. The downloader iterates through the protocol sequence left to right.
-2. For each protocol, the appropriate HuggingFace environment variables are set (`HF_HUB_DISABLE_XET`, `HF_HUB_ENABLE_HF_TRANSFER`).
+2. For each protocol, the downloader sets `HF_HUB_DISABLE_XET`: `0` for `XET`, `1` for `HF_TRANSFER` and `HTTP`. It removes `HF_HUB_ENABLE_HF_TRANSFER`, which `huggingface_hub` 2.x no longer uses.
 3. If a protocol fails, any `.incomplete` files are cleaned before switching to the next protocol.
 4. Already-completed files are skipped regardless of protocol (metadata-based).
 5. If all protocols are exhausted, the Job fails and Kubernetes retries via `backoffLimit`.
