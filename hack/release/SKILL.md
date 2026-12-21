@@ -68,7 +68,7 @@ Read `.tmp/release-context/release-context.md`. Note the version, commit log, an
 - If `internal/` files appear → read `internal.diff` (full diff of controller/domain logic)
 - If `config/crd/` files appear → read `crds.diff` (full diff -- often large, skim for field changes)
 - If `config/helm/` files appear → read `helm.diff` (full diff)
-- If `downloader-lock.diff` moves `huggingface_hub`, `hf_xet` or another package that changes download behaviour → add one **Changed** entry naming those upgrades. Skip it when only other transitive packages move.
+- If `downloader-lock.diff` moves `huggingface_hub`, `hf_xet` or another package that changes download behaviour → the release needs one **Changed** entry naming those upgrades. If `[Unreleased]` already has an entry about the artifact downloader's `huggingface_hub` version, update it to the versions in the lock instead of adding a second one. Skip this when only other transitive packages move.
 - `docs.diff` and `tests.diff` contain only a diffstat (file list with line counts), not full diffs. Use them to note scope of doc/test changes.
 - Skip files marked as empty in the summary table.
 
