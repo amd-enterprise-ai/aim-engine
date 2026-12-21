@@ -158,10 +158,17 @@ func getProfileHealth(status *aimv1alpha2.AIMProfileStatus) controllerutils.Comp
 			default:
 				state = constants.AIMStatusProgressing
 			}
+			// No node matching the profile's accelerator labels and resources does
+			// not gate the cache: a service whose spec.resources fit a node can
+			// still deploy the profile and mount its artifacts.
+			hardwareNotAvailable := state == constants.AIMStatusNotAvailable &&
+				cond.Reason == aimv1alpha2.AIMProfileReasonHardwareNotAvailable
 			return controllerutils.ComponentHealth{
-				State:   state,
-				Reason:  cond.Reason,
-				Message: cond.Message,
+				State:       state,
+				Reason:      cond.Reason,
+				Message:     cond.Message,
+				NonBlocking: hardwareNotAvailable,
+				UserFixable: hardwareNotAvailable,
 			}
 		}
 	}

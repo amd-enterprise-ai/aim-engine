@@ -25,6 +25,7 @@ package v1alpha2
 import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
@@ -226,6 +227,19 @@ type AIMProfileSpecCommon struct {
 	// The resolved result is written to status.resources.
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
+
+	// MinHostMemory is the minimum host RAM per replica, excluding /dev/shm,
+	// e.g. 256Gi. It raises the memory request and limit AIM Engine generates.
+	// Explicit memory in spec.resources or AIMService spec.resources wins.
+	//
+	// Image discovery populates it from the source profile's
+	// metadata.min_host_memory_gi. It is set when a model needs more host
+	// memory than its accelerator count suggests, for example because it
+	// offloads weights to host memory. The generated limit adds the /dev/shm
+	// size, because /dev/shm usage counts against the container memory limit.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!quantity(string(self)).isLessThan(quantity('1Mi'))",message="minHostMemory must be at least 1Mi; write it with a unit, e.g. 256Gi"
+	MinHostMemory *resource.Quantity `json:"minHostMemory,omitempty"`
 
 	// Image is the deployment container image. Required.
 	// For purpose-built profiles: the full AIM image.
