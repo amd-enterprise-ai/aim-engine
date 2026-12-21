@@ -313,7 +313,7 @@ Key status fields:
 - `availableModels`: Total count of images matching filters in registry
 - `modelsLimitReached`: Boolean indicating if maxModels limit was reached
 - `lastSyncTime`: Timestamp of last successful sync
-- `conditions`: Detailed conditions including Ready, Degraded, and MaxModelsLimitReached
+- `conditions`: Detailed conditions including Ready, Degraded, MaxModelsLimitReached, and RuntimeConfigReady (the cluster runtime config named `default`, read for [label propagation](runtime-config.md#label-propagation))
 
 ## Examples
 
