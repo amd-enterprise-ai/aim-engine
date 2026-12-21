@@ -20,11 +20,18 @@
 # OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 # SOFTWARE.
 
-"""Tests the scripts that check the artifact downloader's lock, without PyPI."""
+"""Tests the scripts that check the artifact downloader's lock.
+
+No test asks PyPI about a pin. lock-changes.py runs through `uv run --script`,
+as the refresh-downloader-lock workflow runs it, so uv must be on PATH (use
+`mise exec --`) and may download the script's pinned `packaging`.
+"""
 
 import contextlib
 import importlib.util
 import io
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -32,6 +39,7 @@ from unittest import mock
 
 
 HACK = Path(__file__).resolve().parent
+LOCK_CHANGES = HACK / "lock-changes.py"
 
 spec = importlib.util.spec_from_file_location("check_yanked_pins", HACK / "check-yanked-pins.py")
 check_yanked_pins = importlib.util.module_from_spec(spec)
@@ -124,6 +132,78 @@ class CheckYankedPinsMainTest(unittest.TestCase):
         status, _, stderr = self.run_main("# empty\n", fake_pypi({}))
         self.assertEqual(status, 2)
         self.assertIn("no name==version pins", stderr)
+
+
+def run_lock_changes(old_path, new_path):
+    # --system-certs, like the lock targets, so the packaging download works
+    # behind a TLS-intercepting proxy.
+    result = subprocess.run(
+        ["uv", "run", "--quiet", "--system-certs", "--script", LOCK_CHANGES, old_path, new_path],
+        capture_output=True,
+        text=True,
+    )
+    return result.returncode, result.stdout
+
+
+class LockChangesTest(unittest.TestCase):
+    BEFORE = ("filelock==4.4.1", "huggingface-hub==2.6.0", "python-dateutil==2.9.0.post0", "typer==0.20.0")
+
+    @classmethod
+    def setUpClass(cls):
+        if shutil.which("uv") is None:
+            raise RuntimeError("uv not found on PATH; run `mise exec -- make test-downloader-lock`")
+
+    def lock_changes(self, old, new):
+        with tempfile.TemporaryDirectory() as tmp:
+            old_path, new_path = Path(tmp, "old.txt"), Path(tmp, "new.txt")
+            old_path.write_text(old)
+            new_path.write_text(new)
+            return run_lock_changes(old_path, new_path)
+
+    def test_identical_locks_print_nothing(self):
+        self.assertEqual(self.lock_changes(uv_lock(*self.BEFORE), uv_lock(*self.BEFORE)), (0, ""))
+
+    def test_lists_added_removed_and_raised_packages(self):
+        after = uv_lock(
+            "certifi==2026.11.20", "filelock==4.5.3", "huggingface-hub==2.7.0", "python-dateutil==2.9.0.post0"
+        )
+        self.assertEqual(
+            self.lock_changes(uv_lock(*self.BEFORE), after),
+            (
+                0,
+                "- `certifi`: added 2026.11.20\n"
+                "- `filelock`: 4.4.1 → 4.5.3\n"
+                "- `huggingface-hub`: 2.6.0 → 2.7.0\n"
+                "- `typer`: removed 0.20.0\n",
+            ),
+        )
+
+    def test_a_lowered_package_fails_and_is_marked(self):
+        before = uv_lock("filelock==4.5.3", "huggingface-hub==2.7.0", "idna==3.21")
+        after = uv_lock("filelock==4.4.1", "huggingface-hub==2.6.0", "idna==3.22")
+        self.assertEqual(
+            self.lock_changes(before, after),
+            (
+                1,
+                "- `filelock`: 4.5.3 → 4.4.1 (lowered)\n"
+                "- `huggingface-hub`: 2.7.0 → 2.6.0 (lowered)\n"
+                "- `idna`: 3.21 → 3.22\n",
+            ),
+        )
+
+    def test_versions_compare_by_pep_440_not_as_text(self):
+        before = uv_lock("python-dateutil==2.9.0.post0", "tqdm==4.9.0")
+        self.assertEqual(self.lock_changes(before, uv_lock("python-dateutil==2.9.0.post0", "tqdm==4.10.0"))[0], 0)
+        self.assertEqual(self.lock_changes(before, uv_lock("python-dateutil==2.9.0", "tqdm==4.9.0"))[0], 1)
+
+    def test_a_lock_without_pins_is_an_error_not_a_downgrade(self):
+        self.assertEqual(self.lock_changes(uv_lock(*self.BEFORE), "# empty\n")[0], 2)
+
+    def test_a_missing_lock_is_an_error_not_a_downgrade(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            new_path = Path(tmp, "new.txt")
+            new_path.write_text(uv_lock(*self.BEFORE))
+            self.assertEqual(run_lock_changes(Path(tmp, "missing.txt"), new_path)[0], 2)
 
 
 if __name__ == "__main__":

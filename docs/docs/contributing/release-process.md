@@ -133,6 +133,15 @@ security fix: edit `requirements.in` and run `make downloader-lock`, which
 keeps every other pin. Such a change gets less time on `main` before it ships,
 so call it out in the release notes.
 
+`make downloader-lock-upgrade` moves every package to the newest version
+`requirements.in` allows, but skips files uploaded in the last 7 days
+(`DOWNLOADER_LOCK_COOLDOWN`), so a broken or compromised release has time to be
+yanked before it's locked for a cycle. Under the cooldown it lowers any pin
+newer than the window. `uv run --script hack/lock-changes.py OLD NEW` lists
+the version changes between two locks and exits 1 when a package was lowered.
+`make downloader-lock` and `make downloader-lock-check` have no cooldown, so a
+deliberate edit can take a fresh fix and the check doesn't depend on the date.
+
 `uv` keeps a version the lock already pins even after it's yanked, so
 `make downloader-lock-check` also asks PyPI about every pin. To move off a
 yanked version, exclude it in `requirements.in` (`name!=1.2.3`, or change its

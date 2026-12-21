@@ -190,9 +190,16 @@ DOWNLOADER_LOCK_FLAGS = --python-platform linux --python-version 3.12 --generate
 downloader-lock: ## Update the artifact-downloader Python lock (requirements.txt) after editing requirements.in, keeping other pins.
 	cd images/artifact-downloader && uv pip compile requirements.in $(DOWNLOADER_LOCK_FLAGS) -o requirements.txt
 
+# downloader-lock-upgrade skips files uploaded within this window, so a broken
+# or compromised release has time to be yanked before it's locked for a release
+# cycle. Takes any uv --exclude-newer value, such as "3 days" or 2026-12-01.
+# Under a cooldown, --upgrade lowers a pin newer than the window.
+DOWNLOADER_LOCK_COOLDOWN ?= 7 days
+
 .PHONY: downloader-lock-upgrade
-downloader-lock-upgrade: ## Move every package in the artifact-downloader Python lock to the newest version requirements.in allows.
-	cd images/artifact-downloader && uv pip compile requirements.in $(DOWNLOADER_LOCK_FLAGS) --upgrade -o requirements.txt
+downloader-lock-upgrade: ## Move every package in the artifact-downloader Python lock to the newest version requirements.in allows, skipping uploads newer than DOWNLOADER_LOCK_COOLDOWN.
+	cd images/artifact-downloader && uv pip compile requirements.in $(DOWNLOADER_LOCK_FLAGS) \
+		--upgrade --exclude-newer "$(DOWNLOADER_LOCK_COOLDOWN)" -o requirements.txt
 
 # uv keeps a version the lock already pins even after it's yanked, so the lock
 # can compile unchanged and still pin a yanked release; check-yanked-pins.py
