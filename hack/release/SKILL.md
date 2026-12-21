@@ -48,7 +48,7 @@ mise exec -- make release-prep VERSION=vX.Y.Z
 
 This creates branch `release/vX.Y.Z` and generates `.tmp/release-context/`. Before it creates the branch, it runs `make downloader-lock-check` and stops if the artifact downloader's Python lock (`images/artifact-downloader/requirements.txt`) is out of date with `requirements.in` or pins a version that was yanked on PyPI. Tell the user to fix the lock on `main` through a pull request, as the error says, and rerun once it's merged. Release prep never changes the lock: a release ships the lock that `main` built and tested during the cycle. `uv` comes from `mise install`.
 
-If the output ends with a warning that a lock refresh pull request (`chore/downloader-lock-after-*`) is open, tell the user not to merge it until this release is published, and to close it then: the refresh after this release replaces it.
+If the output includes a warning that a lock refresh pull request (`chore/downloader-lock-after-*`) is open, tell the user not to merge it until this release is published, and to close it then: the refresh after this release replaces it.
 
 Check the `Base:` line in `release-context.md`: it should be the previous release. The script picks the most recent tag reachable from `main`, skipping release candidates and `*int-test` tags. If it picked the wrong one, rerun with the base explicitly:
 ```bash
