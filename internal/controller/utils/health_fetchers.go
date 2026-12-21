@@ -128,8 +128,8 @@ var (
 	}
 
 	// The hf CLI (huggingface_hub 2.x) colours its error lines even when stdout
-	// is not a terminal. The matched line is copied into condition messages, so
-	// escape sequences are stripped before matching.
+	// is not a terminal. Log lines are copied into condition messages, so
+	// escape sequences are stripped before anything reads the logs.
 	ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
 )
 
@@ -168,12 +168,13 @@ func fetchPodLogs(ctx context.Context, clientset kubernetes.Interface, pod *core
 
 // categorizeErrorFromLogs analyzes pod logs to determine the error category
 // Returns the error category and the matching log line (if found)
+// The logs must already be free of ANSI escapes; categorizePodLogs strips them.
 func categorizeErrorFromLogs(logs string) (errorCategory, string) {
 	if logs == "" {
 		return errorCategoryUnknown, ""
 	}
 
-	lines := strings.Split(ansiEscapePattern.ReplaceAllString(logs, ""), "\n")
+	lines := strings.Split(logs, "\n")
 
 	// Check for infrastructure errors (RBAC, Kubernetes API errors)
 	for _, pattern := range infraErrorPatterns {
@@ -216,6 +217,24 @@ func categorizeErrorFromLogs(logs string) (errorCategory, string) {
 	return errorCategoryUnknown, ""
 }
 
+// categorizePodLogs categorizes the logs of a failed pod and returns the
+// snippet for the condition message: the matching line, or the last three
+// lines when no pattern matched.
+func categorizePodLogs(logs string) (errorCategory, string) {
+	logs = ansiEscapePattern.ReplaceAllString(logs, "")
+	category, snippet := categorizeErrorFromLogs(logs)
+	if snippet == "" {
+		lines := strings.Split(strings.TrimSpace(logs), "\n")
+		snippetLines := 3
+		if len(lines) < snippetLines {
+			snippetLines = len(lines)
+		}
+		snippet = strings.Join(lines[len(lines)-snippetLines:], "\n")
+	}
+
+	return category, snippet
+}
+
 // inspectPodFailure fetches logs from a failed pod and categorizes the error
 func inspectPodFailure(ctx context.Context, clientset kubernetes.Interface, pod *corev1.Pod, containerName string) (errorCategory, string) {
 	if clientset == nil {
@@ -229,22 +248,7 @@ func inspectPodFailure(ctx context.Context, clientset kubernetes.Interface, pod 
 		return errorCategoryUnknown, ""
 	}
 
-	// categorizeErrorFromLogs now returns both the category and the matching line
-	category, matchingLine := categorizeErrorFromLogs(logs)
-
-	// If we found a specific matching line, use that as the snippet
-	// Otherwise, fall back to the last few lines for context
-	snippet := matchingLine
-	if snippet == "" {
-		lines := strings.Split(strings.TrimSpace(logs), "\n")
-		snippetLines := 3
-		if len(lines) < snippetLines {
-			snippetLines = len(lines)
-		}
-		snippet = strings.Join(lines[len(lines)-snippetLines:], "\n")
-	}
-
-	return category, snippet
+	return categorizePodLogs(logs)
 }
 
 // processFailedPod analyzes a failed pod and returns the appropriate error
