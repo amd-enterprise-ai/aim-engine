@@ -252,3 +252,76 @@ func TestDecideDiscovery_WaitingRequeuesWithoutCountingAnAttempt(t *testing.T) {
 		})
 	}
 }
+
+func TestDecideDiscoveredCache(t *testing.T) {
+	t.Parallel()
+
+	image := "docker.io/amdenterpriseai/aim-dummy:0.2.0"
+	tests := []struct {
+		name         string
+		declaration  string
+		wantReason   string
+		wantAttempts int32
+		wantCatalog  bool
+	}{
+		{
+			name:        "profiles that parse end the attempts",
+			declaration: "  min_host_memory_gi: 256\n",
+			wantReason:  "DiscoverySucceeded",
+			wantCatalog: true,
+		},
+		{
+			name:         "a profile that fails to parse counts as a failed attempt",
+			declaration:  "  min_host_memory_gi: 1.5\n",
+			wantReason:   "CacheParseFailed",
+			wantAttempts: 2,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			in, job := runningDiscoveryJob(image)
+			cm, err := BuildDiscoveryCacheConfigMap(DiscoveryCacheInput{
+				Name: "dummy-cache", Namespace: in.Namespace, ModelUID: in.ModelUID, ModelName: in.ModelName,
+				SourceImage: image, AimID: "org/model", BaseImage: "docker.io/amdenterpriseai/aim-base:0.2.0",
+				SourceSpecHash: in.CurrentState.SpecHash,
+				Profiles: map[string][]byte{"org/model/vllm-mi300x-fp16-tp1-latency.yaml": []byte(`aim_id: org/model
+model_id: org/model
+metadata:
+  engine: vllm
+  metric: latency
+  precision: fp16
+  type: optimized
+` + tt.declaration + `engine_args: {}
+env_vars: {}
+`)},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+
+			got := decideDiscoveredCache(in.CurrentState.DeepCopy(), job, cm)
+
+			if got.Reason != tt.wantReason || got.State.Attempts != tt.wantAttempts ||
+				(got.Catalog != nil) != tt.wantCatalog || (got.DesiredCache != nil) != tt.wantCatalog ||
+				got.CompletedJobToDelete != job {
+				t.Fatalf("decision = %+v (attempts %d), want %s with %d attempts and the Job deleted",
+					got, got.State.Attempts, tt.wantReason, tt.wantAttempts)
+			}
+			if tt.wantCatalog {
+				return
+			}
+			if !strings.Contains(got.Message, "min_host_memory_gi") {
+				t.Fatalf("message = %q, want it to name min_host_memory_gi", got.Message)
+			}
+			// The Job is gone and no cache was stored: the next reconcile must
+			// wait for the backoff instead of starting another Job.
+			in.CurrentState = got.State
+			next := DecideDiscovery(context.Background(), nil, in, DiscoveryFetch{})
+			if next.DesiredJob != nil || next.Reason != reasonAwaitingDiscovery ||
+				!strings.Contains(next.Message, "CacheParseFailed") || !strings.Contains(next.Message, "min_host_memory_gi") {
+				t.Fatalf("next decision = %+v, want a backoff naming CacheParseFailed and the field, and no new Job", next)
+			}
+		})
+	}
+}
