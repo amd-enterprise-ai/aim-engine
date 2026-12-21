@@ -83,7 +83,7 @@ clean_incomplete() {
 # because the download Job is the sole writer of its cache volume.
 clean_locks() {
     _total=0
-    for _root in "$TARGET_DIR" "${HF_HOME:-}" "${HF_HUB_CACHE:-}" "${HF_XET_CACHE:-}" "/tmp"; do
+    for _root in "$TARGET_DIR" "${HF_HOME:-}" "${HF_HUB_CACHE:-}" "${HF_XET_CACHE:-}" "${TMPDIR:-/tmp}"; do
         [ -n "$_root" ] || continue
         [ -d "$_root" ] || continue
         _n=$(find "$_root" -type f \( -iname '*.lock' -o -iname '*.lock.soft' \) 2>/dev/null | wc -l)

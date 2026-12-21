@@ -175,10 +175,13 @@ envtest: ## Download the envtest control plane if needed and print its path (the
 test-rbac-contract: ## Verify the generated operator ClusterRole stays least-privilege.
 	go test ./internal/rbaccontract -run '^TestRBACContract$$' -count=1
 
+# Only tests that need nothing beyond the Python standard library; the S3 tests
+# import s3_downloader, which needs boto3.
+ARTIFACT_DOWNLOADER_TESTS = test_combine_ca test_hf_download test_adapter_scripts
+
 .PHONY: test-artifact-downloader
 test-artifact-downloader: ## Run dependency-free artifact-downloader script tests.
-	PYTHONPATH=images/artifact-downloader python3 -m unittest discover \
-		-s images/artifact-downloader/tests -p 'test_combine_ca.py'
+	cd images/artifact-downloader/tests && python3 -B -m unittest $(ARTIFACT_DOWNLOADER_TESTS)
 
 # --python-version must match the base image in images/artifact-downloader/Dockerfile.
 # --system-certs trusts the system CA store, so the lock targets also work behind
