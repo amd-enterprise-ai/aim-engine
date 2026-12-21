@@ -197,7 +197,7 @@ downloader-lock: ## Update the artifact-downloader Python lock (requirements.txt
 DOWNLOADER_LOCK_COOLDOWN ?= 7 days
 
 .PHONY: downloader-lock-upgrade
-downloader-lock-upgrade: ## Move every package in the artifact-downloader Python lock to the newest version requirements.in allows, skipping uploads newer than DOWNLOADER_LOCK_COOLDOWN.
+downloader-lock-upgrade: ## Move every package in the artifact-downloader Python lock to the newest version requirements.in allows, skipping uploads newer than DOWNLOADER_LOCK_COOLDOWN (run by refresh-downloader-lock after each release).
 	cd images/artifact-downloader && uv pip compile requirements.in $(DOWNLOADER_LOCK_FLAGS) \
 		--upgrade --exclude-newer "$(DOWNLOADER_LOCK_COOLDOWN)" -o requirements.txt
 

@@ -48,6 +48,8 @@ mise exec -- make release-prep VERSION=vX.Y.Z
 
 This creates branch `release/vX.Y.Z` and generates `.tmp/release-context/`. Before it creates the branch, it runs `make downloader-lock-check` and stops if the artifact downloader's Python lock (`images/artifact-downloader/requirements.txt`) is out of date with `requirements.in` or pins a version that was yanked on PyPI. Tell the user to fix the lock on `main` through a pull request, as the error says, and rerun once it's merged. Release prep never changes the lock: a release ships the lock that `main` built and tested during the cycle. `uv` comes from `mise install`.
 
+If the output ends with a warning that a lock refresh pull request (`chore/downloader-lock-after-*`) is open, tell the user not to merge it until this release is published, and to close it then: the refresh after this release replaces it.
+
 Check the `Base:` line in `release-context.md`: it should be the previous release. The script picks the most recent tag reachable from `main`, skipping release candidates and `*int-test` tags. If it picked the wrong one, rerun with the base explicitly:
 ```bash
 git checkout main
@@ -128,7 +130,7 @@ git pull
 
 ## Stage 4: Release candidates (optional)
 
-Candidates don't need a `CHANGELOG.md` section. Don't merge a change to `images/artifact-downloader/requirements.txt` between a candidate and the final release: the final must ship the downloader dependencies the candidates were tested with. Confirm with the user before tagging, then either ask them to use the Run workflow button with `vX.Y.Z-rc1`, or run:
+Candidates don't need a `CHANGELOG.md` section. Don't merge a change to `images/artifact-downloader/requirements.txt` between a candidate and the final release, including a lock refresh pull request: the final must ship the downloader dependencies the candidates were tested with. Confirm with the user before tagging, then either ask them to use the Run workflow button with `vX.Y.Z-rc1`, or run:
 
 ```bash
 git checkout main
@@ -210,4 +212,5 @@ gh run rerun <run-id> --failed
 
 - Check `gh release view vX.Y.Z`: it is no longer a draft, and its notes start with "What's changed".
 - Check that the `artifacts` branch README names the version.
+- After `publish-release` succeeds, `refresh-downloader-lock` opens a draft pull request from `chore/downloader-lock-after-vX.Y.Z` that moves the artifact downloader's Python lock to current versions, unless nothing moved or the cooldown would lower a pin (then it retries daily). Ask the user to click **Ready for review** to run its checks and merge it when they pass. If a patch release is expected, tell them to hold it until the patch is tagged, or revert it before tagging the patch. See "Artifact Downloader Lock" in `docs/docs/contributing/release-process.md`.
 - The docs sync that ran on the tag push opened or updated a PR in `silogen/AMDEnterpriseAISuiteDocs` from `feature/docs-from-aim-engine-repo` into `develop`. Ask the user to review and merge it. Every tag push updates the same PR, so check it holds the release's docs and not a later candidate's. If the sync failed on `DOCS_REPO_TOKEN`, the secret is missing from this repo; add it and re-run that run.

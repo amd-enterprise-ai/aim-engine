@@ -21,7 +21,8 @@
 #
 # Stops before creating the branch if the artifact-downloader lock fails
 # make downloader-lock-check. It never changes the lock: a release ships the
-# lock main built and tested.
+# lock main built and tested. Warns when a lock refresh pull request is open
+# (checked with gh, if it's installed and logged in).
 #
 # base-ref defaults to the most recent release tag reachable from HEAD,
 # skipping release candidates and *int-test tags.
@@ -87,6 +88,24 @@ if ! make downloader-lock-check; then
     echo "  mise exec -- make release-prep VERSION=${VERSION}"
     echo "If PyPI couldn't be reached, just rerun."
     exit 1
+fi
+
+# --- Look for an open lock refresh pull request ---
+# refresh-downloader-lock opens one from chore/downloader-lock-after-<version>
+# after each release. Merged during this release, it would ship versions main
+# hasn't tested. Reported at the end, so it isn't lost in the output.
+
+REFRESH_PREFIX="chore/downloader-lock-after-"
+REFRESH_NOTICE=""
+if ! command -v gh >/dev/null 2>&1; then
+    REFRESH_NOTICE="NOTE: gh not found, so open lock refresh pull requests weren't checked. Don't merge one (${REFRESH_PREFIX}*) before ${VERSION} is published."
+elif ! refresh_prs=$(gh pr list --state open --limit 200 --json headRefName,url \
+        --jq ".[] | select(.headRefName | startswith(\"${REFRESH_PREFIX}\")) | .url" </dev/null 2>/dev/null); then
+    REFRESH_NOTICE="NOTE: gh couldn't list pull requests ('gh auth status' shows why), so open lock refresh pull requests weren't checked. Don't merge one (${REFRESH_PREFIX}*) before ${VERSION} is published."
+elif [[ -n "$refresh_prs" ]]; then
+    REFRESH_NOTICE="WARNING: a lock refresh pull request is still open: ${refresh_prs//$'\n'/ }
+Don't merge it before ${VERSION} is published: ${VERSION} would ship package versions main hasn't tested.
+Close it once ${VERSION} is published; the refresh after ${VERSION} replaces it."
 fi
 
 # --- Create release branch ---
@@ -173,6 +192,10 @@ for f in api-types internal crds helm workflows docs tests downloader-lock; do
     fi
 done
 echo ""
+if [[ -n "$REFRESH_NOTICE" ]]; then
+    echo "$REFRESH_NOTICE"
+    echo ""
+fi
 echo "Next: ask any AI agent to generate release notes."
 echo "  Instructions: hack/release/SKILL.md"
 echo "  Context:      ${OUT_DIR}/release-context.md"

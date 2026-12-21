@@ -265,7 +265,7 @@ git checkout main && git pull
 mise exec -- make release VERSION=v0.2.0
 ```
 
-`make release-prep` creates a `release/vX.Y.Z` branch from main and generates diff context in `.tmp/release-context/`. It first runs `make downloader-lock-check` and stops if the artifact downloader's Python lock is out of date or pins a yanked version; fix that on main and rerun. It never changes the lock, so the release PR commits only `CHANGELOG.md`. The changelog update goes through a normal PR review. `make release` (run from main after merge) creates the git tag and pushes to origin.
+`make release-prep` creates a `release/vX.Y.Z` branch from main and generates diff context in `.tmp/release-context/`. It first runs `make downloader-lock-check` and stops if the artifact downloader's Python lock is out of date or pins a yanked version; fix that on main and rerun. It never changes the lock, so the release PR commits only `CHANGELOG.md`; the lock moves after each final release, through a draft PR that the `refresh-downloader-lock` workflow opens (see "Artifact Downloader Lock" in `docs/docs/contributing/release-process.md`). The changelog update goes through a normal PR review. `make release` (run from main after merge) creates the git tag and pushes to origin.
 
 ### Release notes with AI agent
 

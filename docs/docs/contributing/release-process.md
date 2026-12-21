@@ -114,9 +114,52 @@ make helm-push-oci
 
 The artifact downloader image installs its Python packages from a hash-pinned
 lock, `images/artifact-downloader/requirements.txt`, generated from
-`requirements.in` with `uv` (installed by `mise install`). A release ships the
-lock that `main` built and tested during the cycle, so preparing a release
-never changes it:
+`requirements.in` with `uv` (installed by `mise install`). The lock moves to
+current versions once per release cycle, right after a final release is
+published, through a pull request. `main` then builds and tests the downloader
+with it for the whole cycle, and the next release ships it unchanged.
+
+### Refresh after each release
+
+The `refresh-downloader-lock` workflow runs `make downloader-lock-upgrade` on
+`main` and opens a draft pull request from `chore/downloader-lock-after-vX.Y.Z`
+whose description lists every version change. It runs when `publish-release`
+succeeds, every day, and from **Run workflow**:
+
+- Each run refreshes after the newest published release. Release candidates
+  never get a published GitHub release, so they never start a refresh.
+- If a pull request from that branch exists, whether open, closed or merged,
+  the run does nothing. Each release gets one refresh, and one closed on
+  purpose stays closed.
+- If no version moved, or the cooldown would lower a pin, the run opens
+  nothing and says why in its log. The daily run tries again.
+- The workflow opens the pull request with its `GITHUB_TOKEN`, which starts no
+  workflows until it's marked ready for review (see
+  [Continuous Integration](testing.md#continuous-integration)). Click
+  **Ready for review** to run the checks, including the live Hugging Face
+  tests. Once it's merged, `publish-main` builds the downloader with it.
+
+Opening pull requests with `GITHUB_TOKEN` needs the repository's Actions
+setting **Allow GitHub Actions to create and approve pull requests**
+(Settings → Actions → General → Workflow permissions), which an organization
+admin may have to allow first. Without it, the run fails when it opens the
+pull request; re-run the job once the setting is on.
+
+A patch release cut from `main` after the refresh is merged ships the
+refreshed lock with less than a cycle on `main`. While a patch release is
+expected, hold the refresh pull request until the patch is tagged. If it's
+already merged, revert it on `main` before tagging the patch, and reapply it
+afterwards.
+
+Don't merge a refresh pull request during a release either: the release would
+ship versions `main` hasn't tested. `make release-prep` warns when one is
+open. Close it once the release is published; the refresh after that release
+replaces it.
+
+### Release preparation
+
+A release ships the lock that `main` built and tested during the cycle, so
+preparing a release never changes it:
 
 - `make release-prep` runs `make downloader-lock-check` before it creates the
   release branch. It stops if the lock is out of date with `requirements.in`,
@@ -128,8 +171,10 @@ never changes it:
   change between a release candidate and its final release: the final must
   ship the packages the candidates were tested with.
 
-Between releases the lock changes only on purpose, for example to take a
-security fix: edit `requirements.in` and run `make downloader-lock`, which
+### Changing the lock between releases
+
+Apart from the refresh, the lock changes only on purpose, for example to take
+a security fix: edit `requirements.in` and run `make downloader-lock`, which
 keeps every other pin. Such a change gets less time on `main` before it ships,
 so call it out in the release notes.
 
@@ -138,9 +183,10 @@ so call it out in the release notes.
 (`DOWNLOADER_LOCK_COOLDOWN`), so a broken or compromised release has time to be
 yanked before it's locked for a cycle. Under the cooldown it lowers any pin
 newer than the window. `uv run --script hack/lock-changes.py OLD NEW` lists
-the version changes between two locks and exits 1 when a package was lowered.
-`make downloader-lock` and `make downloader-lock-check` have no cooldown, so a
-deliberate edit can take a fresh fix and the check doesn't depend on the date.
+the version changes between two locks and exits 1 when a package was lowered;
+the refresh uses it to skip rather than downgrade. `make downloader-lock` and
+`make downloader-lock-check` have no cooldown, so a deliberate edit can take a
+fresh fix and the check doesn't depend on the date.
 
 `uv` keeps a version the lock already pins even after it's yanked, so
 `make downloader-lock-check` also asks PyPI about every pin. To move off a

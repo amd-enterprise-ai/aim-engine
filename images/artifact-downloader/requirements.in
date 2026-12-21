@@ -3,7 +3,8 @@
 # After editing this file, run `make downloader-lock`: it adds or adjusts only
 # what the edit requires and keeps every other pin. `make downloader-lock-upgrade`
 # moves everything to the newest versions allowed here, skipping uploads newer
-# than DOWNLOADER_LOCK_COOLDOWN in the Makefile.
+# than DOWNLOADER_LOCK_COOLDOWN in the Makefile; the refresh-downloader-lock
+# workflow runs it after each release and opens a pull request.
 
 # Pulls in hf_xet with the version range it supports.
 huggingface_hub>=2.6.0,<3

@@ -1,0 +1,134 @@
+name: refresh-downloader-lock
+
+# After each final release, opens a draft pull request that moves the artifact
+# downloader's Python lock to the newest versions requirements.in allows, so
+# main builds and tests them for a whole cycle before the next release ships
+# them. See "Artifact Downloader Lock" in docs/docs/contributing/release-process.md.
+on:
+  workflow_run:
+    workflows: [publish-release]
+    types: [completed]
+  # Catches a release whose publish-release run failed after publishing, and
+  # retries a release whose refresh moved nothing or would have lowered a pin.
+  schedule:
+    - cron: "23 6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: refresh-downloader-lock
+  cancel-in-progress: false
+
+# Opt JavaScript actions onto Node 24 ahead of GitHub's June 16, 2026 default
+# flip. See https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  GH_REPO: ${{ github.repository }}
+  LOCK: images/artifact-downloader/requirements.txt
+
+jobs:
+  refresh:
+    # Only the reviewed workflow on main may push branches.
+    if: >-
+      github.repository == 'amd-enterprise-ai/aim-engine' && github.ref == 'refs/heads/main' &&
+      (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      pull-requests: write
+
+    steps:
+      - name: Find the release to refresh after
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # A tag can still be in testing; publish-release publishes the
+          # GitHub release only after promotion, and only for vX.Y.Z.
+          releases=$(gh release list --exclude-drafts --exclude-pre-releases --limit 100 \
+            --json tagName --jq '.[].tagName')
+          version=$(grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' <<< "${releases}" | sort -V | tail -n 1)
+          if [[ -z "${version}" ]]; then
+            echo "::notice::No published release yet."
+            exit 0
+          fi
+          branch="chore/downloader-lock-after-${version}"
+          # A closed or merged pull request counts too: each release gets one
+          # refresh, and one closed on purpose stays closed.
+          existing=$(gh pr list --head "${branch}" --state all --json url --jq '.[0].url // empty')
+          if [[ -n "${existing}" ]]; then
+            echo "::notice::${version} already has its lock refresh pull request: ${existing}"
+            exit 0
+          fi
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout main
+        if: steps.release.outputs.branch != ''
+        uses: actions/checkout@v4
+        with:
+          ref: main
+
+      - name: Set up uv
+        if: steps.release.outputs.branch != ''
+        uses: jdx/mise-action@v2
+        with:
+          install_args: uv
+
+      - name: Refresh the lock
+        id: refresh
+        if: steps.release.outputs.branch != ''
+        run: |
+          cp "${LOCK}" "${RUNNER_TEMP}/before.txt"
+          make downloader-lock-upgrade
+          status=0
+          uv run --quiet --script hack/lock-changes.py "${RUNNER_TEMP}/before.txt" "${LOCK}" \
+            > "${RUNNER_TEMP}/changes.md" || status=$?
+          cat "${RUNNER_TEMP}/changes.md"
+          case "${status}" in
+            0) ;;
+            1)
+              lowered=$(grep -F '(lowered)' "${RUNNER_TEMP}/changes.md" | sed 's/^- //; s/ (lowered)$//' | paste -sd ',' -)
+              echo "::notice::Not opening a pull request: the cooldown would lower ${lowered//,/, }. The daily run tries again."
+              exit 0 ;;
+            *) exit "${status}" ;;
+          esac
+          if [[ ! -s "${RUNNER_TEMP}/changes.md" ]]; then
+            echo "::notice::Not opening a pull request: no version in the lock moved. The daily run tries again."
+            exit 0
+          fi
+          echo "changed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Open the draft pull request
+        if: steps.refresh.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.release.outputs.version }}
+          BRANCH: ${{ steps.release.outputs.branch }}
+        run: |
+          title="Refresh the artifact downloader's Python lock after ${VERSION}"
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git switch -c "${BRANCH}"
+          git commit --quiet -m "${title}" -m "Opened by the refresh-downloader-lock workflow." -- "${LOCK}"
+          # No pull request uses the branch, so one left by a run that failed
+          # to open its pull request is replaced.
+          git push --force origin "HEAD:refs/heads/${BRANCH}"
+
+          {
+            echo "Moves the artifact downloader's Python lock to the newest versions \`requirements.in\` allows, skipping files uploaded within \`DOWNLOADER_LOCK_COOLDOWN\` (see the \`Makefile\`), so \`main\` builds and tests them for the cycle after ${VERSION}:"
+            echo
+            cat "${RUNNER_TEMP}/changes.md"
+            echo
+            echo "**Click \"Ready for review\" to run the checks.** This pull request was opened with the workflow's \`GITHUB_TOKEN\`, which starts no workflows until then."
+            echo
+            echo "If a patch release of ${VERSION} is expected, hold this pull request until the patch is tagged, or revert it before tagging the patch. See \"Artifact Downloader Lock\" in \`docs/docs/contributing/release-process.md\`."
+          } > "${RUNNER_TEMP}/body.md"
+
+          if ! gh pr create --draft --base main --head "${BRANCH}" --title "${title}" --body-file "${RUNNER_TEMP}/body.md"; then
+            echo "::error::Opening the pull request failed. If GitHub Actions may not create pull requests, enable \"Allow GitHub Actions to create and approve pull requests\" in the repository's Actions settings, then re-run this job."
+            exit 1
+          fi
