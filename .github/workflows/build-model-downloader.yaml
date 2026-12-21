@@ -12,6 +12,8 @@ on:
       - "images/artifact-downloader/**"
       - ".github/workflows/build-model-downloader.yaml"
       - "hack/check-yanked-pins.py"
+      # Defines the lock targets and their uv flags.
+      - "Makefile"
       - "mise.toml"
   workflow_dispatch:
     inputs:
