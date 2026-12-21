@@ -27,14 +27,20 @@ import (
 	"fmt"
 
 	"github.com/google/go-containerregistry/pkg/authn"
-	"github.com/google/go-containerregistry/pkg/authn/k8schain"
 	kauth "github.com/google/go-containerregistry/pkg/authn/kubernetes"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 )
 
 // BuildKeychain creates an authn.Keychain for authenticating to container registries.
-// It uses Kubernetes image pull secrets if provided, otherwise falls back to the default keychain.
+// With image pull secrets it tries them first and then the default keychain (the operator's
+// Docker config); without them it uses only the default keychain.
+//
+// Cloud credential helpers (ECR, ACR, GCR) are deliberately not part of the chain. Registry
+// hosts come from user-supplied image references, and the ACR helper matches lookalike hosts
+// such as myregistry.azurecr.io.attacker.example, so it would send the operator's Azure token
+// there. The other helpers are left out as well, so that no user-chosen host can make the
+// operator use its cloud identity.
 //
 // Parameters:
 //   - ctx: Context for the operation
@@ -62,8 +68,7 @@ func BuildKeychain(
 		secretNames[i] = secret.Name
 	}
 
-	// Create k8s keychain with the provided secrets
-	kc, err := k8schain.New(ctx, clientset, k8schain.Options{
+	pullSecretKeychain, err := kauth.New(ctx, clientset, kauth.Options{
 		Namespace:          secretNamespace,
 		ImagePullSecrets:   secretNames,
 		ServiceAccountName: kauth.NoServiceAccount,
@@ -72,5 +77,5 @@ func BuildKeychain(
 		return nil, fmt.Errorf("failed to create k8s keychain: %w", err)
 	}
 
-	return kc, nil
+	return authn.NewMultiKeychain(pullSecretKeychain, authn.DefaultKeychain), nil
 }
