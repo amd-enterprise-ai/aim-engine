@@ -183,10 +183,15 @@ ARTIFACT_DOWNLOADER_TESTS = test_combine_ca test_hf_download test_adapter_script
 test-artifact-downloader: ## Run dependency-free artifact-downloader script tests.
 	cd images/artifact-downloader/tests && python3 -B -m unittest $(ARTIFACT_DOWNLOADER_TESTS)
 
-# --python-version must match the base image in images/artifact-downloader/Dockerfile.
+# The lock resolves for the Python version of the downloader image's base, read
+# from its FROM python:X.Y line. Expanded only when a lock target runs, so
+# other targets work even if that line can't be read.
+DOWNLOADER_PYTHON_VERSION = $(or \
+	$(shell sed -nE '/^FROM[[:space:]]+python:/{s/^FROM[[:space:]]+python:([0-9]+\.[0-9]+(\.[0-9]+)?)([-@][^[:space:]]*)?([[:space:]].*)?$$/\1/p;q;}' images/artifact-downloader/Dockerfile), \
+	$(error Cannot read the Python version from the "FROM python:X.Y" line of images/artifact-downloader/Dockerfile))
 # --system-certs trusts the system CA store, so the lock targets also work behind
 # a TLS-intercepting proxy whose CA is installed there.
-DOWNLOADER_LOCK_FLAGS = --python-platform linux --python-version 3.12 --generate-hashes \
+DOWNLOADER_LOCK_FLAGS = --python-platform linux --python-version $(DOWNLOADER_PYTHON_VERSION) --generate-hashes \
 	--system-certs --custom-compile-command "make downloader-lock" --quiet
 
 .PHONY: downloader-lock

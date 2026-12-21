@@ -1,5 +1,6 @@
 # syntax=docker/dockerfile:1
 # cloudpathlib 0.20.0 uses pathlib internals removed in 3.14, so pin 3.12.
+# The Makefile's lock targets resolve requirements.txt for the version here.
 FROM python:3.12-slim
 
 # Optional build secret id=pip_ca: a CA bundle used only to let pip validate TLS
