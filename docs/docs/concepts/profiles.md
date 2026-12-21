@@ -366,7 +366,7 @@ spec:
   minHostMemory: 256Gi
 ```
 
-Write the value with a unit, such as `256Gi`. Values below `1Mi` are rejected, which catches a bare number such as `256`, since that means bytes. Discovered profiles get the floor from the image profile's `metadata.min_host_memory_gi`, a whole number of GiB of at least 1, written as an integer, a whole-number float or a numeric string. Any other value fails discovery of the image, and the model reports `DiscoveryReady=False` with reason `CacheParseFailed` naming the profile file. Users can also set the floor on hand-authored profiles.
+Write the value with a unit, such as `256Gi`. Values below `1Mi` are rejected, which catches a bare number such as `256`, since that means bytes. Discovered profiles get the floor from the image profile's `metadata.min_host_memory_gi`, a whole number of GiB of at least 1, written as an integer, a whole-number float or a numeric string. Any other value fails discovery of the image. The model reports `DiscoveryReady=False` with reason `CacheParseFailed` and then `AwaitingDiscovery`, both with a message naming the profile file, and retries discovery with backoff. Users can also set the floor on hand-authored profiles.
 
 Profiles derived through an `AIMProfileSet` or an AIMService's `spec.profileOverrides` keep the source profile's floor, also when the derivation changes the accelerator or the model sources. Profile overrides cannot change pod sizing, so set memory in the AIMService `spec.resources` when a derived profile needs a different amount.
 
@@ -382,9 +382,9 @@ When only a request is generated, a namespace `LimitRange` default or a `Resourc
 
 An explicit memory request or limit always wins. That applies to the profile's `spec.resources` and to the AIMService `spec.resources`, which is merged on top of `status.resources` per key, separately for requests and limits. Overriding only the request keeps the floor-raised limit; set `limits.memory` as well to cap it. Overriding below the floor is allowed, but the model may then run out of memory. When an AIMService sets memory in `spec.resources` and its effective memory limit is below the floor plus `/dev/shm`, the service reports the [`HostMemoryFloorMet`](../reference/conditions.md#hostmemoryfloormet) condition and a Warning event. A profile's own `spec.resources` limit below its floor produces no warning: explicit values win, and the profile author set both.
 
-On EPYC profiles, an explicit memory or CPU limit without a request also becomes the request, so the pod keeps Guaranteed QoS.
+On EPYC profiles, an explicit memory or CPU limit in the profile's `spec.resources` without a request also becomes the request, so the pod keeps Guaranteed QoS. The AIMService `spec.resources` is merged per key without this rule: a service that sets only `limits.memory` keeps the profile's memory request, and its pod is Burstable unless it sets `requests.memory` to the same value.
 
-The floor counts towards node matching, so a profile with accelerator requirements whose floor exceeds every matching node's allocatable memory reports `NotAvailable`. CPU-only profiles skip node matching and stay `Ready`. Model discovery still creates such profiles, and their `AIMProfileCache` still becomes `Ready`, so an AIMService whose `spec.resources` fit a node can deploy them. A service without a fitting `spec.resources` reports `ProfileReady=False` (`ProfileNotReady`) until a node fits the profile or you set memory in its `spec.resources`.
+The floor counts towards node matching, so a profile with accelerator requirements whose floor exceeds every matching node's allocatable memory reports `NotAvailable`. Profiles without accelerator requirements (no `acceleratorCount`, `acceleratorModel` or `acceleratorVendor`) skip node matching and stay `Ready`. Model discovery still creates such profiles, and their `AIMProfileCache` still becomes `Ready`, so an AIMService whose `spec.resources` fit a node can deploy them. A service without a fitting `spec.resources` reports `ProfileReady=False` (`ProfileNotReady`) until a node fits the profile or you set memory in its `spec.resources`.
 
 ## Profile status
 

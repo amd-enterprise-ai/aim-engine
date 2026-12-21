@@ -452,7 +452,7 @@ func (g *laxGi) UnmarshalJSON(data []byte) error {
 // minHostMemoryFromGi converts metadata.min_host_memory_gi to a quantity, or
 // nil when it is absent.
 func minHostMemoryFromGi(gi *laxGi) *resource.Quantity {
-	if gi == nil || *gi <= 0 {
+	if gi == nil {
 		return nil
 	}
 	qty := resource.MustParse(fmt.Sprintf("%dGi", int64(*gi)))

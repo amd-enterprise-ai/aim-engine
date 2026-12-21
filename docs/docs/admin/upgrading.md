@@ -701,6 +701,28 @@ kubectl get aimprofiles.aim.eai.amd.com,aimclusterprofiles.aim.eai.amd.com -A -o
   | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name) minHostMemory=\(.spec.minHostMemory) status=\(.status.status)"'
 ```
 
+### Explicit limits of EPYC profiles
+
+An EPYC profile (`acceleratorType: cpu` with an `acceleratorModel` starting with `EPYC`) that sets a memory or CPU limit in its `spec.resources` without the matching request resolves differently after the upgrade, so that its pods keep Guaranteed QoS (see [Host memory floor](../concepts/profiles.md#host-memory-floor)):
+
+- **Memory.** Earlier releases replaced the explicit limit with the generated value, twice `VLLM_CPU_KVCACHE_SPACE`, as both request and limit. The explicit limit is now kept and is also the request.
+- **CPU.** Earlier releases requested the `acceleratorCount` when the explicit limit was above it. The explicit limit is now also the request.
+
+The profile's `status.resources` changes on its first reconcile after the upgrade, and the predictors of the services that use it restart with the new values. If the new request exceeds every matching node's allocatable memory or CPU, the profile reports `NotAvailable`. A `ResourceQuota` can refuse the new pods. Profiles that set both the request and the limit, or neither, are unchanged, and so are other CPU profiles.
+
+Before you upgrade, find the affected profiles:
+
+```bash
+kubectl get aimprofiles.aim.eai.amd.com,aimclusterprofiles.aim.eai.amd.com -A -o json | jq -r '.items[]
+  | select(.spec.acceleratorType == "cpu" and ((.spec.acceleratorModel // "") | startswith("EPYC")))
+  | (.spec.resources // {}) as $r
+  | [("memory", "cpu") | select(($r.limits // {})[.] != null and ($r.requests // {})[.] == null)] as $keys
+  | select($keys | length > 0)
+  | "\(.kind) \(.metadata.namespace // "-")/\(.metadata.name) limits without requests: \($keys | join(","))"'
+```
+
+To keep a profile's current values, set the request next to the limit in its `spec.resources` before you upgrade. For memory, an earlier release applies neither value unless the request is set, so set both to the values in the profile's `status.resources`.
+
 ### Caches of NotAvailable profiles
 
 The `AIMProfileCache` of a profile that no node fits, by accelerator labels or resources, now becomes `Ready` once its artifacts are, with `ProfileReady=False / HardwareNotAvailable`. Earlier releases kept such a cache `NotAvailable`. This applies to every such profile, with or without a host memory floor. After the upgrade:
