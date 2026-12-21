@@ -32,7 +32,51 @@ env:
   CHART_OCI_REPO: oci://registry-1.docker.io/silogenai
 
 jobs:
+  downloader-lock-check:
+    # A release or candidate must not ship an artifact downloader lock that is
+    # out of date or pins a yanked version, so this runs before create-tag tags
+    # a button run and before compile-release builds a pushed tag. *int-test
+    # builds aren't checked. Kept apart from compile-release so that the tools
+    # it downloads never run in the job that holds the push credentials.
+    if: github.repository == 'amd-enterprise-ai/aim-engine'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+
+    steps:
+      - name: Decide whether the version is checked
+        id: version
+        env:
+          # Empty for a pushed tag, whose name is the version.
+          DISPATCHED_VERSION: ${{ inputs.version }}
+        run: |
+          version="${DISPATCHED_VERSION:-${GITHUB_REF_NAME}}"
+          if [[ "${version}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc[0-9]+)?$ ]]; then
+            echo "check=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::Not checking the artifact downloader lock for ${version}."
+          fi
+
+      - name: Checkout repository
+        if: steps.version.outputs.check == 'true'
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        if: steps.version.outputs.check == 'true'
+        uses: jdx/mise-action@v2
+        with:
+          install_args: uv
+
+      - name: Check the artifact downloader lock
+        if: steps.version.outputs.check == 'true'
+        run: |
+          if ! make downloader-lock-check; then
+            echo "::error::The artifact downloader lock fails make downloader-lock-check, so this version isn't built. Fix the lock on main through a pull request, then tag a new candidate. See \"Artifact Downloader Lock\" in docs/docs/contributing/release-process.md."
+            exit 1
+          fi
+
   create-tag:
+    needs: downloader-lock-check
     # A tag pushed with the workflow token doesn't start another run, so this
     # run builds the version and syncs the docs itself. Tagging is its own job
     # so that re-running a failed build doesn't try to create the tag again.
@@ -72,12 +116,13 @@ jobs:
           echo "Tagged \`${VERSION}\` at ${GITHUB_SHA}." >> "$GITHUB_STEP_SUMMARY"
 
   compile-release:
-    needs: create-tag
+    needs: [downloader-lock-check, create-tag]
     # Forks and mirrors must not push to the silogenai org, and only tags may
     # publish: the tag name is the version that promotion copies. A pushed tag
     # skips create-tag; a Run workflow button run builds only once it tagged.
     if: >-
       !cancelled() && github.repository == 'amd-enterprise-ai/aim-engine' &&
+      needs.downloader-lock-check.result == 'success' &&
       ((github.event_name == 'push' && github.ref_type == 'tag') ||
       needs.create-tag.result == 'success')
     runs-on: ubuntu-latest

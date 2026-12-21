@@ -64,6 +64,9 @@ failed jobs** on that run: the tag already exists, so a new run is rejected.
 
 The `compile-release` workflow builds every `v*` and `*int-test` tag:
 
+- for `vX.Y.Z` and `vX.Y.Z-rcN`, first runs `make downloader-lock-check`; a
+  **Run workflow** run checks before it creates the tag (see "Artifact
+  Downloader Lock" below)
 - regenerates CRDs, then runs `make test-rbac-contract` before packaging or
   publishing Helm/CRD artifacts
 - for `vX.Y.Z` tags, attaches `install.yaml`, `crds.yaml`, the Helm chart
@@ -165,6 +168,15 @@ preparing a release never changes it:
   release branch. It stops if the lock is out of date with `requirements.in`,
   or pins a version that has been yanked on PyPI. Fix the lock on `main`
   through a pull request, then run `make release-prep` again.
+- A version can be yanked after release preparation, so `compile-release`
+  runs the same check for every release and release candidate before it
+  builds or pushes anything; a **Run workflow** run checks before it creates
+  the tag. If the check fails, nothing is built. Fix the lock on `main`
+  through a pull request, then tag a new release candidate: the final release
+  must ship the packages the candidates were tested with. A final version tag
+  pushed with `make release` stays behind with nothing built from it; delete
+  it (`git push origin --delete vX.Y.Z`) before tagging the final release
+  again.
 - The release context's `downloader-lock.diff` shows how the lock moved since
   the previous release, for the release notes.
 - The release pull request commits only `CHANGELOG.md`. Don't merge a lock
