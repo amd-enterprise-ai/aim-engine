@@ -587,18 +587,18 @@ func findLatestEventByReasons(events []corev1.Event, reasons []string) *corev1.E
 		if !reasonSet[event.Reason] {
 			continue
 		}
-		if latestEvent == nil || lastObserved(event).After(lastObserved(latestEvent)) {
+		if latestEvent == nil || EventLastObservedTime(event).After(EventLastObservedTime(latestEvent)) {
 			latestEvent = event
 		}
 	}
 	return latestEvent
 }
 
-// lastObserved is when an event last occurred. Events written through
+// EventLastObservedTime is when an event last occurred. Events written through
 // events.k8s.io/v1, such as the scheduler's FailedScheduling, have no
 // lastTimestamp: a repeated one records the time in its series, a new one in
 // eventTime.
-func lastObserved(event *corev1.Event) time.Time {
+func EventLastObservedTime(event *corev1.Event) time.Time {
 	switch {
 	case event.Series != nil:
 		return event.Series.LastObservedTime.Time
