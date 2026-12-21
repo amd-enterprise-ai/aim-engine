@@ -3,6 +3,10 @@
 # The Makefile's lock targets resolve requirements.txt for the version here.
 FROM python:3.12-slim
 
+# Keeps apt-get from prompting. An ARG applies only while building; an ENV
+# would stay set in the image.
+ARG DEBIAN_FRONTEND=noninteractive
+
 # Optional build secret id=pip_ca: a CA bundle used only to let pip validate TLS
 # behind an intercepting proxy. Never copied into the image; absent on clean
 # networks, where pip's default bundle is used.
