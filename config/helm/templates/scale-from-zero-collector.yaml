@@ -31,7 +31,6 @@ metadata:
   name: {{ $collectorName }}
   namespace: {{ .Release.Namespace }}
   labels:
-    app.kubernetes.io/name: aim-scale-from-zero
     app.kubernetes.io/component: gateway-metrics-collector
     {{- include "chart.labels" . | nindent 4 }}
 {{ if $isEnvoyGateway }}
@@ -44,7 +43,6 @@ kind: ClusterRole
 metadata:
   name: {{ $collectorName }}
   labels:
-    app.kubernetes.io/name: aim-scale-from-zero
     app.kubernetes.io/component: gateway-metrics-collector
     {{- include "chart.labels" . | nindent 4 }}
 rules:
@@ -57,7 +55,6 @@ kind: ClusterRoleBinding
 metadata:
   name: {{ $collectorName }}
   labels:
-    app.kubernetes.io/name: aim-scale-from-zero
     app.kubernetes.io/component: gateway-metrics-collector
     {{- include "chart.labels" . | nindent 4 }}
 roleRef:
@@ -76,7 +73,6 @@ metadata:
   name: {{ $resourceName }}
   namespace: {{ .Release.Namespace }}
   labels:
-    app.kubernetes.io/name: aim-scale-from-zero
     app.kubernetes.io/component: gateway-metrics-collector
     {{- include "chart.labels" . | nindent 4 }}
 spec:

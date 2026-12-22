@@ -189,7 +189,7 @@ func removeModelProfilesCleanupFinalizers(model *aimv1alpha2.AIMModel) {
 func (r *AIMModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 
-	r.Recorder = mgr.GetEventRecorderFor("aim-" + modelControllerName + "-controller")
+	r.Recorder = mgr.GetEventRecorderFor("aim-" + modelControllerName + "-controller") //nolint:staticcheck // SA1019: migrating to events.k8s.io/v1 (GetEventRecorder) requires RBAC and call-site changes.
 	r.reconciler = &aimmodel.ModelReconciler{Clientset: r.Clientset, DRAAPIServed: r.DRAAPIServed}
 	r.pipeline = controllerutils.Pipeline[
 		*aimv1alpha2.AIMModel,

@@ -146,7 +146,7 @@ func TestReconcile_releasesServiceFieldsOfLazyObjects(t *testing.T) {
 	if err := unstructured.SetNestedStringMap(stale.Object, map[string]string{"stale.yaml": "old profile"}, "data"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Patch(ctx, stale, client.Apply, client.FieldOwner(serviceFieldOwner)); err != nil {
+	if err := c.Apply(ctx, client.ApplyConfigurationFromUnstructured(stale), client.FieldOwner(serviceFieldOwner)); err != nil {
 		t.Fatalf("apply the stale key as the AIMService controller: %v", err)
 	}
 

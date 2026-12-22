@@ -90,7 +90,3 @@ type AIMModelList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []AIMModel `json:"items"`
 }
-
-func init() {
-	SchemeBuilder.Register(&AIMModel{}, &AIMModelList{})
-}

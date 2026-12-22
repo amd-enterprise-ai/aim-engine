@@ -139,7 +139,7 @@ func ReleaseFieldManager(
 		release.SetNamespace(obj.GetNamespace())
 		release.SetName(obj.GetName())
 		release.SetUID(obj.GetUID())
-		if err := k8sClient.Patch(ctx, release, client.Apply, client.FieldOwner(fieldManager)); err != nil {
+		if err := k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(release), client.FieldOwner(fieldManager)); err != nil {
 			return fmt.Errorf("failed to release the fields of %s on %s %s/%s: %w",
 				fieldManager, gvk.Kind, obj.GetNamespace(), obj.GetName(), err)
 		}
@@ -303,7 +303,7 @@ func applyDesiredState(
 		if err := k8sClient.Patch(
 			ctx,
 			obj,
-			client.Apply,
+			client.Apply, //nolint:staticcheck // SA1019: typed client.Object SSA stays on Patch until ApplyConfiguration builders exist.
 			patchOpts...,
 		); err != nil {
 			applyErr := fmt.Errorf("failed to apply %s %s/%s: %w", gvk.Kind, key.Namespace, key.Name, err)

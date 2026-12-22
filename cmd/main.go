@@ -362,14 +362,14 @@ func setupControllers(
 
 	if err := (&v1alpha1controller.AIMRuntimeConfigReconciler{
 		Client:   mgr.GetClient(),
-		Recorder: mgr.GetEventRecorderFor("aimruntimeconfig"),
+		Recorder: mgr.GetEventRecorderFor("aimruntimeconfig"), //nolint:staticcheck // SA1019: migrating to events.k8s.io/v1 (GetEventRecorder) requires RBAC and call-site changes.
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("AIMRuntimeConfig: %w", err)
 	}
 
 	if err := (&v1alpha1controller.AIMClusterRuntimeConfigReconciler{
 		Client:   mgr.GetClient(),
-		Recorder: mgr.GetEventRecorderFor("aimclusterruntimeconfig"),
+		Recorder: mgr.GetEventRecorderFor("aimclusterruntimeconfig"), //nolint:staticcheck // SA1019: migrating to events.k8s.io/v1 (GetEventRecorder) requires RBAC and call-site changes.
 	}).SetupWithManager(mgr); err != nil {
 		return fmt.Errorf("AIMClusterRuntimeConfig: %w", err)
 	}

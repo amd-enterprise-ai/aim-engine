@@ -347,6 +347,9 @@ jobs:
       - name: Generate Helm chart
         run: make helm
 
+      - name: Verify Helm chart renders through kustomize
+        run: ./hack/verify-helm-strict-yaml.sh dist/chart
+
       - name: Create aim-system namespace
         run: kubectl create namespace aim-system --dry-run=client -o yaml | kubectl apply -f -
 
