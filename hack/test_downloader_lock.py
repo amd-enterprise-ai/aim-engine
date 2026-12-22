@@ -241,6 +241,15 @@ class RefreshDownloaderLockTest(unittest.TestCase):
     def setUpClass(cls):
         if shutil.which("uv") is None:
             raise RuntimeError("uv not found on PATH; run `mise exec -- make test-downloader-lock`")
+        # The script runs outside the repository, where a mise shim for uv finds
+        # no mise.toml and refuses to run, so hand it the binary uv resolves to here.
+        cls.uv = subprocess.run(
+            ["uv", "run", "--quiet", "--no-project", "python", "-c", "import os; print(os.environ['UV'])"],
+            cwd=HACK,
+            capture_output=True,
+            text=True,
+            check=True,
+        ).stdout.strip()
 
     def refresh(self, upgraded_lock, fake_uv=None, make_error=""):
         """Run the script in a checkout whose lock is BEFORE; return (status, stdout, $GITHUB_OUTPUT)."""
@@ -254,6 +263,8 @@ class RefreshDownloaderLockTest(unittest.TestCase):
             for name, text in executables.items():
                 (fake_bin / name).write_text(text)
                 (fake_bin / name).chmod(0o755)
+            if not fake_uv:
+                (fake_bin / "uv").symlink_to(self.uv)
             upgraded = root / "upgraded.txt"
             if upgraded_lock is not None:
                 upgraded.write_text(upgraded_lock)
