@@ -1,4 +1,7 @@
 name: Tests
+# all-checks finds the runs that marking a pull request ready for review starts
+# by the action at the start of this title, so keep it first.
+run-name: "${{ github.event.action || github.ref_name }}: ${{ github.event.pull_request.title || github.workflow }}"
 
 on:
   pull_request:
