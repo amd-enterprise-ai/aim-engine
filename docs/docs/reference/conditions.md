@@ -283,6 +283,14 @@ Informational; it never affects `Ready`. Set only while a metric in `spec.autoSc
 |---|---|---|
 | `False` | `QueryMetricsNotListed` | The message names the metrics, for example `spec.autoScaling.metrics[1]`. List the metrics that each query reads in `metricNames`. |
 
+### HostMemoryFloorMet
+
+Informational; it never affects `Ready`. Set only while `spec.resources` sets memory and the effective memory limit, after merging over the resolved profile's `status.resources`, is below the profile's `spec.minHostMemory` plus its `/dev/shm` size. The override still applies, so the model may be OOMKilled. A Warning event is emitted when the condition appears. See [Host memory floor](../concepts/profiles.md#host-memory-floor).
+
+| Status | Reason | Description |
+|---|---|---|
+| `False` | `MemoryLimitBelowFloor` | The message names the effective limit and the amount the profile needs. Raise `spec.resources.limits.memory` or remove it to use the profile's limit. |
+
 ## AIMModel / AIMClusterModel conditions (v1alpha2)
 
 ### DiscoveryReady
@@ -296,7 +304,7 @@ Set for image-backed models (`spec.image` set), including models with inline `sp
 | `False` | `DiscoveryStarted` | Discovery Job has been launched |
 | `False` | `DiscoveryInProgress` | Discovery Job is running |
 | `False` | `LogParseFailed` | Discovery completed but logs could not be parsed |
-| `False` | `CacheParseFailed` | Discovery cache `ConfigMap` could not be parsed |
+| `False` | `CacheParseFailed` | The discovered profiles or the discovery cache `ConfigMap` could not be parsed. After a discovery Job, the attempt counts as failed and backs off |
 | `False` | `DiscoveryFailed` | Discovery Job failed (image pull failure, registry auth, etc.) |
 | `False` | `DiscoveryImagePullFailed` | The discovery pod can't pull the image; the Job is deleted and the attempt backs off. An auth or not-found error deletes it right away; for other pull errors the kubelet retries for 10 minutes first |
 | `False` | `DiscoveryCountFailed` | Could not count current attempts |
@@ -441,6 +449,17 @@ Set when AIM Engine runs with [LLMInferenceService support](../admin/kserve-conf
 | `False` | `ApplyFailed` | KServe rejected the apply, typically because the LLMInferenceService controller's webhook is unavailable. Retried every 30 seconds; emits a warning event |
 
 ## AIMProfileCache conditions
+
+### ProfileReady
+
+Reports the referenced `AIMProfile` or `AIMClusterProfile`. A profile that no node fits does not gate aggregate `Ready`, so a service whose `spec.resources` fit a node can still deploy it and mount the cache. Every other not-ready profile keeps the cache from becoming `Ready`.
+
+| Status | Reason | Description |
+|---|---|---|
+| `True` | the profile's reason | The profile is `Ready` |
+| `False` | `HardwareNotAvailable` | No node matches the profile's accelerator labels and resources. The cache is `Ready` once its artifacts are; a `Warning` event is emitted when this appears |
+| `False` | `ReferenceNotFound` | The profile does not exist; the cache is `Failed` |
+| `False` | the profile's reason | The profile is not ready for another reason; the cache is not `Ready` |
 
 ### ArtifactsReady
 

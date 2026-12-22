@@ -151,7 +151,7 @@ spec:
                   aim.eai.amd.com/service: kwok-dra-service
               spec:
                 predictor:
-                  (resourceClaims[?name == 'gpus'] | length(@)): 1
+                  (resourceClaims[?name == 'gpus'] || `[]` | length(@)): 1
                   # Tolerates the fake nodes' amd.com/gpu taint without spec.tolerations.
                   (tolerations[?key == 'amd.com/gpu' && operator == 'Exists' && effect == 'NoSchedule'] | length(@)): 1
                   model:

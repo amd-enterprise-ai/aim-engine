@@ -73,7 +73,3 @@ func (img *AIMModel) GetStatus() *AIMModelStatus {
 func (img *AIMModel) GetRuntimeConfigRef() RuntimeConfigRef {
 	return img.Spec.RuntimeConfigRef
 }
-
-func init() {
-	SchemeBuilder.Register(&AIMModel{}, &AIMModelList{})
-}

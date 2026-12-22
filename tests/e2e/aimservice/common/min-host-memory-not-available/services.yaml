@@ -1,0 +1,30 @@
+# Both services share the profile's cache. The first sets memory that fits
+# a node; the second takes the profile's 4Ti, which fits none.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMService
+metadata:
+  name: explicit-memory
+spec:
+  profile:
+    name: test-min-host-memory-not-available
+  runtimeConfigName: min-host-memory-not-available
+  caching:
+    mode: Shared
+  resources:
+    requests:
+      memory: 2Gi
+    limits:
+      memory: 2Gi
+  replicas: 1
+---
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMService
+metadata:
+  name: profile-memory
+spec:
+  profile:
+    name: test-min-host-memory-not-available
+  runtimeConfigName: min-host-memory-not-available
+  caching:
+    mode: Shared
+  replicas: 1

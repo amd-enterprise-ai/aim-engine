@@ -90,7 +90,7 @@ func (r *AIMProfileSetReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 func (r *AIMProfileSetReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
-	r.Recorder = mgr.GetEventRecorderFor("aim-" + profileSetControllerName + "-controller")
+	r.Recorder = mgr.GetEventRecorderFor("aim-" + profileSetControllerName + "-controller") //nolint:staticcheck // SA1019: migrating to events.k8s.io/v1 (GetEventRecorder) requires RBAC and call-site changes.
 	r.reconciler = &aimprofileset.ProfileSetReconciler{Scheme: r.Scheme, APIReader: mgr.GetAPIReader()}
 	r.pipeline = controllerutils.Pipeline[
 		*aimv1alpha2.AIMProfileSet,

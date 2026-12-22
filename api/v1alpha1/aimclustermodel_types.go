@@ -80,7 +80,3 @@ func (img *AIMClusterModel) GetStatus() *AIMModelStatus {
 func (img *AIMClusterModel) GetRuntimeConfigRef() RuntimeConfigRef {
 	return img.Spec.RuntimeConfigRef
 }
-
-func init() {
-	SchemeBuilder.Register(&AIMClusterModel{}, &AIMClusterModelList{})
-}

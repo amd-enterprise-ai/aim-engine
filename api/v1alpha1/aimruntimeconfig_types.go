@@ -47,7 +47,3 @@ type AIMRuntimeConfigList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []AIMRuntimeConfig `json:"items"`
 }
-
-func init() {
-	SchemeBuilder.Register(&AIMRuntimeConfig{}, &AIMRuntimeConfigList{})
-}

@@ -25,6 +25,7 @@ package aimmodel
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -227,28 +228,11 @@ func DecideDiscovery(ctx context.Context, c client.Client, in DiscoveryInputs, f
 			}
 			// Attach owner so the cache is GC'd with the model.
 			cm.OwnerReferences = []metav1.OwnerReference{in.OwnerRef}
-			// Reset attempts on success.
-			nextState.Attempts = 0
-			nextState.LastFailureReason = ""
-			nextState.LastAttemptTime = nil
-			catalog, err := aimprofile.CachedDiscoveryCatalog(cm)
-			if err != nil {
-				return DiscoveryDecision{
-					State:                nextState,
-					CompletedJobToDelete: job,
-					Progressing:          true,
-					Reason:               "CacheParseFailed",
-					Message:              err.Error(),
-				}
+			decision := decideDiscoveredCache(nextState, job, cm)
+			if decision.Catalog == nil {
+				logger.Error(errors.New(decision.Message), "failed to parse discovered profiles", "job", job.Name)
 			}
-			return DiscoveryDecision{
-				Catalog:              catalog,
-				DesiredCache:         cm,
-				CompletedJobToDelete: job,
-				State:                nextState,
-				Reason:               "DiscoverySucceeded",
-				Message:              fmt.Sprintf("Discovered %d profiles", len(catalog.Profiles)),
-			}
+			return decision
 		}
 
 		// Job failed: record the reason, bump attempts, let backoff gate the retry.
@@ -376,6 +360,36 @@ func buildCacheFromJob(ctx context.Context, c client.Client, in DiscoveryInputs,
 		return nil, err
 	}
 	return cm, nil
+}
+
+// decideDiscoveredCache parses the cache built from the logs of a succeeded
+// Job. A cache that parses ends the attempts. One that doesn't is not stored
+// and counts as a failed attempt: the image would produce the same profiles
+// again, so the backoff must gate the next Job. The recorded failure carries
+// the parse error, so the backoff message still names the profile file.
+func decideDiscoveredCache(state *aimv1alpha1.ModelDiscoveryState, job *batchv1.Job, cm *corev1.ConfigMap) DiscoveryDecision {
+	catalog, err := aimprofile.CachedDiscoveryCatalog(cm)
+	if err != nil {
+		recordDiscoveryFailure(state, job, "CacheParseFailed: "+err.Error())
+		return DiscoveryDecision{
+			State:                state,
+			CompletedJobToDelete: job,
+			Progressing:          true,
+			Reason:               "CacheParseFailed",
+			Message:              err.Error(),
+		}
+	}
+	state.Attempts = 0
+	state.LastFailureReason = ""
+	state.LastAttemptTime = nil
+	return DiscoveryDecision{
+		Catalog:              catalog,
+		DesiredCache:         cm,
+		CompletedJobToDelete: job,
+		State:                state,
+		Reason:               "DiscoverySucceeded",
+		Message:              fmt.Sprintf("Discovered %d profiles", len(catalog.Profiles)),
+	}
 }
 
 // recordDiscoveryFailure counts the failure of job toward the backoff once.

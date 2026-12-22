@@ -153,7 +153,7 @@ func (r *AIMClusterModelReconciler) Reconcile(ctx context.Context, req ctrl.Requ
 func (r *AIMClusterModelReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 
-	r.Recorder = mgr.GetEventRecorderFor("aim-" + clusterModelControllerName + "-controller")
+	r.Recorder = mgr.GetEventRecorderFor("aim-" + clusterModelControllerName + "-controller") //nolint:staticcheck // SA1019: migrating to events.k8s.io/v1 (GetEventRecorder) requires RBAC and call-site changes.
 	r.reconciler = &aimmodel.ClusterModelReconciler{Clientset: r.Clientset, DRAAPIServed: r.DRAAPIServed}
 	r.pipeline = controllerutils.Pipeline[
 		*aimv1alpha2.AIMClusterModel,
