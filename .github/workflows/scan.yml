@@ -66,8 +66,13 @@ jobs:
         include:
           - name: operator
             context: .
+            # The operator Dockerfile refuses to build without VERSION. The
+            # value only names the default artifact-downloader image tag
+            # compiled into the binary, which the scan doesn't read.
+            build_args: --build-arg VERSION=scan
           - name: artifact-downloader
             context: images/artifact-downloader
+            build_args: ""
     steps:
       - name: Clone the code
         uses: actions/checkout@v4
@@ -79,7 +84,7 @@ jobs:
           MISE_LOCAL_CONFIG_ALLOWED: "0"
 
       - name: Build the image
-        run: docker build -t "scan/${{ matrix.name }}:ci" "${{ matrix.context }}"
+        run: docker build ${{ matrix.build_args }} -t "scan/${{ matrix.name }}:ci" "${{ matrix.context }}"
 
       - name: Scan the image
         run: |
