@@ -168,15 +168,15 @@ preparing a release never changes it:
   release branch. It stops if the lock is out of date with `requirements.in`,
   or pins a version that has been yanked on PyPI. Fix the lock on `main`
   through a pull request, then run `make release-prep` again.
-- A version can be yanked after release preparation, so `compile-release`
-  runs the same check for every release and release candidate before it
-  builds or pushes anything; a **Run workflow** run checks before it creates
-  the tag. If the check fails, nothing is built. Fix the lock on `main`
-  through a pull request, then tag a new release candidate: the final release
-  must ship the packages the candidates were tested with. A final version tag
-  pushed with `make release` stays behind with nothing built from it; delete
-  it (`git push origin --delete vX.Y.Z`) before tagging the final release
-  again.
+- A version can be yanked after release preparation, so `make release` and a
+  **Run workflow** run check again before they create the tag, and
+  `compile-release` checks every release and release candidate before it
+  builds or pushes anything. If a check fails, fix the lock on `main` through
+  a pull request, then tag a new release candidate: the final release must
+  ship the packages the candidates were tested with. A tag pushed by hand is
+  checked only by `compile-release`; if that check fails, nothing is built
+  from the tag, so delete it (`git push origin --delete vX.Y.Z`) before
+  tagging that version again.
 - The release context's `downloader-lock.diff` shows how the lock moved since
   the previous release, for the release notes.
 - The release pull request commits only `CHANGELOG.md`. Don't merge a lock
