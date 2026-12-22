@@ -134,7 +134,7 @@ func (r *AIMClusterProfileReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Scheme:         r.Scheme,
 		Clientset:      r.Clientset,
 	}
-	r.Recorder = mgr.GetEventRecorderFor(r.pipeline.GetFullName())
+	r.Recorder = mgr.GetEventRecorderFor(r.pipeline.GetFullName()) //nolint:staticcheck // SA1019: migrating to events.k8s.io/v1 (GetEventRecorder) requires RBAC and call-site changes.
 	r.pipeline.Recorder = r.Recorder
 
 	// Index AIMClusterProfile by aimId and ownership annotations for efficient lookups.

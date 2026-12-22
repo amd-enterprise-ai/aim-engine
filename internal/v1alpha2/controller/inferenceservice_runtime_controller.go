@@ -567,7 +567,7 @@ func (r *RuntimeProjectionReconciler) readyProfileCache(
 
 func (r *RuntimeProjectionReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Recorder == nil {
-		r.Recorder = mgr.GetEventRecorderFor("aim-" + runtimeProjectionControllerName + "-controller")
+		r.Recorder = mgr.GetEventRecorderFor("aim-" + runtimeProjectionControllerName + "-controller") //nolint:staticcheck // SA1019: migrating to events.k8s.io/v1 (GetEventRecorder) requires RBAC and call-site changes.
 	}
 	if r.APIReader == nil {
 		r.APIReader = mgr.GetAPIReader()

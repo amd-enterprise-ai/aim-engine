@@ -545,7 +545,7 @@ func quantityPtrEqual(a, b *resource.Quantity) bool {
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *AIMArtifactReconciler) SetupWithManager(mgr ctrl.Manager) error {
-	r.Recorder = mgr.GetEventRecorderFor("aim-" + artifactName + "-controller")
+	r.Recorder = mgr.GetEventRecorderFor("aim-" + artifactName + "-controller") //nolint:staticcheck // SA1019: migrating to events.k8s.io/v1 (GetEventRecorder) requires RBAC and call-site changes.
 	r.reconciler = &aimartifact.ArtifactReconciler{
 		Clientset: r.Clientset,
 		Scheme:    r.Scheme,

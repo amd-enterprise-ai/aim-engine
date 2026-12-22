@@ -54,7 +54,3 @@ type AIMClusterRuntimeConfigList struct {
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []AIMClusterRuntimeConfig `json:"items"`
 }
-
-func init() {
-	SchemeBuilder.Register(&AIMClusterRuntimeConfig{}, &AIMClusterRuntimeConfigList{})
-}

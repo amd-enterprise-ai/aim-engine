@@ -63,7 +63,7 @@ releases:
   - name: keda
     namespace: keda
     chart: kedacore/keda
-    version: 2.18.1
+    version: 2.21.0
     createNamespace: true
     wait: true
     timeout: 600
@@ -84,7 +84,7 @@ releases:
   - name: kserve-crd
     namespace: kserve-system
     chart: oci://ghcr.io/kserve/charts/kserve-crd
-    version: v0.20.0
+    version: v0.22.0-rc1
     createNamespace: true
     wait: true
     timeout: 600
@@ -96,7 +96,7 @@ releases:
   - name: kserve
     namespace: kserve-system
     chart: oci://ghcr.io/kserve/charts/kserve-resources
-    version: v0.20.0
+    version: v0.22.0-rc1
     createNamespace: false
     wait: true
     waitForJobs: true
@@ -135,7 +135,7 @@ releases:
   - name: kserve-llmisvc-crd
     namespace: kserve-system
     chart: oci://ghcr.io/kserve/charts/kserve-llmisvc-crd
-    version: v0.20.0
+    version: v0.22.0-rc1
     wait: true
     timeout: 600
     needs:
@@ -144,7 +144,7 @@ releases:
   - name: kserve-llmisvc
     namespace: kserve-system
     chart: oci://ghcr.io/kserve/charts/kserve-llmisvc-resources
-    version: v0.20.0
+    version: v0.22.0-rc1
     wait: true
     timeout: 600
     needs:
@@ -160,7 +160,7 @@ releases:
   - name: kserve-llmisvc-configs
     namespace: kserve-system
     chart: oci://ghcr.io/kserve/charts/kserve-runtime-configs
-    version: v0.20.0
+    version: v0.22.0-rc1
     wait: true
     timeout: 600
     needs:
