@@ -62,7 +62,7 @@ def score(group):
 
 
 def not_called(group):
-    analysis = group.get("experimentalAnalysis") or {}
+    analysis = group.get("experimental_analysis") or {}
     return bool(analysis) and not any(entry.get("called") for entry in analysis.values())
 
 

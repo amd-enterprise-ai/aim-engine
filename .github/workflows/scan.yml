@@ -11,6 +11,7 @@ on:
       - 'Dockerfile'
       - 'images/artifact-downloader/**'
       - 'hack/scan-dependencies.py'
+      - 'hack/test_scan_dependencies.py'
       - 'mise.toml'
       - '.github/workflows/scan.yml'
   schedule:
@@ -44,6 +45,9 @@ jobs:
         env:
           # Skip mise.local.toml which contains dev-only tools not needed in CI
           MISE_LOCAL_CONFIG_ALLOWED: "0"
+
+      - name: Test the report filter
+        run: make test-scan-dependencies
 
       - name: Scan go.mod and requirements files
         run: |

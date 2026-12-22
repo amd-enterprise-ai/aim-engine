@@ -683,6 +683,10 @@ SCAN_IMG ?= $(IMG)
 scan-deps: ## Report critical vulnerabilities in go.mod and requirements files (OSV-Scanner).
 	SCAN_FAIL_ON_CRITICAL=$(SCAN_FAIL_ON_CRITICAL) hack/scan-dependencies.py
 
+.PHONY: test-scan-dependencies
+test-scan-dependencies: ## Run the dependency scan report-filter tests.
+	python3 -B hack/test_scan_dependencies.py
+
 .PHONY: scan-image
 scan-image: ## Report critical vulnerabilities in a built image (Trivy): make scan-image SCAN_IMG=<image>.
 	trivy image --scanners vuln --severity CRITICAL --no-progress \
