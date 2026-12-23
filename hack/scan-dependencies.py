@@ -10,6 +10,9 @@ vulnerable function. A finding it marks as not called is left out. The
 analysis compiles the modules; SCAN_CALL_ANALYSIS= (empty) skips it, and every
 critical advisory in a dependency is then listed.
 
+An advisory without a CVSS score can't be rated critical. Its ID is printed, but
+it never fails the run.
+
 Exit status: 0 when the scan ran, also with findings; 1 with findings when
 SCAN_FAIL_ON_CRITICAL=1; 2 when the scan itself failed. On GitHub Actions each
 finding is also an annotation: an error when it fails the run, else a warning.
@@ -91,6 +94,18 @@ def critical_findings(report):
     return findings, unreached
 
 
+def unscored_advisories(report):
+    return sorted(
+        {
+            ", ".join(group["ids"])
+            for result in report.get("results", [])
+            for package in result["packages"]
+            for group in package.get("groups", [])
+            if not group.get("max_severity") and not not_called(group)
+        }
+    )
+
+
 def main():
     files = sys.argv[1:] or dependency_files()
     if not files:
@@ -110,6 +125,9 @@ def main():
     print(f"Scanned {len(files)} dependency files: {', '.join(files)}")
     if unreached:
         print(f"{unreached} critical advisories are in code the Go modules never call; not listed.")
+    unscored = unscored_advisories(report)
+    if unscored:
+        print(f"{len(unscored)} advisories have no CVSS score, so they can't be rated critical: {'; '.join(unscored)}")
     if not findings:
         print("No critical vulnerabilities.")
         return 0

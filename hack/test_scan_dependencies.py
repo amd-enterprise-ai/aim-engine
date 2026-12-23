@@ -22,9 +22,13 @@
 
 """Checks how hack/scan-dependencies.py filters OSV-Scanner's JSON report."""
 
+import contextlib
 import importlib.util
+import io
+import json
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 spec = importlib.util.spec_from_file_location(
@@ -80,6 +84,34 @@ class CriticalFindingsTest(unittest.TestCase):
         )
         self.assertEqual(findings, [])
         self.assertEqual(unreached, 0)
+
+
+class UnscoredAdvisoriesTest(unittest.TestCase):
+    def test_unscored_is_listed_unless_not_called(self):
+        advisories = scanner.unscored_advisories(
+            report(
+                group("GO-2026-0008", "", called=True),
+                group("GO-2026-0006", ""),
+                group("GO-2026-0007", "", called=False),
+                group("GO-2026-0009", "8.9"),
+            )
+        )
+        self.assertEqual(advisories, ["GO-2026-0006", "GO-2026-0008"])
+
+    def test_unscored_is_printed_and_does_not_fail_the_run(self):
+        def write_report(_files, report_path):
+            Path(report_path).write_text(json.dumps(report(group("GO-2026-0006", ""))), encoding="utf-8")
+
+        output = io.StringIO()
+        with (
+            mock.patch.object(scanner, "run_osv_scanner", write_report),
+            mock.patch("sys.argv", ["scan-dependencies.py", "go.mod"]),
+            mock.patch.dict("os.environ", {"SCAN_FAIL_ON_CRITICAL": "1"}),
+            contextlib.redirect_stdout(output),
+        ):
+            status = scanner.main()
+        self.assertEqual(status, 0)
+        self.assertIn("no CVSS score, so they can't be rated critical: GO-2026-0006", output.getvalue())
 
 
 if __name__ == "__main__":

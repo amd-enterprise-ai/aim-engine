@@ -348,7 +348,7 @@ Two scanners report known vulnerabilities. Both report critical findings only. I
 
 The workflow (`.github/workflows/scan.yml`) runs on pull requests that change a dependency file or an image, and once a day on `main`, because new advisories appear without a change in the repository. Findings are in the run's summary and, for dependencies, as errors on the pull request. The scheduled run fails when a new advisory affects `main`, and so does the next pull request that triggers the workflow, until the dependency is updated.
 
-"Critical" is a CVSS score of 9.0 or higher for OSV-Scanner and the `CRITICAL` severity for Trivy. The two take the score from different sources, so they can disagree about the same advisory.
+"Critical" is a CVSS score of 9.0 or higher for OSV-Scanner and the `CRITICAL` severity for Trivy. The two take the score from different sources, so they can disagree about the same advisory. Some advisories have no CVSS score, for example some that are only in the Go vulnerability database. `make scan-deps` prints their IDs but never fails on them, so check those by hand.
 
 To make a finding fail the target locally, as the workflow does:
 
