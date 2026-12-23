@@ -54,6 +54,7 @@ import (
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
+	"github.com/amd-enterprise-ai/aim-engine/internal/aimadapter"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/utils"
@@ -240,6 +241,7 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		APIReader:                    mgr.GetAPIReader(),
 		LLMInferenceService:          r.LLMInferenceService,
 		OpenTelemetryCollectorServed: r.OpenTelemetryCollectorServed,
+		RuntimeModelClient:           aimadapter.NewHTTPRuntimeModelClient(),
 	}
 	r.profilePipeline = &controllerutils.Pipeline[
 		*aimv1alpha2.AIMService,

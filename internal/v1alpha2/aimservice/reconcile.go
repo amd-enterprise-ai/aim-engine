@@ -91,6 +91,10 @@ type ProfileServiceReconciler struct {
 	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1. Node
 	// matching lists the DRA devices only when it does.
 	DRAAPIServed bool
+
+	// RuntimeModelClient lists the models each ready predictor replica serves,
+	// which promotes staged adapters to Loaded.
+	RuntimeModelClient aimadapter.RuntimeModelClient
 }
 
 // GetApplyOptions returns apply options derived from the merged
@@ -207,7 +211,8 @@ type ServiceFetchResult struct {
 	// adapterDeps holds the per-adapter artifacts, staging Jobs, and resolved
 	// base-model artifact for spec.adapters. Populated only when the service
 	// declares adapters. See internal/aimadapter.
-	adapterDeps aimadapter.Dependencies
+	adapterDeps    aimadapter.Dependencies
+	adapterRuntime aimadapter.RuntimeObservation
 }
 
 // ServiceObservation holds state derived from the fetch result plus any
@@ -972,6 +977,7 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 		parent, parentErr := resolveAdapterParent(&seedObs, &result)
 		result.adapterDeps = aimadapter.Fetch(ctx, c, service, parent)
 		result.adapterDeps.ParentResolutionErr = parentErr
+		result.adapterRuntime = r.observeAdapterRuntime(ctx, logger, service, result.inferenceServicePods)
 	}
 
 	logger.V(1).Info("Fetch complete",
@@ -981,6 +987,30 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 	)
 
 	return result
+}
+
+// observeAdapterRuntime lists the models served by each ready predictor
+// replica once an adapter has been staged. It returns an empty observation
+// while no predictor pods were fetched.
+func (r *ProfileServiceReconciler) observeAdapterRuntime(
+	ctx context.Context,
+	logger logr.Logger,
+	service *aimv1alpha2.AIMService,
+	pods *controllerutils.FetchResult[*corev1.PodList],
+) aimadapter.RuntimeObservation {
+	if !aimadapter.ShouldObserveRuntime(service) || pods == nil || !pods.OK() || pods.Value == nil {
+		return aimadapter.RuntimeObservation{}
+	}
+	observation := aimadapter.ObserveRuntimeModels(ctx, r.RuntimeModelClient, pods.Value)
+	if observation.FailedReplicas > 0 {
+		logger.V(1).Info(
+			"Runtime adapter observation incomplete; preserving last confirmed state",
+			"replicas", observation.Replicas,
+			"failedReplicas", observation.FailedReplicas,
+			"failures", observation.Failures,
+		)
+	}
+	return observation
 }
 
 // ComposeState interprets the fetch result and pre-computes derived artefacts
@@ -1093,6 +1123,7 @@ func (r *ProfileServiceReconciler) ComposeState(
 			fetch.mergedRuntimeConfig.Value,
 			fetch.mergedRuntimeConfig.Error,
 		)
+		obs.adapterState.Runtime = fetch.adapterRuntime
 	}
 
 	if migrationPreservationPinActive(fetch.service) {
@@ -1441,6 +1472,7 @@ func (r *ProfileServiceReconciler) PlanResources(
 	if switchAt := obs.allocation.switchAt; switchAt != nil {
 		planResult.RequestRequeueAfter(time.Until(switchAt.Time))
 	}
+	planResult.RequestRequeueAfter(aimadapter.RuntimePollRequeueAfter(service, obs.adapterState))
 
 	if obs.configErr != nil {
 		logger.V(1).Info("Config error, skipping resource planning", "err", obs.configErr.Error())

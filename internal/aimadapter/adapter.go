@@ -148,6 +148,10 @@ type State struct {
 	AdapterDiskPVC        string
 	AdapterDiskPVCUID     string
 	StorageBindingChanged bool
+	// Runtime is the latest complete or partial /v1/models observation across
+	// ready predictor replicas. It is report-only and never gates staging or
+	// InferenceService readiness.
+	Runtime RuntimeObservation
 	// ParentName is the resolved base model artifact, empty until it resolves.
 	ParentName string
 	// ParentRequestsAdapterDisk reports whether the parent sets spec.adapterDisk.
@@ -823,12 +827,14 @@ func stagedOnCurrentBinding(service *aimv1alpha2.AIMService, st State, name stri
 }
 
 // statusRecordsDownloaded reports whether status.adapters records the adapter as
-// Downloaded. Status describes the recorded adapter disk PVC, including while a
-// move away from it is held.
+// Downloaded, or as Loaded, which also means its bytes are on disk. Status
+// describes the recorded adapter disk PVC, including while a move away from it
+// is held.
 func statusRecordsDownloaded(service *aimv1alpha2.AIMService, name string) bool {
 	for i := range service.Status.Adapters {
 		if service.Status.Adapters[i].Name == name {
-			return service.Status.Adapters[i].State == aimv1alpha1.AdapterStateDownloaded
+			state := service.Status.Adapters[i].State
+			return state == aimv1alpha1.AdapterStateDownloaded || state == aimv1alpha1.AdapterStateLoaded
 		}
 	}
 	return false
@@ -1582,25 +1588,68 @@ func PreserveExistingMount(service *aimv1alpha2.AIMService, st State) bool {
 			(st.StorageBindingChanged && !st.BindingSwitchable && st.HeldAdapterDiskPVC == ""))
 }
 
-// DecorateStatus mirrors the disk-side adapter state onto the AIMService. While a
-// move is held, status.adapters describes the mounted disk; the move's progress
-// is reported by Health.
+// DecorateStatus mirrors the disk-side adapter state onto the AIMService and
+// folds in a complete runtime observation when one is available. Incomplete
+// runtime observations preserve the last confirmed load state rather than
+// turning a transient timeout into a false unload. While a move is held,
+// status.adapters describes the mounted disk; the move's progress is reported
+// by Health.
 func DecorateStatus(status *aimv1alpha1.AIMServiceStatus, st State) {
 	now := metav1.Now()
+	previous := make(map[string]aimv1alpha1.AIMServiceAdapterStatus, len(status.Adapters))
+	for _, adapter := range status.Adapters {
+		previous[adapter.Name] = adapter
+	}
+
 	observed := st.Adapters
 	if st.HeldAdapterDiskPVC != "" {
 		observed = st.RecordedAdapters
 	}
 	adapters := make([]aimv1alpha1.AIMServiceAdapterStatus, 0, len(observed))
 	for _, ad := range observed {
-		adapters = append(adapters, aimv1alpha1.AIMServiceAdapterStatus{
+		old, hadOld := previous[ad.Name]
+		item := aimv1alpha1.AIMServiceAdapterStatus{
 			Name:         ad.Name,
 			AdapterPath:  ad.AdapterPath,
 			ModelID:      ad.ModelID,
 			State:        ad.State,
 			LastObserved: &now,
 			LastError:    ad.LastError,
-		})
+		}
+
+		if ad.State == aimv1alpha1.AdapterStateDownloaded {
+			if st.Runtime.Complete && st.Runtime.Replicas > 0 {
+				loaded := st.Runtime.LoadedReplicas[ad.AdapterPath]
+				item.LoadedReplicas = fmt.Sprintf("%d/%d", loaded, st.Runtime.Replicas)
+				item.LastObserved = st.Runtime.ObservedAt.DeepCopy()
+				if loaded == st.Runtime.Replicas {
+					item.State = aimv1alpha1.AdapterStateLoaded
+				}
+			} else if hadOld && old.AdapterPath == ad.AdapterPath {
+				item.LoadedReplicas = old.LoadedReplicas
+				if old.LastObserved != nil {
+					item.LastObserved = old.LastObserved.DeepCopy()
+				}
+				if old.State == aimv1alpha1.AdapterStateLoaded {
+					item.State = aimv1alpha1.AdapterStateLoaded
+				}
+			}
+		}
+
+		// LastObserved tracks the latest reported state transition, not every
+		// identical poll. Preserving it for a stable observation prevents the
+		// status write from immediately retriggering another reconcile/poll.
+		if hadOld &&
+			old.AdapterPath == item.AdapterPath &&
+			old.ModelID == item.ModelID &&
+			old.State == item.State &&
+			old.LoadedReplicas == item.LoadedReplicas &&
+			old.LastError == item.LastError &&
+			old.LastObserved != nil {
+			item.LastObserved = old.LastObserved.DeepCopy()
+		}
+
+		adapters = append(adapters, item)
 	}
 	status.Adapters = adapters
 	// Report the valid startup ceiling resolved for this service. Configuration

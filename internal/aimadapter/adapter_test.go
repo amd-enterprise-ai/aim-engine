@@ -1582,12 +1582,14 @@ func TestFetchAndComposeHoldsMoveToPendingAdapterDisk(t *testing.T) {
 // garbage-collected, so it is not staged again; a new disk has no such record.
 func TestComposeKeepsStagedAdapterAfterStagingJobCleanup(t *testing.T) {
 	for _, tt := range []struct {
-		name        string
-		recordedPVC string
-		recorded    bool
-		wantState   aimv1alpha1.AIMAdapterState
+		name          string
+		recordedPVC   string
+		recorded      bool
+		recordedState aimv1alpha1.AIMAdapterState
+		wantState     aimv1alpha1.AIMAdapterState
 	}{
 		{name: "staged on the current disk", recordedPVC: testAdapterPVC, recorded: true, wantState: aimv1alpha1.AdapterStateDownloaded},
+		{name: "loaded on the current disk", recordedPVC: testAdapterPVC, recorded: true, recordedState: aimv1alpha1.AdapterStateLoaded, wantState: aimv1alpha1.AdapterStateDownloaded},
 		{name: "staged on the previous disk", recordedPVC: testOldAdapterPVC, recorded: true, wantState: aimv1alpha1.AdapterStatePending},
 		{name: "never staged", recordedPVC: testAdapterPVC, wantState: aimv1alpha1.AdapterStatePending},
 	} {
@@ -1597,7 +1599,11 @@ func TestComposeKeepsStagedAdapterAfterStagingJobCleanup(t *testing.T) {
 			svc.Status.AdapterDiskPersistentVolumeClaimUID = testAdapterPVCUID
 			svc.Status.AdapterSubtreeSyncKey = desiredAdapterKey(svc, tt.recordedPVC, testAdapterPVCUID)
 			if tt.recorded {
-				svc.Status.Adapters = []aimv1alpha1.AIMServiceAdapterStatus{statusAdapter("lora-a")}
+				recorded := statusAdapter("lora-a")
+				if tt.recordedState != "" {
+					recorded.State = tt.recordedState
+				}
+				svc.Status.Adapters = []aimv1alpha1.AIMServiceAdapterStatus{recorded}
 			}
 			deps := depsWith(modelParent(testAdapterPVC), map[string]*aimv1alpha1.AIMArtifact{
 				"lora-a": adapterArtifact("lora-a", "base"),
