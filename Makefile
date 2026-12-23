@@ -674,8 +674,9 @@ env-info: ## Show current environment configuration (derived from kubectl contex
 
 ##@ Security
 
-# Both scans report critical vulnerabilities only and don't fail on them.
-# SCAN_FAIL_ON_CRITICAL=1 makes a critical finding fail the target.
+# Both scans report critical vulnerabilities only and don't fail on them by
+# default. SCAN_FAIL_ON_CRITICAL=1 makes a critical finding fail the target;
+# the Vulnerability scan workflow sets it.
 SCAN_FAIL_ON_CRITICAL ?= 0
 SCAN_IMG ?= $(IMG)
 
