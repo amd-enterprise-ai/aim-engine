@@ -17,3 +17,6 @@ tilt = "0.33.22"
 "aqua:terrastruct/d2" = "0.7.1"
 # Resolves images/artifact-downloader/requirements.txt (make downloader-lock).
 uv = "0.13.15"
+# Vulnerability scanners: OSV-Scanner for go.mod and requirements files, Trivy for built images.
+"aqua:google/osv-scanner" = "2.7.1"
+"aqua:aquasecurity/trivy" = "0.77.0"
