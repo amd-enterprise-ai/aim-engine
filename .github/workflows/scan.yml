@@ -1,9 +1,16 @@
 name: Vulnerability scan
+# all-checks finds the runs that marking a pull request ready for review starts
+# by the action at the start of this title, so keep it first.
+run-name: "${{ github.event.action || github.ref_name }}: ${{ github.event.pull_request.title || github.workflow }}"
 
 # Reports critical vulnerabilities only, and doesn't fail on them: the jobs fail
 # when a scan can't run. See docs/docs/contributing/testing.md#vulnerability-scans.
 on:
   pull_request:
+    # A pull request opened by GITHUB_TOKEN starts no workflows; marking it
+    # ready for review starts them. Jobs skip ready_for_review on any other
+    # pull request, whose checks already ran.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - '**/go.mod'
       - '**/go.sum'
@@ -22,10 +29,6 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  group: scan-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
-  cancel-in-progress: true
-
 # Opt JavaScript actions onto Node 24 ahead of GitHub's June 16, 2026 default
 # flip. See https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
 env:
@@ -34,8 +37,14 @@ env:
 jobs:
   dependencies:
     name: scan-dependencies
+    if: github.event.action != 'ready_for_review' || github.event.pull_request.user.login == 'github-actions[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    # Per job rather than per workflow: a skipped ready_for_review run would
+    # otherwise cancel the run whose result all-checks gates on.
+    concurrency:
+      group: scan-dependencies-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     steps:
       - name: Clone the code
         uses: actions/checkout@v4
@@ -62,8 +71,12 @@ jobs:
 
   images:
     name: scan-image (${{ matrix.name }})
+    if: github.event.action != 'ready_for_review' || github.event.pull_request.user.login == 'github-actions[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    concurrency:
+      group: scan-image-${{ github.event.pull_request.number || github.ref }}-${{ matrix.name }}
+      cancel-in-progress: true
     strategy:
       fail-fast: false
       matrix:

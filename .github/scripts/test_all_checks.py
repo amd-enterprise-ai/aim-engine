@@ -179,6 +179,16 @@ class ReadyForReviewContractTest(unittest.TestCase):
                     f"{name}: set this run-name, or all-checks can't tell its ready_for_review runs apart",
                 )
 
+    def test_concurrency_that_cancels_is_per_job(self):
+        for name, _, workflow in self.pull_request_workflows():
+            concurrency = workflow.get("concurrency")
+            if name != "all-checks.yml" and isinstance(concurrency, dict):
+                self.assertFalse(
+                    concurrency.get("cancel-in-progress"),
+                    f"{name}: move cancel-in-progress concurrency onto its jobs, or marking a pull request "
+                    "ready for review cancels the run all-checks gates on",
+                )
+
     def test_jobs_skip_ready_for_review_except_on_token_pull_requests(self):
         for name, _, workflow in self.pull_request_workflows():
             for job_id, job in workflow.get("jobs", {}).items():
