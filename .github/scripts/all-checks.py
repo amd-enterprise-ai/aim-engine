@@ -25,12 +25,12 @@
 
 Evaluates the ``on.pull_request`` filters of each workflow in
 ``.github/workflows`` against the pull request's changed files, waits for the
-latest run of every triggered workflow on the head commit, and exits non-zero
-unless all of them pass.
+gating run (see ``gating_runs``) of every triggered workflow on the head
+commit, and exits non-zero unless all of them pass.
 
 Inputs come from the environment: ``GITHUB_REPOSITORY``, ``GITHUB_WORKFLOW_REF``,
-``PR_NUMBER``, ``HEAD_SHA``, ``BASE_REF``, ``PR_ACTION``, and optionally
-``POLL_INTERVAL_SECONDS`` and ``START_TIMEOUT_SECONDS``.
+``PR_NUMBER``, ``HEAD_SHA``, ``BASE_REF``, ``PR_ACTION``, ``PR_AUTHOR``, and
+optionally ``POLL_INTERVAL_SECONDS`` and ``START_TIMEOUT_SECONDS``.
 """
 
 import json
@@ -50,6 +50,8 @@ PASSING_CONCLUSIONS = {"success", "neutral", "skipped"}
 # larger pull request may not start a path-filtered workflow that matches.
 PATH_FILTER_FILE_LIMIT = 300
 MAX_CONSECUTIVE_API_ERRORS = 5
+TOKEN_USER = "github-actions[bot]"
+READY_FOR_REVIEW_TITLE = "ready_for_review: "
 
 
 def as_list(value):
@@ -153,17 +155,43 @@ def changed_files(repo, pr_number):
     return gh_api_lines(f"repos/{repo}/pulls/{pr_number}/files?per_page=100", ".[].filename")
 
 
-def latest_runs(repo, head_sha):
-    """Return the newest pull_request run of each workflow file for the head commit."""
-    latest = {}
-    for line in gh_api_lines(
-        f"repos/{repo}/actions/runs?event=pull_request&head_sha={head_sha}&per_page=100",
-        ".workflow_runs[] | @json",
-    ):
-        run = json.loads(line)
-        if run["path"] not in latest or run["id"] > latest[run["path"]]["id"]:
-            latest[run["path"]] = run
-    return latest
+def gating_runs(runs, opened_by_token):
+    """Pick the run that gates each workflow file: its newest run that wasn't skipped, else its newest run.
+
+    Marking a pull request ready for review starts every workflow again, and
+    their jobs skip unless GITHUB_TOKEN opened the pull request. Every gated
+    workflow's run-name starts with the pull request action, so on any other
+    pull request those runs are dropped: a workflow that GitHub never started
+    for the head commit stays not started instead of passing on a skipped run.
+    Preferring runs that weren't skipped keeps a skipped run from replacing
+    the result of a run that did the work, even if its title lacks the action.
+    """
+    newest, newest_not_skipped = {}, {}
+    for run in runs:
+        if not opened_by_token and run["display_title"].startswith(READY_FOR_REVIEW_TITLE):
+            continue
+        path = run["path"]
+        if path not in newest or run["id"] > newest[path]["id"]:
+            newest[path] = run
+        if run["conclusion"] != "skipped" and (
+            path not in newest_not_skipped or run["id"] > newest_not_skipped[path]["id"]
+        ):
+            newest_not_skipped[path] = run
+    return {path: newest_not_skipped.get(path, run) for path, run in newest.items()}
+
+
+def latest_runs(repo, head_sha, opened_by_token):
+    """Return the gating pull_request run of each workflow file for the head commit."""
+    return gating_runs(
+        (
+            json.loads(line)
+            for line in gh_api_lines(
+                f"repos/{repo}/actions/runs?event=pull_request&head_sha={head_sha}&per_page=100",
+                ".workflow_runs[] | @json",
+            )
+        ),
+        opened_by_token,
+    )
 
 
 def describe(run):
@@ -196,6 +224,7 @@ def main():
     self_path = os.environ["GITHUB_WORKFLOW_REF"].split("@")[0].removeprefix(f"{repo}/")
     poll_seconds = int(os.environ.get("POLL_INTERVAL_SECONDS", "60"))
     start_timeout = int(os.environ.get("START_TIMEOUT_SECONDS", "600"))
+    opened_by_token = os.environ["PR_AUTHOR"] == TOKEN_USER
 
     candidates = load_candidates(self_path)
     files = changed_files(repo, os.environ["PR_NUMBER"])
@@ -218,7 +247,9 @@ def main():
     previous = None
     while True:
         try:
-            runs = {path: run for path, run in latest_runs(repo, head_sha).items() if path in candidates}
+            runs = {
+                path: run for path, run in latest_runs(repo, head_sha, opened_by_token).items() if path in candidates
+            }
             api_errors = 0
         except subprocess.CalledProcessError as err:
             api_errors += 1

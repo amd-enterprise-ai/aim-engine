@@ -11,7 +11,7 @@ This skill covers the full release lifecycle. Detect the current stage and proce
 
 - Every tag builds into the private `docker.io/silogenai` org. A release (`vX.Y.Z`) is then promoted byte-for-byte to the public `docker.io/amdenterpriseai` org by an external promotion tool, and only published after that.
 - A release or candidate starts from the `compile-release` **Run workflow** button on `main` (or `gh workflow run compile-release.yaml --ref main -f version=vX.Y.Z`), or from `make release`. Both run `hack/release/check-version.sh`, which rejects a version that isn't `vX.Y.Z` or `vX.Y.Z-rcN`, an existing tag, and a final version without a `CHANGELOG.md` section. Never create the tag or the release on the Releases page: `compile-release` creates the draft itself, and a release published there goes public before promotion, after which `publish-release` refuses it.
-- `compile-release` runs on a tag push, or creates the tag itself when started from the button. A tag created by a workflow starts no other workflows, so a button run also builds and syncs the docs in the same run. It builds the operator, the artifact downloader and both charts into `silogenai` and runs the Kind tests. For `vX.Y.Z` it also creates a draft GitHub release with internal install notes and the assets. Release candidates (`vX.Y.Z-rc1`) and `*int-test` tags get no GitHub release.
+- `compile-release` runs on a tag push, or creates the tag itself when started from the button. A tag created by a workflow starts no other workflows, so a button run also builds and syncs the docs in the same run. For `vX.Y.Z` and `vX.Y.Z-rcN` it first runs `make downloader-lock-check` in its `downloader-lock-check` job, before a button run creates the tag. It builds the operator, the artifact downloader and both charts into `silogenai` and runs the Kind tests. For `vX.Y.Z` it also creates a draft GitHub release with internal install notes and the assets. Release candidates (`vX.Y.Z-rc1`) and `*int-test` tags get no GitHub release.
 - `publish-release` runs from `main` via `workflow_dispatch`, normally started by the promotion tool. It checks the promoted artifacts can be pulled anonymously, then publishes the draft with the version's `CHANGELOG.md` section from `main` as "What's changed", followed by the public install instructions. It then force-pushes the `artifacts` branch.
 - `Docs - Sync to central repo` runs on every `v*` tag push, including candidates, and on pushes to `release/**` branches that change `docs/docs/`. For a button run, `compile-release` calls it.
 
@@ -43,15 +43,17 @@ If the user hasn't specified a version, ask them.
 
 Run:
 ```
-make release-prep VERSION=vX.Y.Z
+mise exec -- make release-prep VERSION=vX.Y.Z
 ```
 
-This creates branch `release/vX.Y.Z` and generates `.tmp/release-context/`.
+This creates branch `release/vX.Y.Z` and generates `.tmp/release-context/`. Before it creates the branch, it runs `make downloader-lock-check` and stops if the artifact downloader's Python lock (`images/artifact-downloader/requirements.txt`) is out of date with `requirements.in` or pins a version that was yanked on PyPI. Tell the user to fix the lock on `main` through a pull request, as the error says, and rerun once it's merged. Release prep never changes the lock: a release ships the lock that `main` built and tested during the cycle. `uv` comes from `mise install`.
 
-Check the `Base:` line in `release-context.md`: it should be the previous release. The script picks the most recent tag reachable from `main`, which can be a release candidate. If it is, rerun with the base explicitly:
+If the output includes a warning that a lock refresh pull request (`chore/downloader-lock-after-*`) is open, tell the user not to merge it until this release is published, and to close it then: the refresh after this release replaces it.
+
+Check the `Base:` line in `release-context.md`: it should be the previous release. The script picks the most recent tag reachable from `main`, skipping release candidates and `*int-test` tags. If it picked the wrong one, rerun with the base explicitly:
 ```bash
 git checkout main
-bash hack/release/prep.sh vX.Y.Z vPREVIOUS
+mise exec -- bash hack/release/prep.sh vX.Y.Z vPREVIOUS
 ```
 
 Proceed to Stage 2.
@@ -66,6 +68,7 @@ Read `.tmp/release-context/release-context.md`. Note the version, commit log, an
 - If `internal/` files appear → read `internal.diff` (full diff of controller/domain logic)
 - If `config/crd/` files appear → read `crds.diff` (full diff -- often large, skim for field changes)
 - If `config/helm/` files appear → read `helm.diff` (full diff)
+- If `downloader-lock.diff` moves `huggingface_hub`, `hf_xet` or another package that changes download behaviour → the release needs one **Changed** entry naming those upgrades. If `[Unreleased]` already has an entry about the artifact downloader's `huggingface_hub` version, update it to the versions in the lock instead of adding a second one. Skip this when only other transitive packages move.
 - `docs.diff` and `tests.diff` contain only a diffstat (file list with line counts), not full diffs. Use them to note scope of doc/test changes.
 - Skip files marked as empty in the summary table.
 
@@ -127,7 +130,7 @@ git pull
 
 ## Stage 4: Release candidates (optional)
 
-Candidates don't need a `CHANGELOG.md` section. Confirm with the user before tagging, then either ask them to use the Run workflow button with `vX.Y.Z-rc1`, or run:
+Candidates don't need a `CHANGELOG.md` section. Don't merge a change to `images/artifact-downloader/requirements.txt` between a candidate and the final release, including a lock refresh pull request: the final must ship the downloader dependencies the candidates were tested with. Confirm with the user before tagging, then either ask them to use the Run workflow button with `vX.Y.Z-rc1`, or run:
 
 ```bash
 git checkout main
@@ -188,6 +191,8 @@ gh run watch <run-id>
 
 If the build fails after a button run created the tag, re-run the failed jobs (`gh run rerun <run-id> --failed`); a new button run is rejected because the tag exists.
 
+If the `downloader-lock-check` job fails, the artifact downloader's lock is out of date or pins a version yanked since release prep, and nothing was built; a button run created no tag. Re-running won't help. Tell the user to fix the lock on `main` through a pull request, then tag a new candidate: the final must ship the downloader dependencies the candidates were tested with. `make release` runs the same check before it pushes the tag, so this happens only to a tag pushed by hand, or when a version was yanked in between. That tag stays behind with nothing built from it, and must be deleted (`git push origin --delete vX.Y.Z`) before that version is tagged again; confirm with the user before deleting it.
+
 Once the draft exists, the user tests from its internal install notes, which use the same `silogenai` overrides as a candidate. The draft's `install.yaml` references the public image, so it only works after promotion. Tell the user whether the run's tests passed before they promote.
 
 Promotion is done by the user with the external promotion tool, outside GitHub. It copies `aim-engine`, `aim-artifact-downloader`, `aim-engine-chart` and `aim-engine-crds-chart` for the version from `silogenai` to `amdenterpriseai`, then starts `publish-release`.
@@ -209,4 +214,5 @@ gh run rerun <run-id> --failed
 
 - Check `gh release view vX.Y.Z`: it is no longer a draft, and its notes start with "What's changed".
 - Check that the `artifacts` branch README names the version.
+- After `publish-release` succeeds, `refresh-downloader-lock` opens a draft pull request from `chore/downloader-lock-after-vX.Y.Z` that moves the artifact downloader's Python lock to current versions, unless nothing moved or the cooldown would lower a pin (then it retries daily). Ask the user to click **Ready for review** to run its checks and merge it when they pass. If a patch release is expected, tell them to hold it until the patch is tagged, or revert it before tagging the patch. See "Artifact Downloader Lock" in `docs/docs/contributing/release-process.md`.
 - The docs sync that ran on the tag push opened or updated a PR in `silogen/AMDEnterpriseAISuiteDocs` from `feature/docs-from-aim-engine-repo` into `develop`. Ask the user to review and merge it. Every tag push updates the same PR, so check it holds the release's docs and not a later candidate's. If the sync failed on `DOCS_REPO_TOKEN`, the secret is missing from this repo; add it and re-run that run.

@@ -1,11 +1,23 @@
 name: build-artifact-downloader
+# all-checks finds the runs that marking a pull request ready for review starts
+# by the action at the start of this title, so keep it first.
+run-name: "${{ github.event.action || github.ref_name }}: ${{ github.event.pull_request.title || github.workflow }}"
 
 # PRs only build; pushes happen from manual runs. compile-release builds and
 # pushes the downloader for every tag.
 on:
   pull_request:
+    # A pull request opened by GITHUB_TOKEN starts no workflows; marking it
+    # ready for review starts them. Jobs skip ready_for_review on any other
+    # pull request, whose checks already ran.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - "images/artifact-downloader/**"
+      - ".github/workflows/build-model-downloader.yaml"
+      - "hack/check-yanked-pins.py"
+      # Defines the lock targets and their uv flags.
+      - "Makefile"
+      - "mise.toml"
   workflow_dispatch:
     inputs:
       version:
@@ -27,7 +39,26 @@ env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
 
 jobs:
+  # Kept apart from build so that the tools it downloads never run in the job
+  # that holds the Docker Hub push credentials.
+  lock-check:
+    if: github.event.action != 'ready_for_review' || github.event.pull_request.user.login == 'github-actions[bot]'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv
+        uses: jdx/mise-action@v2
+        with:
+          install_args: uv
+
+      - name: Check the Python lock matches requirements.in
+        run: make downloader-lock-check
+
   build:
+    needs: lock-check
     runs-on: ubuntu-latest
 
     steps:

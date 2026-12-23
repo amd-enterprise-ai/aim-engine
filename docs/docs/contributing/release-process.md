@@ -64,6 +64,9 @@ failed jobs** on that run: the tag already exists, so a new run is rejected.
 
 The `compile-release` workflow builds every `v*` and `*int-test` tag:
 
+- for `vX.Y.Z` and `vX.Y.Z-rcN`, first runs `make downloader-lock-check`; a
+  **Run workflow** run checks before it creates the tag (see "Artifact
+  Downloader Lock" below)
 - regenerates CRDs, then runs `make test-rbac-contract` before packaging or
   publishing Helm/CRD artifacts
 - for `vX.Y.Z` tags, attaches `install.yaml`, `crds.yaml`, the Helm chart
@@ -109,6 +112,110 @@ Consumers must provision the secret themselves (the branch README has the detail
 ```bash
 make helm-push-oci
 ```
+
+## Artifact Downloader Lock
+
+The artifact downloader image installs its Python packages from a hash-pinned
+lock, `images/artifact-downloader/requirements.txt`, generated from
+`requirements.in` with `uv` (installed by `mise install`). The lock moves to
+current versions once per release cycle, right after a final release is
+published, through a pull request. `main` then builds and tests the downloader
+with it for the whole cycle, and the next release ships it unchanged.
+
+### Refresh after each release
+
+The `refresh-downloader-lock` workflow runs `make downloader-lock-upgrade` on
+`main` and opens a draft pull request from `chore/downloader-lock-after-vX.Y.Z`
+whose description lists every version change. It runs when `publish-release`
+succeeds, every day, and from **Run workflow**:
+
+- Each run refreshes after the newest published release. Release candidates
+  never get a published GitHub release, so they never start a refresh.
+- If a pull request from that branch exists, whether open, closed or merged,
+  the run does nothing. Each release gets one refresh, and one closed on
+  purpose stays closed.
+- If no version moved, or the cooldown would lower a pin, the run opens
+  nothing and says why in its log. The daily run tries again.
+- The workflow opens the pull request with its `GITHUB_TOKEN`, which starts no
+  workflows until it's marked ready for review (see
+  [Continuous Integration](testing.md#continuous-integration)). Click
+  **Ready for review** to run the checks, including the live Hugging Face
+  tests. Once it's merged, `publish-main` builds the downloader with it.
+
+Opening pull requests with `GITHUB_TOKEN` needs the repository's Actions
+setting **Allow GitHub Actions to create and approve pull requests**
+(Settings → Actions → General → Workflow permissions), which an organization
+admin may have to allow first. Without it, the run fails when it opens the
+pull request; re-run the job once the setting is on.
+
+A patch release cut from `main` after the refresh is merged ships the
+refreshed lock with less than a cycle on `main`. While a patch release is
+expected, hold the refresh pull request until the patch is tagged. If it's
+already merged, revert it on `main` before tagging the patch, and reapply it
+afterwards.
+
+Don't merge a refresh pull request during a release either: the release would
+ship versions `main` hasn't tested. `make release-prep` warns when one is
+open. Close it once the release is published; the refresh after that release
+replaces it.
+
+### Release preparation
+
+A release ships the lock that `main` built and tested during the cycle, so
+preparing a release never changes it:
+
+- `make release-prep` runs `make downloader-lock-check` before it creates the
+  release branch. It stops if the lock is out of date with `requirements.in`,
+  or pins a version that has been yanked on PyPI. Fix the lock on `main`
+  through a pull request, then run `make release-prep` again.
+- A version can be yanked after release preparation, so `make release` and a
+  **Run workflow** run check again before they create the tag, and
+  `compile-release` checks every release and release candidate before it
+  builds or pushes anything. If a check fails, fix the lock on `main` through
+  a pull request, then tag a new release candidate: the final release must
+  ship the packages the candidates were tested with. A tag pushed by hand is
+  checked only by `compile-release`; if that check fails, nothing is built
+  from the tag, so delete it (`git push origin --delete vX.Y.Z`) before
+  tagging that version again.
+- The release context's `downloader-lock.diff` shows how the lock moved since
+  the previous release, for the release notes.
+- The release pull request commits only `CHANGELOG.md`. Don't merge a lock
+  change between a release candidate and its final release: the final must
+  ship the packages the candidates were tested with.
+
+### Changing the lock between releases
+
+Apart from the refresh, the lock changes only on purpose, for example to take
+a security fix: edit `requirements.in` and run `make downloader-lock`, which
+keeps every other pin. Such a change gets less time on `main` before it ships,
+so call it out in the release notes.
+
+`make downloader-lock-upgrade` moves every package to the newest version
+`requirements.in` allows, but skips files uploaded in the last 7 days
+(`DOWNLOADER_LOCK_COOLDOWN`), so a broken or compromised release has time to be
+yanked before it's locked for a cycle. Under the cooldown it lowers any pin
+newer than the window. It fails when an `==` pin or `>=` floor in
+`requirements.in` is satisfied only by uploads newer than the window, for
+example after a deliberate edit took a fresh fix: `uv` reports the package as
+filtered by `exclude-newer`. The refresh then fails every day, with an error
+that names this cause, until those uploads are older than the window. Nothing
+needs changing; the next run after that succeeds.
+`uv run --script hack/lock-changes.py OLD NEW` lists
+the version changes between two locks and exits 3 when a package was lowered,
+and 1 or 2 when it or `uv` fails. The workflow runs the upgrade and this
+comparison through `hack/refresh-downloader-lock.sh`, which skips the refresh
+on 3 rather than downgrade, and fails on any other non-zero status.
+`make downloader-lock` and
+`make downloader-lock-check` have no cooldown, so a deliberate edit can take a
+fresh fix and the check doesn't depend on the date.
+
+`uv` keeps a version the lock already pins even after it's yanked, so
+`make downloader-lock-check` also asks PyPI about every pin. To move off a
+yanked version, exclude it in `requirements.in` (`name!=1.2.3`, or change its
+`==` pin) and run `make downloader-lock`.
+
+The lock targets use the system CA store (`uv pip compile --system-certs`), so
+they also work behind a TLS-intercepting proxy whose CA is installed there.
 
 ## Third-Party Licenses
 

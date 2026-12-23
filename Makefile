@@ -160,7 +160,7 @@ vet: ## Run go vet against code.
 	go vet ./...
 
 .PHONY: test
-test: manifests generate fmt vet test-artifact-downloader test-upgrade-preflight ## Run tests.
+test: manifests generate fmt vet test-artifact-downloader test-upgrade-preflight test-downloader-lock ## Run tests.
 	KUBEBUILDER_ASSETS="$$($(MAKE) -s envtest)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 
 # Kubernetes version of the envtest control plane (kube-apiserver, etcd) that
@@ -175,14 +175,65 @@ envtest: ## Download the envtest control plane if needed and print its path (the
 test-rbac-contract: ## Verify the generated operator ClusterRole stays least-privilege.
 	go test ./internal/rbaccontract -run '^TestRBACContract$$' -count=1
 
+# Only tests that need nothing beyond the Python standard library; the S3 tests
+# import s3_downloader, which needs boto3.
+ARTIFACT_DOWNLOADER_TESTS = test_combine_ca test_hf_download test_adapter_scripts
+
 .PHONY: test-artifact-downloader
 test-artifact-downloader: ## Run dependency-free artifact-downloader script tests.
-	PYTHONPATH=images/artifact-downloader python3 -m unittest discover \
-		-s images/artifact-downloader/tests -p 'test_combine_ca.py'
+	cd images/artifact-downloader/tests && python3 -B -m unittest $(ARTIFACT_DOWNLOADER_TESTS)
+
+# The lock resolves for the Python version of the downloader image's base, read
+# from its FROM python:X.Y line. Expanded only when a lock target runs, so
+# other targets work even if that line can't be read.
+DOWNLOADER_PYTHON_VERSION = $(or \
+	$(shell sed -nE '/^FROM[[:space:]]+python:/{s/^FROM[[:space:]]+python:([0-9]+\.[0-9]+(\.[0-9]+)?)([-@][^[:space:]]*)?([[:space:]].*)?$$/\1/p;q;}' images/artifact-downloader/Dockerfile), \
+	$(error Cannot read the Python version from the "FROM python:X.Y" line of images/artifact-downloader/Dockerfile))
+# --system-certs trusts the system CA store, so the lock targets also work behind
+# a TLS-intercepting proxy whose CA is installed there.
+DOWNLOADER_LOCK_FLAGS = --python-platform linux --python-version $(DOWNLOADER_PYTHON_VERSION) --generate-hashes \
+	--system-certs --custom-compile-command "make downloader-lock" --quiet
+
+.PHONY: downloader-lock
+downloader-lock: ## Update the artifact-downloader Python lock (requirements.txt) after editing requirements.in, keeping other pins.
+	cd images/artifact-downloader && uv pip compile requirements.in $(DOWNLOADER_LOCK_FLAGS) -o requirements.txt
+
+# downloader-lock-upgrade skips files uploaded within this window, so a broken
+# or compromised release has time to be yanked before it's locked for a release
+# cycle. Takes any uv --exclude-newer value, such as "3 days" or 2026-12-01.
+# Under a cooldown, --upgrade lowers a pin newer than the window. An == pin or
+# >= floor in requirements.in that only newer uploads satisfy can't resolve, so
+# the upgrade fails until those uploads are older than the window.
+DOWNLOADER_LOCK_COOLDOWN ?= 7 days
+
+.PHONY: downloader-lock-upgrade
+downloader-lock-upgrade: ## Move every package in the artifact-downloader Python lock to the newest version requirements.in allows, skipping uploads newer than DOWNLOADER_LOCK_COOLDOWN (run by refresh-downloader-lock after each release).
+	cd images/artifact-downloader && uv pip compile requirements.in $(DOWNLOADER_LOCK_FLAGS) \
+		--upgrade --exclude-newer "$(DOWNLOADER_LOCK_COOLDOWN)" -o requirements.txt
+
+# uv keeps a version the lock already pins even after it's yanked, so the lock
+# can compile unchanged and still pin a yanked release; check-yanked-pins.py
+# asks PyPI. Excluding the version in requirements.in moves the pin.
+.PHONY: downloader-lock-check
+downloader-lock-check: ## Fail if the artifact-downloader lock is out of date with requirements.in or pins a yanked version.
+	@tmp=$$(mktemp -d) && trap 'rm -rf "$$tmp"' EXIT \
+	&& cp images/artifact-downloader/requirements.txt "$$tmp/requirements.txt" \
+	&& (cd images/artifact-downloader && uv pip compile requirements.in $(DOWNLOADER_LOCK_FLAGS) -o "$$tmp/requirements.txt") \
+	&& { diff -u images/artifact-downloader/requirements.txt "$$tmp/requirements.txt" \
+		|| { echo "images/artifact-downloader/requirements.txt is out of date; run 'make downloader-lock'."; exit 1; }; }
+	@status=0; python3 hack/check-yanked-pins.py images/artifact-downloader/requirements.txt || status=$$?; \
+	if [ $$status -eq 1 ]; then \
+		echo "Exclude each yanked version in images/artifact-downloader/requirements.in ('name!=version', or change its '==' pin), then run 'make downloader-lock'."; \
+	fi; \
+	exit $$status
 
 .PHONY: test-upgrade-preflight
 test-upgrade-preflight: ## Run the upgrade preflight script tests against a fake kubectl.
 	python3 -B hack/test_upgrade_preflight.py
+
+.PHONY: test-downloader-lock
+test-downloader-lock: ## Run the artifact-downloader lock script tests.
+	python3 -B hack/test_downloader_lock.py
 
 # TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
 # The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.

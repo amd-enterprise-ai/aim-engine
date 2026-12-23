@@ -1,7 +1,14 @@
 name: Upgrade compatibility
+# all-checks finds the runs that marking a pull request ready for review starts
+# by the action at the start of this title, so keep it first.
+run-name: "${{ github.event.action || github.ref_name }}: ${{ github.event.pull_request.title || github.workflow }}"
 
 on:
   pull_request:
+    # A pull request opened by GITHUB_TOKEN starts no workflows; marking it
+    # ready for review starts them. Jobs skip ready_for_review on any other
+    # pull request, whose checks already ran.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'api/**'
       - 'cmd/**'
@@ -29,6 +36,7 @@ env:
 jobs:
   upgrade-e2e:
     name: upgrade-e2e (${{ matrix.name }})
+    if: github.event.action != 'ready_for_review' || github.event.pull_request.user.login == 'github-actions[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 75
     strategy:

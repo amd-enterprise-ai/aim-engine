@@ -1,7 +1,14 @@
 name: Tests
+# all-checks finds the runs that marking a pull request ready for review starts
+# by the action at the start of this title, so keep it first.
+run-name: "${{ github.event.action || github.ref_name }}: ${{ github.event.pull_request.title || github.workflow }}"
 
 on:
   pull_request:
+    # A pull request opened by GITHUB_TOKEN starts no workflows; marking it
+    # ready for review starts them. Jobs skip ready_for_review on any other
+    # pull request, whose checks already ran.
+    types: [opened, synchronize, reopened, ready_for_review]
     paths:
       - 'api/**'
       - 'cmd/**'
@@ -35,6 +42,7 @@ env:
 jobs:
   test-unit:
     name: test-unit
+    if: github.event.action != 'ready_for_review' || github.event.pull_request.user.login == 'github-actions[bot]'
     runs-on: ubuntu-latest
     steps:
       - name: Clone the code
@@ -87,6 +95,7 @@ jobs:
           set -o pipefail
           make test-artifact-downloader
           make test-upgrade-preflight
+          make test-downloader-lock
           # The operator-start test in cmd/ runs against an envtest control plane.
           KUBEBUILDER_ASSETS="$(make -s envtest)"
           export KUBEBUILDER_ASSETS
@@ -103,6 +112,7 @@ jobs:
 
   test-e2e:
     name: test-e2e (${{ matrix.mode }})
+    if: github.event.action != 'ready_for_review' || github.event.pull_request.user.login == 'github-actions[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # Matrix on the operator's eager runtime-projection mode. The default
@@ -582,6 +592,7 @@ jobs:
   # docs/docs/contributing/testing.md#fake-gpu-nodes-kwok.
   test-e2e-kwok:
     name: test-e2e-kwok
+    if: github.event.action != 'ready_for_review' || github.event.pull_request.user.login == 'github-actions[bot]'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     concurrency:

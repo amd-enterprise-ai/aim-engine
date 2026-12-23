@@ -90,10 +90,11 @@ var (
 		// HuggingFace auth errors (excluding "Repository not found" which is handled separately)
 		regexp.MustCompile(`(?i)Access to model .* is restricted`),
 		regexp.MustCompile(`(?i)Cannot access gated repo`),
-		// Gated repo without (valid) token: the HF CLI prints
-		// "Access denied. This repository requires approval." — distinct from
-		// "Repository Not Found" (handled above), so it is an auth failure.
-		regexp.MustCompile(`(?i)repository requires approval`),
+		// Gated repo without (valid) token: the HF CLI prints "Access denied.
+		// This repository requires approval." (huggingface_hub 1.x) or "Access
+		// denied. Model '<id>' requires approval." (2.x). The download image can
+		// be overridden per artifact, so both phrasings must classify as auth.
+		regexp.MustCompile(`(?i)Access denied\..*requires approval`),
 		regexp.MustCompile(`(?i)Invalid.*token.*huggingface`),
 		regexp.MustCompile(`(?i)huggingface.*authentication.*failed`),
 		regexp.MustCompile(`(?i)401.*Unauthorized.*hf\.co`),
@@ -125,6 +126,11 @@ var (
 		// missing/typo'd prefix yields no objects and raises no ClientError).
 		regexp.MustCompile(`(?i)no objects found`),
 	}
+
+	// The hf CLI (huggingface_hub 2.x) colours its error lines even when stdout
+	// is not a terminal. Log lines are copied into condition messages, so
+	// escape sequences are stripped before anything reads the logs.
+	ansiEscapePattern = regexp.MustCompile(`\x1b\[[0-9;?]*[A-Za-z]`)
 )
 
 // fetchPodLogs retrieves the last 200 lines of logs from a pod container.
@@ -162,6 +168,7 @@ func fetchPodLogs(ctx context.Context, clientset kubernetes.Interface, pod *core
 
 // categorizeErrorFromLogs analyzes pod logs to determine the error category
 // Returns the error category and the matching log line (if found)
+// The logs must already be free of ANSI escapes; categorizePodLogs strips them.
 func categorizeErrorFromLogs(logs string) (errorCategory, string) {
 	if logs == "" {
 		return errorCategoryUnknown, ""
@@ -210,6 +217,24 @@ func categorizeErrorFromLogs(logs string) (errorCategory, string) {
 	return errorCategoryUnknown, ""
 }
 
+// categorizePodLogs categorizes the logs of a failed pod and returns the
+// snippet for the condition message: the matching line, or the last three
+// lines when no pattern matched.
+func categorizePodLogs(logs string) (errorCategory, string) {
+	logs = ansiEscapePattern.ReplaceAllString(logs, "")
+	category, snippet := categorizeErrorFromLogs(logs)
+	if snippet == "" {
+		lines := strings.Split(strings.TrimSpace(logs), "\n")
+		snippetLines := 3
+		if len(lines) < snippetLines {
+			snippetLines = len(lines)
+		}
+		snippet = strings.Join(lines[len(lines)-snippetLines:], "\n")
+	}
+
+	return category, snippet
+}
+
 // inspectPodFailure fetches logs from a failed pod and categorizes the error
 func inspectPodFailure(ctx context.Context, clientset kubernetes.Interface, pod *corev1.Pod, containerName string) (errorCategory, string) {
 	if clientset == nil {
@@ -223,22 +248,7 @@ func inspectPodFailure(ctx context.Context, clientset kubernetes.Interface, pod 
 		return errorCategoryUnknown, ""
 	}
 
-	// categorizeErrorFromLogs now returns both the category and the matching line
-	category, matchingLine := categorizeErrorFromLogs(logs)
-
-	// If we found a specific matching line, use that as the snippet
-	// Otherwise, fall back to the last few lines for context
-	snippet := matchingLine
-	if snippet == "" {
-		lines := strings.Split(strings.TrimSpace(logs), "\n")
-		snippetLines := 3
-		if len(lines) < snippetLines {
-			snippetLines = len(lines)
-		}
-		snippet = strings.Join(lines[len(lines)-snippetLines:], "\n")
-	}
-
-	return category, snippet
+	return categorizePodLogs(logs)
 }
 
 // processFailedPod analyzes a failed pod and returns the appropriate error

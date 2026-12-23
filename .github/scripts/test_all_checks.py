@@ -88,5 +88,123 @@ class TriggerTest(unittest.TestCase):
         self.assertTrue(all_checks.is_triggered({}, ["a"], "main", "reopened"))
 
 
+def run(run_id, conclusion, path="lint.yml", status="completed", action="synchronize"):
+    return {
+        "id": run_id,
+        "path": path,
+        "status": status,
+        "conclusion": conclusion,
+        "display_title": f"{action}: Bump a dependency",
+    }
+
+
+class GatingRunsTest(unittest.TestCase):
+    def gating_ids(self, runs, opened_by_token=False):
+        return {path: r["id"] for path, r in all_checks.gating_runs(runs, opened_by_token).items()}
+
+    def test_skipped_run_does_not_hide_an_earlier_result(self):
+        self.assertEqual(self.gating_ids([run(1, "failure"), run(2, "skipped")]), {"lint.yml": 1})
+
+    def test_newest_run_that_did_work_wins(self):
+        self.assertEqual(self.gating_ids([run(1, "failure"), run(2, "skipped"), run(3, "success")]), {"lint.yml": 3})
+
+    def test_in_progress_run_is_waited_for(self):
+        self.assertEqual(self.gating_ids([run(1, "success"), run(2, None, status="in_progress")]), {"lint.yml": 2})
+
+    def test_workflow_that_only_skips(self):
+        self.assertEqual(self.gating_ids([run(1, "skipped"), run(2, "skipped")]), {"lint.yml": 2})
+
+    def test_workflows_are_independent(self):
+        runs = [run(1, "success", "lint.yml"), run(2, "skipped", "docs.yml")]
+        self.assertEqual(self.gating_ids(runs), {"lint.yml": 1, "docs.yml": 2})
+
+    def test_ready_for_review_does_not_stand_in_for_a_run_that_never_started(self):
+        runs = [run(1, "success", "lint.yml"), run(2, "skipped", "docs.yml", action="ready_for_review")]
+        self.assertEqual(self.gating_ids(runs), {"lint.yml": 1})
+
+    def test_ready_for_review_does_not_hide_an_earlier_result(self):
+        runs = [run(1, "failure"), run(2, "success", action="ready_for_review")]
+        self.assertEqual(self.gating_ids(runs), {"lint.yml": 1})
+
+    def test_ready_for_review_runs_gate_token_pull_requests(self):
+        runs = [run(1, "failure", action="ready_for_review"), run(2, None, status="in_progress", action="ready_for_review")]
+        self.assertEqual(self.gating_ids(runs, opened_by_token=True), {"lint.yml": 2})
+
+    def test_a_pull_request_title_cannot_pose_as_the_action(self):
+        runs = [run(1, "success")]
+        runs[0]["display_title"] = "synchronize: ready_for_review: Bump a dependency"
+        self.assertEqual(self.gating_ids(runs), {"lint.yml": 1})
+
+
+class ReadyForReviewContractTest(unittest.TestCase):
+    """Pull requests opened by GITHUB_TOKEN start no workflows until marked ready for review."""
+
+    WORKFLOWS = Path(__file__).resolve().parents[1] / "workflows"
+    GATE = "github.event.action != 'ready_for_review' || github.event.pull_request.user.login == 'github-actions[bot]'"
+    RUN_NAME = (
+        "${{ github.event.action || github.ref_name }}: ${{ github.event.pull_request.title || github.workflow }}"
+    )
+    STATUS_FUNCTIONS = ("always()", "cancelled()", "failure()")
+
+    def pull_request_workflows(self):
+        for path in sorted(self.WORKFLOWS.iterdir()):
+            if path.suffix not in (".yml", ".yaml"):
+                continue
+            workflow = yaml.safe_load(path.read_text()) or {}
+            filters = all_checks.pull_request_filters(workflow)
+            if filters is not None:
+                yield path.name, filters, workflow
+
+    def test_every_pull_request_workflow_runs_on_ready_for_review(self):
+        for name, filters, _ in self.pull_request_workflows():
+            self.assertIn(
+                "ready_for_review",
+                all_checks.as_list(filters.get("types", all_checks.DEFAULT_PR_TYPES)),
+                f"{name}: add ready_for_review to on.pull_request.types, or pull requests "
+                "opened by GITHUB_TOKEN merge without this workflow running",
+            )
+
+    def test_the_run_name_renders_the_title_all_checks_drops(self):
+        rendered = self.RUN_NAME.replace("${{ github.event.action || github.ref_name }}", "ready_for_review").replace(
+            "${{ github.event.pull_request.title || github.workflow }}", "Bump a dependency"
+        )
+        self.assertEqual(rendered, all_checks.READY_FOR_REVIEW_TITLE + "Bump a dependency")
+
+    def test_every_gated_workflow_sets_the_run_name(self):
+        for name, _, workflow in self.pull_request_workflows():
+            if name != "all-checks.yml":
+                self.assertEqual(
+                    workflow.get("run-name"),
+                    self.RUN_NAME,
+                    f"{name}: set this run-name, or all-checks can't tell its ready_for_review runs apart",
+                )
+
+    def test_concurrency_that_cancels_is_per_job(self):
+        for name, _, workflow in self.pull_request_workflows():
+            concurrency = workflow.get("concurrency")
+            if name != "all-checks.yml" and isinstance(concurrency, dict):
+                self.assertFalse(
+                    concurrency.get("cancel-in-progress"),
+                    f"{name}: move cancel-in-progress concurrency onto its jobs, or marking a pull request "
+                    "ready for review cancels the run all-checks gates on",
+                )
+
+    def test_jobs_skip_ready_for_review_except_on_token_pull_requests(self):
+        for name, _, workflow in self.pull_request_workflows():
+            for job_id, job in workflow.get("jobs", {}).items():
+                condition = str(job.get("if", ""))
+                if name == "all-checks.yml":
+                    self.assertEqual(condition, "", "all-checks must never skip: a skipped required check passes")
+                    continue
+                inherits_skip = job.get("needs") and not any(f in condition for f in self.STATUS_FUNCTIONS)
+                if not inherits_skip:
+                    self.assertIn(
+                        self.GATE,
+                        condition,
+                        f"{name} job {job_id}: its `if` must include the ready_for_review gate, or marking "
+                        "any pull request ready for review reruns it",
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
