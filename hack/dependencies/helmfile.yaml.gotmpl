@@ -21,7 +21,19 @@ releases:
       - crds:
           enabled: true
 
+  # Envoy Gateway watches these CRDs from startup through its extension manager.
+  - name: envoy-ai-gateway-crds
+    namespace: envoy-ai-gateway-system
+    chart: oci://docker.io/envoyproxy/ai-gateway-crds-helm
+    version: v1.0.0
+    createNamespace: true
+    wait: true
+    timeout: 600
+
   # Envoy Gateway provides the Gateway API data plane and activation metrics.
+  # Envoy AI Gateway is its extension server, which adds AIGatewayRoute and
+  # InferencePool (Endpoint Picker) backends. The InferencePool CRD comes from
+  # kserve-llmisvc.
   - name: envoy-gateway
     namespace: envoy-gateway-system
     chart: oci://docker.io/envoyproxy/gateway-helm
@@ -29,12 +41,53 @@ releases:
     createNamespace: true
     wait: true
     timeout: 600
+    needs:
+      - envoy-ai-gateway-system/envoy-ai-gateway-crds
     values:
       - config:
           envoyGateway:
             extensionApis:
               disableLua: false
+              enableBackend: true
+            extensionManager:
+              failOpen: true
+              resources:
+                - group: aigateway.envoyproxy.io
+                  version: v1beta1
+                  kind: AIGatewayRoute
+                - group: aigateway.envoyproxy.io
+                  version: v1beta1
+                  kind: AIServiceBackend
+              backendResources:
+                - group: inference.networking.k8s.io
+                  version: v1
+                  kind: InferencePool
+              hooks:
+                xdsTranslator:
+                  translation:
+                    listener:
+                      includeAll: true
+                    route:
+                      includeAll: true
+                    cluster:
+                      includeAll: true
+                    secret:
+                      includeAll: true
+                  post:
+                    - Translation
+                    - Cluster
+                    - Route
+              service:
+                host: ai-gateway-controller.envoy-ai-gateway-system.svc.cluster.local
+                port: 1063
     hooks:
+      - events: ["presync"]
+        showlogs: true
+        command: kubectl
+        args:
+          - apply
+          - -f
+          - envoy-gateway-extension-rbac.yaml
       # Apply Gateway resources after their CRDs are installed. Server-side
       # admission still validates resources when client validation is disabled.
       - events: ["postsync"]
@@ -45,6 +98,58 @@ releases:
           - --validate=false
           - -f
           - gateway.yaml
+
+  # The pod mutating webhook fails closed, so Envoy proxy pods cannot be created
+  # while this controller is down.
+  - name: envoy-ai-gateway
+    namespace: envoy-ai-gateway-system
+    chart: oci://docker.io/envoyproxy/ai-gateway-helm
+    version: v1.0.0
+    wait: true
+    timeout: 600
+    needs:
+      - cert-manager/cert-manager
+      - envoy-gateway-system/envoy-gateway
+      - kserve-system/kserve-llmisvc
+    values:
+      # Keep the image builds in step with cluster-forge's envoy-ai-gateway app.
+      - controller:
+          image:
+            tag: 8007dfd481f7d1225bcaf9d059cb15b61d4d28e0
+          mutatingWebhook:
+            certManager:
+              enable: true
+        extProc:
+          image:
+            tag: 8007dfd481f7d1225bcaf9d059cb15b61d4d28e0
+    hooks:
+      - events: ["postsync"]
+        showlogs: true
+        command: kubectl
+        args:
+          - apply
+          - --validate=false
+          - -f
+          - ai-gateway.yaml
+      # Envoy Gateway reads its config only at startup, and its extension
+      # watches fail if it started before the InferencePool CRD existed.
+      - events: ["postsync"]
+        showlogs: true
+        command: kubectl
+        args:
+          - --namespace=envoy-gateway-system
+          - rollout
+          - restart
+          - deployment/envoy-gateway
+      - events: ["postsync"]
+        showlogs: true
+        command: kubectl
+        args:
+          - --namespace=envoy-gateway-system
+          - rollout
+          - status
+          - deployment/envoy-gateway
+          - --timeout=300s
 
   - name: opentelemetry-operator
     namespace: opentelemetry-operator-system

@@ -1,0 +1,143 @@
+# Shared KV cache, part 3 of 3: one InferencePool over both engines, an llm-d
+# endpoint picker for it, and an AIGatewayRoute on ai-gateway by model name.
+# KServe would give each LLMInferenceService its own pool and picker, which here
+# means one engine per picker, so this pool is built by hand on the label the
+# engines share.
+#
+# Picker weights: queue 2, KV-cache use 2, prefix 1, no-hit-LRU 2. KServe's
+# default prefix weight of 3 keeps every request on the pod that holds the
+# prompt's prefix, however long its queue. At 1 the holder keeps requests until
+# it has the longest queue; then the other engine takes them and loads the
+# prefix from the store.
+#
+# On Envoy AI Gateway 1.0 the picker fails closed whatever failureMode says:
+# while it is down, requests for this model get HTTP 500.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: shared-kv-epp
+  namespace: kv-cache
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: shared-kv-epp
+  namespace: kv-cache
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["inference.networking.k8s.io"]
+    resources: ["inferencepools"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["llm-d.ai", "inference.networking.x-k8s.io"]
+    resources: ["inferenceobjectives", "inferencemodelrewrites"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: shared-kv-epp
+  namespace: kv-cache
+subjects:
+  - kind: ServiceAccount
+    name: shared-kv-epp
+    namespace: kv-cache
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: shared-kv-epp
+---
+apiVersion: inference.networking.k8s.io/v1
+kind: InferencePool
+metadata:
+  name: shared-kv-pool
+  namespace: kv-cache
+spec:
+  selector:
+    matchLabels:
+      kv-cache/pool: shared-kv
+  targetPorts:
+    - number: 8000
+  appProtocol: http
+  endpointPickerRef:
+    kind: Service
+    name: shared-kv-epp
+    port:
+      number: 9002
+    failureMode: FailClose
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: shared-kv-epp
+  namespace: kv-cache
+spec:
+  selector:
+    app: shared-kv-epp
+  ports:
+    - name: grpc
+      port: 9002
+      targetPort: 9002
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: shared-kv-epp
+  namespace: kv-cache
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: shared-kv-epp
+  template:
+    metadata:
+      labels:
+        app: shared-kv-epp
+    spec:
+      serviceAccountName: shared-kv-epp
+      containers:
+        - name: epp
+          image: ghcr.io/llm-d/llm-d-router-endpoint-picker:v0.10.0
+          args:
+            - --pool-name=shared-kv-pool
+            - --pool-namespace=kv-cache
+            - --pool-group=inference.networking.k8s.io
+            - --grpc-port=9002
+            - --grpc-health-port=9003
+            - --metrics-port=9090
+            - '--config-text={"apiVersion":"llm-d.ai/v1alpha1","kind":"EndpointPickerConfig","plugins":[{"name":"core-metrics-extractor","type":"core-metrics-extractor","parameters":{"engineConfigs":[{"name":"vllm","queuedRequestsSpec":"vllm:num_requests_waiting","runningRequestsSpec":"vllm:num_requests_running","kvUsageSpec":"vllm:kv_cache_usage_perc","loraSpec":"","cacheInfoSpec":"vllm:cache_config_info"}]}},{"type":"queue-scorer"},{"type":"kv-cache-utilization-scorer"},{"type":"prefix-cache-scorer"},{"type":"no-hit-lru-scorer"},{"name":"openai-parser","type":"openai-parser","parameters":{}},{"name":"anthropic-parser","type":"anthropic-parser","parameters":{}},{"name":"passthrough-parser","type":"passthrough-parser","parameters":{}}],"schedulingProfiles":[{"name":"default","plugins":[{"pluginRef":"queue-scorer","weight":2},{"pluginRef":"kv-cache-utilization-scorer","weight":2},{"pluginRef":"prefix-cache-scorer","weight":1},{"pluginRef":"no-hit-lru-scorer","weight":2}]}],"requestHandler":{"parsers":[{"pluginRef":"openai-parser"},{"pluginRef":"anthropic-parser"},{"pluginRef":"passthrough-parser"}]}}'
+            - --grpc-max-recv-msg-size=64MiB
+          ports:
+            - { name: grpc, containerPort: 9002 }
+            - { name: grpc-health, containerPort: 9003 }
+            - { name: metrics, containerPort: 9090 }
+          resources:
+            requests:
+              cpu: 100m
+              memory: 256Mi
+---
+apiVersion: aigateway.envoyproxy.io/v1beta1
+kind: AIGatewayRoute
+metadata:
+  name: shared-kv
+  namespace: kv-cache
+spec:
+  parentRefs:
+    - group: gateway.networking.k8s.io
+      kind: Gateway
+      name: ai-gateway
+      namespace: envoy-gateway-system
+  rules:
+    - matches:
+        - headers:
+            - name: x-ai-eg-model               # the AI Gateway sets it from the body's "model"
+              type: Exact
+              value: Qwen/Qwen3-0.6B
+      backendRefs:
+        - group: inference.networking.k8s.io
+          kind: InferencePool
+          name: shared-kv-pool
+      timeouts:
+        request: 10m
+        backendRequest: 10m

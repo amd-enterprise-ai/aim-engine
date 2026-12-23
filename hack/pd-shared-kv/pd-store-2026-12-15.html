@@ -1,0 +1,1255 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Prefill/decode with a shared KV store on MI325X · 2026-12-15</title>
+<style>
+:root {
+	--red: #ed1c24;
+	--red-dim: rgba(237, 28, 36, 0.14);
+	--bg: #0a0a0b;
+	--panel: #141416;
+	--panel-2: #1b1b1e;
+	--line: #2a2a2e;
+	--line-2: #3a3a40;
+	--text: #f3f3f4;
+	--muted: #a1a1a8;
+	--faint: #6c6c74;
+	--blue: #4c9aff;
+	--blue-text: #8fbfff;
+	--blue-dim: rgba(76, 154, 255, 0.13);
+	--amber: #f0b429;
+	--amber-text: #f5c96a;
+	--amber-dim: rgba(240, 180, 41, 0.13);
+	--yes: #6fdc9a;
+	--no: #ff8a8a;
+	--mono: "JetBrains Mono", "SFMono-Regular", Menlo, Consolas, monospace;
+	--sans: "Inter", "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+}
+
+html, body {
+	margin: 0;
+	height: 100%;
+	overflow: hidden;
+	font-family: var(--sans);
+	color: var(--text);
+	background:
+		radial-gradient(1200px 600px at 100% 0%, rgba(237, 28, 36, 0.10), transparent 60%),
+		radial-gradient(900px 500px at 0% 100%, rgba(255, 255, 255, 0.04), transparent 60%),
+		var(--bg);
+}
+
+.stage {
+	position: absolute;
+	left: 50%;
+	top: 50%;
+	width: 1280px;
+	height: 720px;
+	transform-origin: center center;
+}
+
+section.slide {
+	position: absolute;
+	inset: 0;
+	display: none;
+	box-sizing: border-box;
+	padding: 34px 48px 60px;
+	font-size: 22px;
+	line-height: 1.35;
+}
+
+section.slide.active { display: block; }
+
+h1, h2, h3 { margin: 0; letter-spacing: -0.01em; }
+h2 { font-size: 36px; font-weight: 700; line-height: 1.15; margin-bottom: 14px; }
+h3 { font-size: 18px; font-weight: 700; margin-bottom: 8px; }
+p { margin: 0 0 10px; }
+ul { margin: 0; padding: 0; list-style: none; }
+ul li { position: relative; padding-left: 18px; margin-bottom: 7px; }
+ul li::before {
+	content: "";
+	position: absolute;
+	left: 0;
+	top: 0.6em;
+	width: 7px;
+	height: 7px;
+	background: var(--red);
+}
+code {
+	font-family: var(--mono);
+	font-size: 0.84em;
+	color: #ffd7d9;
+	background: rgba(255, 255, 255, 0.06);
+	padding: 1px 5px;
+	border-radius: 3px;
+}
+strong { color: #fff; font-weight: 700; }
+a { color: #ff6b70; text-decoration: none; }
+.muted { color: var(--muted); }
+.blue { color: var(--blue-text); }
+.amber { color: var(--amber-text); }
+.no { color: var(--no); }
+.yes { color: var(--yes); }
+
+.kicker {
+	display: inline-flex;
+	align-items: center;
+	gap: 10px;
+	font-size: 13px;
+	font-weight: 600;
+	letter-spacing: 0.14em;
+	text-transform: uppercase;
+	color: var(--muted);
+	margin-bottom: 8px;
+}
+.kicker::before { content: ""; width: 26px; height: 3px; background: var(--red); }
+
+p.lede { font-size: 18px; color: var(--muted); margin: -4px 0 14px; }
+
+.deck-footer {
+	position: absolute;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	height: 44px;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	padding: 0 48px;
+	font-size: 13px;
+	color: var(--faint);
+	border-top: 1px solid var(--line);
+	background: rgba(10, 10, 11, 0.85);
+}
+.deck-footer .footer-title { font-weight: 600; color: var(--muted); }
+
+.grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+.grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+
+.card {
+	background: var(--panel);
+	border: 1px solid var(--line);
+	border-radius: 6px;
+	padding: 16px 18px;
+	box-sizing: border-box;
+}
+.card.accent { border-top: 3px solid var(--red); }
+.card.blue-top { border-top: 3px solid var(--blue); }
+.card.amber-top { border-top: 3px solid var(--amber); }
+.card .label {
+	font-size: 12.5px;
+	font-weight: 700;
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
+	color: var(--red);
+	margin-bottom: 8px;
+}
+.card .label.blue { color: var(--blue-text); }
+.card .label.amber { color: var(--amber-text); }
+.card ul li { font-size: 17px; margin-bottom: 6px; }
+.card p { font-size: 17px; color: var(--muted); }
+.card p strong { color: var(--text); }
+
+.chips { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; margin-top: 10px; }
+.chip {
+	background: var(--panel);
+	border: 1px solid var(--line);
+	border-top: 3px solid var(--red);
+	border-radius: 4px;
+	padding: 8px 12px;
+	font-size: 14.5px;
+	line-height: 1.32;
+}
+.chip strong { display: block; font-size: 15.5px; margin-bottom: 2px; }
+.chip span { color: var(--muted); }
+
+.legend {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px 26px;
+	font-size: 14.5px;
+	color: var(--muted);
+	margin-top: 4px;
+}
+.legend .sw {
+	display: inline-block;
+	width: 30px;
+	height: 0;
+	vertical-align: middle;
+	margin-right: 8px;
+	border-top: 5px solid var(--faint);
+}
+.legend .sw.blue { border-top-color: var(--blue); }
+.legend .sw.amber { border-top-color: var(--amber); }
+.legend .sw.dash { border-top: 2px dashed #8a8a92; }
+.legend .sw.box { width: 14px; height: 14px; border: none; border-radius: 2px; }
+.legend .badge {
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	width: 20px;
+	height: 20px;
+	border-radius: 50%;
+	background: var(--red);
+	color: #fff;
+	font-size: 12px;
+	font-weight: 700;
+	margin-right: 6px;
+}
+
+table.t {
+	border-collapse: collapse;
+	width: 100%;
+	font-size: 15.5px;
+}
+table.t th {
+	text-align: left;
+	font-size: 12.5px;
+	font-weight: 700;
+	letter-spacing: 0.1em;
+	text-transform: uppercase;
+	color: var(--muted);
+	border-bottom: 2px solid var(--red);
+	padding: 7px 9px;
+}
+table.t td {
+	border-bottom: 1px solid var(--line);
+	padding: 8px 9px;
+	vertical-align: top;
+}
+table.t td:first-child { color: var(--text); font-weight: 600; white-space: nowrap; }
+table.t td.m { color: var(--muted); }
+table.t tr.none td { color: var(--faint); }
+table.t code { font-size: 12.5px; }
+
+.note-line {
+	margin-top: 14px;
+	padding-left: 14px;
+	border-left: 2px solid var(--line);
+	font-size: 16.5px;
+	color: var(--muted);
+}
+
+.evidence {
+	display: flex;
+	flex-direction: column;
+	gap: 9px;
+}
+.ev {
+	background: var(--panel);
+	border: 1px solid var(--line);
+	border-left: 3px solid var(--red);
+	border-radius: 0 6px 6px 0;
+	padding: 8px 13px;
+	font-size: 14.5px;
+	line-height: 1.38;
+	color: var(--muted);
+}
+.ev.blue { border-left-color: var(--blue); }
+.ev.amber { border-left-color: var(--amber); }
+.ev strong { display: block; font-size: 15.5px; margin-bottom: 2px; color: var(--text); }
+.ev code { font-size: 12px; }
+
+.run-card .replaced { display: flex; gap: 6px; margin: 2px 0 12px; }
+.pod {
+	font-size: 12px;
+	font-weight: 700;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	padding: 3px 9px;
+	border-radius: 10px;
+	border: 1px solid var(--line-2);
+	color: var(--faint);
+}
+.pod.new { color: #fff; border-color: var(--red); background: var(--red-dim); }
+.run-card .took { font-size: 13px; color: var(--faint); margin-bottom: 6px; }
+.run-card h3 { font-size: 21px; }
+.run-card .what { font-size: 15.5px; color: var(--muted); margin-bottom: 10px; }
+.run-card .proved {
+	font-size: 15.5px;
+	background: var(--panel-2);
+	border-left: 3px solid var(--yes);
+	padding: 8px 11px;
+	border-radius: 0 4px 4px 0;
+}
+.run-card .proved b { color: var(--yes); font-size: 12px; letter-spacing: 0.1em; text-transform: uppercase; display: block; margin-bottom: 2px; }
+
+.fix-card .status {
+	display: inline-block;
+	font-size: 11.5px;
+	font-weight: 700;
+	letter-spacing: 0.08em;
+	text-transform: uppercase;
+	padding: 2px 9px;
+	border-radius: 10px;
+	border: 1px solid currentColor;
+	margin-bottom: 10px;
+}
+.fix-card .status.part { color: var(--amber-text); }
+.fix-card .status.untested { color: var(--blue-text); }
+.fix-card .status.up { color: var(--muted); }
+.fix-card h3 { font-size: 20px; }
+
+.open-box {
+	margin-top: 16px;
+	background: var(--panel);
+	border: 1px dashed var(--line-2);
+	border-radius: 6px;
+	padding: 10px 16px;
+	font-size: 16px;
+	color: var(--muted);
+}
+.open-box strong { color: var(--text); }
+
+/* title slide */
+section.title { display: none; }
+section.title.active { display: flex; flex-direction: column; justify-content: center; padding-bottom: 90px; }
+section.title h1 { font-size: 54px; font-weight: 800; line-height: 1.08; margin-bottom: 18px; max-width: 1050px; }
+section.title .sub { font-size: 23px; color: var(--muted); max-width: 980px; margin-bottom: 30px; }
+section.title .meta { font-size: 16px; color: var(--faint); line-height: 1.6; }
+section.title .paths { display: flex; gap: 14px; margin-bottom: 30px; }
+section.title .path {
+	font-size: 16px;
+	padding: 8px 14px;
+	border-radius: 4px;
+	background: var(--panel);
+	border: 1px solid var(--line);
+}
+section.title .path.blue { border-left: 4px solid var(--blue); }
+section.title .path.amber { border-left: 4px solid var(--amber); }
+
+/* svg diagram text */
+svg { display: block; overflow: visible; }
+svg text { font-family: var(--sans); }
+.t-title { font-size: 15px; font-weight: 700; fill: var(--text); }
+.t-body { font-size: 13.5px; fill: var(--text); }
+.t-sub { font-size: 12.5px; fill: var(--muted); }
+.t-faint { font-size: 12px; fill: var(--faint); }
+.t-cap { font-size: 11.5px; font-weight: 700; letter-spacing: 0.14em; fill: var(--faint); }
+.t-blue { font-size: 13px; font-weight: 700; fill: var(--blue-text); }
+.t-amber { font-size: 13px; font-weight: 700; fill: var(--amber-text); }
+.t-no { font-size: 12.5px; fill: var(--no); }
+.t-red { font-size: 12.5px; font-weight: 700; fill: #ff6b70; }
+.t-nic { font-size: 12.5px; font-weight: 700; font-family: var(--mono); }
+.t-msg { font-size: 12.5px; fill: var(--muted); }
+.t-msg-b { font-size: 12.5px; font-weight: 700; fill: var(--blue-text); }
+.t-msg-a { font-size: 12.5px; font-weight: 700; fill: var(--amber-text); }
+.halo { paint-order: stroke; stroke: var(--bg); stroke-width: 5px; stroke-linejoin: round; }
+.box { fill: var(--panel); stroke: var(--line-2); stroke-width: 1; }
+.box2 { fill: var(--panel-2); stroke: var(--line-2); stroke-width: 1; }
+.node { fill: rgba(255, 255, 255, 0.018); stroke: var(--line-2); stroke-width: 1; stroke-dasharray: 6 5; }
+.l-tcp { stroke: #8a8a92; stroke-width: 1.6; stroke-dasharray: 5 4; fill: none; }
+.l-blue { stroke: var(--blue); stroke-width: 5; fill: none; }
+.l-amber { stroke: var(--amber); stroke-width: 5; fill: none; }
+.m-blue { stroke: var(--blue); stroke-width: 3; fill: none; }
+.m-amber { stroke: var(--amber); stroke-width: 3; fill: none; }
+.lane { stroke: var(--line-2); stroke-width: 1; stroke-dasharray: 3 5; }
+.grid-line { stroke: var(--line); stroke-width: 1; }
+.axis { stroke: var(--line-2); stroke-width: 1; }
+
+/* controls and notes */
+.controls {
+	position: fixed;
+	top: 10px;
+	right: 12px;
+	display: flex;
+	gap: 6px;
+	align-items: center;
+	opacity: 0.35;
+	transition: opacity 0.15s;
+	z-index: 20;
+	font-size: 12px;
+	color: var(--muted);
+}
+.controls:hover { opacity: 1; }
+.controls button {
+	background: var(--panel);
+	color: var(--text);
+	border: 1px solid var(--line-2);
+	border-radius: 4px;
+	padding: 4px 10px;
+	font: inherit;
+	cursor: pointer;
+}
+.controls .hint { margin-right: 6px; }
+.progress {
+	position: fixed;
+	left: 0;
+	top: 0;
+	height: 3px;
+	background: var(--red);
+	z-index: 21;
+	transition: width 0.2s;
+}
+.notes-panel {
+	position: fixed;
+	left: 0;
+	right: 0;
+	bottom: 0;
+	max-height: 40vh;
+	overflow: auto;
+	background: rgba(20, 20, 22, 0.97);
+	border-top: 2px solid var(--red);
+	padding: 14px 28px 18px;
+	font-size: 16px;
+	line-height: 1.5;
+	color: var(--text);
+	display: none;
+	z-index: 30;
+}
+.notes-panel.open { display: block; }
+.notes-panel .nh {
+	font-size: 12px;
+	font-weight: 700;
+	letter-spacing: 0.12em;
+	text-transform: uppercase;
+	color: var(--muted);
+	margin-bottom: 6px;
+}
+.notes-panel ul { padding-left: 0; }
+.notes-panel ul li { margin-bottom: 4px; }
+.notes-panel code { font-size: 13px; }
+aside.notes { display: none; }
+
+@media print {
+	@page { size: 1280px 720px; margin: 0; }
+	html, body { overflow: visible; height: auto; -webkit-print-color-adjust: exact; print-color-adjust: exact; background: var(--bg); }
+	.stage { position: static; transform: none !important; width: 1280px; height: auto; }
+	section.slide, section.title { display: block !important; position: relative; width: 1280px; height: 720px; overflow: hidden; break-after: page; page-break-after: always; }
+	section.title { display: flex !important; }
+	.controls, .notes-panel, .progress { display: none !important; }
+}
+</style>
+</head>
+<body>
+
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+	<defs>
+		<marker id="ah-gray" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="10" markerHeight="10" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#8a8a92" /></marker>
+		<marker id="ah-blue" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="13" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4c9aff" /></marker>
+		<marker id="ah-amber" viewBox="0 0 10 10" refX="9" refY="5" markerUnits="userSpaceOnUse" markerWidth="13" markerHeight="13" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f0b429" /></marker>
+		<marker id="ah-blue-l" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="18" markerHeight="18" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#4c9aff" /></marker>
+		<marker id="ah-amber-l" viewBox="0 0 10 10" refX="8" refY="5" markerUnits="userSpaceOnUse" markerWidth="18" markerHeight="18" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="#f0b429" /></marker>
+		<pattern id="both" patternUnits="userSpaceOnUse" width="12" height="12" patternTransform="rotate(45)">
+			<rect width="6" height="12" fill="#f0b429" />
+			<rect x="6" width="6" height="12" fill="#4c9aff" />
+		</pattern>
+	</defs>
+</svg>
+
+<div class="progress" id="progress"></div>
+<div class="controls">
+	<span class="hint">← → navigate · N notes · F fullscreen</span>
+	<button id="prev" title="Previous (←)">‹</button>
+	<button id="next" title="Next (→)">›</button>
+	<button id="notesBtn" title="Speaker notes (N)">Notes</button>
+</div>
+
+<div class="stage" id="stage">
+
+<!-- 1. Title -->
+<section class="slide title">
+	<div class="kicker">Distributed KV cache on AMD MI325X · KServe + AIM</div>
+	<h1>Prefill/decode with a shared KV store: what “both at once” means</h1>
+	<p class="sub">Two RDMA paths on one prefill pod, what we ran on 2026-12-15, and why a new pod’s first store loads were slow</p>
+	<div class="paths">
+		<div class="path blue"><strong>NIXL</strong> · prefill to decode · rail 0</div>
+		<div class="path amber"><strong>Mooncake Store</strong> · prefill to store · rail 3</div>
+	</div>
+	<p class="meta">
+		<code>amdenterpriseai/aim-base:2026.42</code> (vLLM 0.35.0) · Qwen/Qwen3-0.6B · nodes fabric-9 and fabric-10 · KServe v0.20.0 with llm-d<br />
+		Manifest and results: <code>hack/pd-shared-kv/pd-store.yaml</code> in <a href="https://github.com/amd-enterprise-ai/aim-engine/pull/106">aim-engine#106</a> (draft) · evidence: <code>kv-cache/m1-image-audit/findings-2026-12-10.log</code>, section 28
+	</p>
+	<aside class="notes">
+		<p>One prefill pod, one decode pod, one Mooncake store pod, all from the AIM image, deployed as one hand-written LLMInferenceService plus two Deployments. Three runs today, 9, 7 and 11 minutes, each deleted afterwards with the GPUs and rails checked free.</p>
+		<p>Only RDMA paths are in scope: KV over TCP is slower than recomputing the prompt.</p>
+	</aside>
+</section>
+
+<!-- 2. Background -->
+<section class="slide">
+	<div class="kicker">Background</div>
+	<h2>Moving the KV cache only pays over RDMA</h2>
+	<p class="lede">Prefill computes the KV cache; whoever gets it from elsewhere skips that work, if the transfer is faster than the compute</p>
+	<div class="grid-2" style="grid-template-columns: 1fr 1.08fr; gap: 24px;">
+		<div style="display:flex; flex-direction:column; gap:14px;">
+			<div class="card accent">
+				<div class="label">The KV cache</div>
+				<p style="margin:0">Reading a prompt (<strong>prefill</strong>) computes keys and values for every token in every layer. Writing the answer (<strong>decode</strong>) reuses them. For long prompts, prefill is the expensive part.</p>
+			</div>
+			<div class="card">
+				<div class="label">Two ways to reuse it across pods</div>
+				<svg viewBox="0 0 540 196" width="100%">
+					<text x="0" y="14" class="t-amber">Shared store (Mooncake Store)</text>
+					<rect x="0" y="26" width="128" height="40" rx="4" class="box" />
+					<text x="64" y="51" class="t-body" text-anchor="middle">engine A</text>
+					<rect x="206" y="26" width="128" height="40" rx="4" class="box" style="stroke:#f0b429" />
+					<text x="270" y="51" class="t-body" text-anchor="middle">store</text>
+					<rect x="412" y="26" width="128" height="40" rx="4" class="box" />
+					<text x="476" y="51" class="t-body" text-anchor="middle">engine B</text>
+					<line x1="130" y1="46" x2="204" y2="46" class="m-amber" marker-end="url(#ah-amber)" />
+					<text x="167" y="40" class="t-sub" text-anchor="middle">save</text>
+					<line x1="336" y1="46" x2="410" y2="46" class="m-amber" marker-end="url(#ah-amber)" />
+					<text x="373" y="40" class="t-sub" text-anchor="middle">load</text>
+					<text x="0" y="88" class="t-faint">any engine loads what another computed, even after a restart</text>
+
+					<text x="0" y="122" class="t-blue">Prefill/decode split (NIXL)</text>
+					<rect x="0" y="134" width="170" height="40" rx="4" class="box" />
+					<text x="85" y="159" class="t-body" text-anchor="middle">prefill pod</text>
+					<rect x="370" y="134" width="170" height="40" rx="4" class="box" />
+					<text x="455" y="159" class="t-body" text-anchor="middle">decode pod</text>
+					<line x1="172" y1="154" x2="368" y2="154" class="m-blue" marker-end="url(#ah-blue)" />
+					<text x="270" y="147" class="t-sub" text-anchor="middle">KV, GPU to GPU</text>
+					<text x="0" y="194" class="t-faint">one pod reads prompts, the other writes answers</text>
+				</svg>
+			</div>
+		</div>
+		<div class="card">
+			<div class="label">Transfer rates we measured</div>
+			<svg viewBox="0 0 600 330" width="100%">
+				<!-- x scale: 0..45 GB/s over x 210..590 => 8.444 px per GB/s -->
+				<line x1="210" y1="30" x2="210" y2="262" class="axis" />
+				<line x1="294.4" y1="16" x2="294.4" y2="262" stroke="#ed1c24" stroke-width="2" stroke-dasharray="6 4" />
+				<text x="300" y="14" class="t-red">break-even ≈ 10 GB/s</text>
+
+				<text x="200" y="58" class="t-body" text-anchor="end">LMCache across pods</text>
+				<text x="200" y="74" class="t-faint" text-anchor="end">KV inside gRPC messages</text>
+				<rect x="210" y="46" width="3" height="32" fill="#ff8a8a" />
+				<text x="220" y="67" class="t-no">0.36 GB/s</text>
+
+				<text x="200" y="118" class="t-body" text-anchor="end">TCP between the nodes</text>
+				<text x="200" y="134" class="t-faint" text-anchor="end">best case</text>
+				<rect x="210" y="106" width="48.6" height="32" fill="#6c6c74" />
+				<text x="266" y="127" class="t-sub">5.76 GB/s</text>
+
+				<text x="200" y="178" class="t-body" text-anchor="end">Mooncake Store, RDMA</text>
+				<text x="200" y="194" class="t-faint" text-anchor="end">store to GPU</text>
+				<rect x="210" y="166" width="109.8" height="32" fill="#f0b429" />
+				<rect x="319.8" y="166" width="16.9" height="32" fill="#f0b429" opacity="0.45" />
+				<text x="344" y="187" class="t-amber">13–15 GB/s</text>
+
+				<text x="200" y="238" class="t-body" text-anchor="end">NIXL, RDMA</text>
+				<text x="200" y="254" class="t-faint" text-anchor="end">GPU to GPU, 4 UCX threads</text>
+				<rect x="210" y="226" width="354.7" height="32" fill="#4c9aff" />
+				<rect x="564.7" y="226" width="25.3" height="32" fill="#4c9aff" opacity="0.45" />
+				<text x="555" y="247" class="t-body" text-anchor="end" style="font-weight:700; fill:#0a0a0b">42–45 GB/s</text>
+
+				<line x1="210" y1="262" x2="590" y2="262" class="axis" />
+				<text x="210" y="280" class="t-faint" text-anchor="middle">0</text>
+				<text x="294.4" y="280" class="t-faint" text-anchor="middle">10</text>
+				<text x="378.9" y="280" class="t-faint" text-anchor="middle">20</text>
+				<text x="463.3" y="280" class="t-faint" text-anchor="middle">30</text>
+				<text x="547.8" y="280" class="t-faint" text-anchor="middle">40 GB/s</text>
+				<text x="0" y="312" class="t-sub">Qwen3-0.6B, 32k-token prompt: 3.7 GB of KV, recomputed in ≈ 370 ms.</text>
+				<text x="0" y="328" class="t-sub">Anything slower than ≈ 10 GB/s loses to recomputing, so only RDMA is in scope.</text>
+			</svg>
+		</div>
+	</div>
+	<aside class="notes">
+		<p>The KV cache is two vectors per token per layer. Prefill computes it, decode reuses it. "Distributed KV cache" means one machine computes it and another uses it.</p>
+		<ul>
+			<li>Shared store: engines save KV into a common store pod; any engine loads it later, including after a restart.</li>
+			<li>Prefill/decode split: a prefill pod ships the KV straight into a decode pod's GPU.</li>
+			<li>Break-even for Qwen3-0.6B at 32k tokens is about 10 GB/s (3.7 GB against about 370 ms of compute). TCP topped out at 5.76 GB/s between these nodes, LMCache across pods at 0.36 GB/s. Mooncake over RDMA loads at 13 to 15 GB/s, NIXL moves 42 to 45 GB/s with <code>split_batch_size: 7</code> (16.6 GB/s at the default).</li>
+			<li>The break-even depends on the model: larger models compute more per byte of KV, so loading wins earlier.</li>
+		</ul>
+	</aside>
+</section>
+
+<!-- 3. Topology -->
+<section class="slide">
+	<div class="kicker">What “both” means</div>
+	<h2>Two RDMA paths, both on the prefill pod</h2>
+	<svg viewBox="0 0 1184 420" width="100%">
+		<!-- client and gateway -->
+		<rect x="20" y="8" width="120" height="36" rx="4" class="box" />
+		<text x="80" y="31" class="t-body" text-anchor="middle">client</text>
+		<rect x="290" y="4" width="440" height="44" rx="4" class="box" />
+		<text x="510" y="23" class="t-title" text-anchor="middle">ai-gateway + KServe P/D picker</text>
+		<text x="510" y="40" class="t-sub" text-anchor="middle">picks a decode pod and a prefill pod</text>
+		<line x1="140" y1="26" x2="288" y2="26" class="l-tcp" marker-end="url(#ah-gray)" />
+		<path d="M730,26 H964 V98" class="l-tcp" marker-end="url(#ah-gray)" />
+		<text x="850" y="19" class="t-faint" text-anchor="middle">HTTP</text>
+
+		<!-- fabric-9 -->
+		<rect x="6" y="62" width="474" height="352" rx="10" class="node" />
+		<text x="22" y="82" class="t-cap">FABRIC-9</text>
+		<rect x="34" y="92" width="366" height="232" rx="6" class="box" />
+		<rect x="34" y="92" width="366" height="3" fill="#ed1c24" />
+		<text x="52" y="118" class="t-title">prefill pod</text>
+		<text x="52" y="137" class="t-sub">1 GPU (DRA claim) · vLLM in the AIM image</text>
+		<rect x="52" y="152" width="330" height="52" rx="4" fill="rgba(76,154,255,0.10)" stroke="#4c9aff" />
+		<text x="66" y="174" class="t-body" style="font-weight:700">1. NixlConnector</text>
+		<text x="66" y="193" class="t-sub">holds new blocks until decode has read them</text>
+		<rect x="52" y="216" width="330" height="52" rx="4" fill="rgba(240,180,41,0.10)" stroke="#f0b429" />
+		<text x="66" y="238" class="t-body" style="font-weight:700">2. MooncakeStoreConnector</text>
+		<text x="66" y="257" class="t-sub">loads store hits · saves every prompt</text>
+		<text x="52" y="292" class="t-faint">MultiConnector: loads from the first connector that has</text>
+		<text x="52" y="308" class="t-faint">the tokens, saves to all of them</text>
+		<rect x="404" y="164" width="72" height="28" rx="3" fill="#4c9aff" />
+		<text x="440" y="183" class="t-nic" text-anchor="middle" fill="#0a0a0b">mlx5_0</text>
+		<rect x="404" y="228" width="72" height="28" rx="3" fill="#f0b429" />
+		<text x="440" y="247" class="t-nic" text-anchor="middle" fill="#0a0a0b">mlx5_3</text>
+
+		<!-- fabric-10 -->
+		<rect x="704" y="62" width="474" height="352" rx="10" class="node" />
+		<text x="1162" y="82" class="t-cap" text-anchor="end">FABRIC-10</text>
+		<rect x="784" y="100" width="370" height="124" rx="6" class="box" />
+		<rect x="784" y="100" width="370" height="3" fill="#ed1c24" />
+		<text x="802" y="126" class="t-title">decode pod</text>
+		<text x="802" y="145" class="t-sub">1 GPU · routing sidecar :8000 · vLLM :8001</text>
+		<rect x="802" y="158" width="334" height="52" rx="4" fill="rgba(76,154,255,0.10)" stroke="#4c9aff" />
+		<text x="816" y="180" class="t-body" style="font-weight:700">NixlConnector only</text>
+		<text x="816" y="199" class="t-sub">pulls the prompt’s KV from prefill’s GPU</text>
+		<rect x="708" y="164" width="72" height="28" rx="3" fill="#4c9aff" />
+		<text x="744" y="183" class="t-nic" text-anchor="middle" fill="#0a0a0b">mlx5_0</text>
+
+		<rect x="784" y="262" width="370" height="96" rx="6" class="box" />
+		<rect x="784" y="262" width="370" height="3" fill="#f0b429" />
+		<text x="802" y="288" class="t-title">mooncake-store</text>
+		<text x="802" y="307" class="t-sub">no GPU · 32 GB pool in host RAM</text>
+		<text x="802" y="326" class="t-sub">--protocol=rdma · survives engine restarts</text>
+		<rect x="708" y="296" width="72" height="28" rx="3" fill="#f0b429" />
+		<text x="744" y="315" class="t-nic" text-anchor="middle" fill="#0a0a0b">mlx5_3</text>
+
+		<text x="969" y="248" class="t-no" text-anchor="middle">✗ no rail 3 on decode: it never talks to the store</text>
+
+		<!-- RDMA links -->
+		<line x1="476" y1="178" x2="706" y2="178" class="l-blue" marker-end="url(#ah-blue-l)" />
+		<text x="592" y="166" class="t-blue" text-anchor="middle">rail 0 · NIXL · RDMA</text>
+		<text x="592" y="200" class="t-sub" text-anchor="middle">decode reads KV</text>
+		<text x="592" y="215" class="t-sub" text-anchor="middle">out of prefill’s GPU</text>
+		<line x1="478" y1="242" x2="706" y2="309" class="l-amber" marker-start="url(#ah-amber-l)" marker-end="url(#ah-amber-l)" />
+		<text x="580" y="236" class="t-amber" text-anchor="middle">rail 3 · Mooncake · RDMA</text>
+		<text x="570" y="314" class="t-sub" text-anchor="middle">put = save · get = load</text>
+
+		<!-- TCP control -->
+		<line x1="782" y1="112" x2="402" y2="112" class="l-tcp" marker-start="url(#ah-gray)" marker-end="url(#ah-gray)" />
+		<text x="592" y="105" class="t-faint halo" text-anchor="middle">prompt, then block IDs back · HTTP</text>
+		<rect x="487" y="356" width="210" height="52" rx="4" class="box2" />
+		<text x="592" y="378" class="t-title" text-anchor="middle" style="font-size:14px">mooncake-master</text>
+		<text x="592" y="397" class="t-sub" text-anchor="middle">TCP only · which blocks are where</text>
+		<path d="M200,324 V382 H485" class="l-tcp" marker-end="url(#ah-gray)" />
+		<path d="M900,358 V382 H699" class="l-tcp" marker-end="url(#ah-gray)" />
+	</svg>
+	<div class="legend">
+		<span><i class="sw blue"></i>RDMA, rail 0: NIXL (KV data)</span>
+		<span><i class="sw amber"></i>RDMA, rail 3: Mooncake Store (KV data)</span>
+		<span><i class="sw dash"></i>TCP: requests and coordination only</span>
+	</div>
+	<div class="chips">
+		<div class="chip"><strong>Why prefill has two NICs</strong><span>One pod per rail per node: decode holds rail 0 on fabric-10, so the store took rail 3. Rails can’t reach each other.</span></div>
+		<div class="chip"><strong>Decode runs plain NIXL</strong><span>It doesn’t know prefill also has a store; the NIXL compatibility check passed without overrides.</span></div>
+		<div class="chip"><strong>The master moves no KV</strong><span>It tracks keys and locations over TCP; KV goes directly between prefill and store.</span></div>
+	</div>
+	<aside class="notes">
+		<p>"Both" means two separate RDMA data paths at the same time, and both are on the prefill pod.</p>
+		<ul>
+			<li>NIXL on rail 0 (<code>UCX_NET_DEVICES=mlx5_0:1</code>): decode reads the prompt's KV directly out of prefill's GPU memory into its own.</li>
+			<li>Mooncake on rail 3 (<code>"device_name": "mlx5_3"</code>): prefill writes every prompt it computes into the store and reads blocks back when a later prompt repeats them.</li>
+			<li>Decode has no rail 3 and no store connector. With KServe's P/D picker every prompt goes through prefill anyway.</li>
+			<li>The layout comes from the rails: one pod per rail per node, rails don't route to each other, and only rails 0 and 3 were free.</li>
+			<li>The master is control plane only: which keys exist, where to put new ones. It runs on any node and needs no rail.</li>
+		</ul>
+	</aside>
+</section>
+
+<!-- 4. Sequence -->
+<section class="slide">
+	<div class="kicker">One request</div>
+	<h2>Step by step: RDMA carries only the KV</h2>
+	<p class="lede">Everything that coordinates the transfers goes over plain TCP; the colored arrows are the only bulk data</p>
+	<svg viewBox="0 0 1184 470" width="100%">
+		<!-- lanes: 110, 290, 470, 690, 900, 1095 -->
+		<g>
+			<rect x="25" y="4" width="170" height="36" rx="4" class="box" />
+			<text x="110" y="27" class="t-body" text-anchor="middle" style="font-weight:700">client · gateway</text>
+			<rect x="205" y="4" width="170" height="36" rx="4" class="box" />
+			<text x="290" y="27" class="t-body" text-anchor="middle" style="font-weight:700">decode sidecar</text>
+			<rect x="385" y="4" width="170" height="36" rx="4" class="box" style="stroke:#4c9aff" />
+			<text x="470" y="27" class="t-body" text-anchor="middle" style="font-weight:700">decode vLLM</text>
+			<rect x="605" y="4" width="170" height="36" rx="4" class="box" style="stroke:#ed1c24" />
+			<text x="690" y="27" class="t-body" text-anchor="middle" style="font-weight:700">prefill vLLM</text>
+			<rect x="815" y="4" width="170" height="36" rx="4" class="box" />
+			<text x="900" y="27" class="t-body" text-anchor="middle" style="font-weight:700">mooncake-master</text>
+			<rect x="1010" y="4" width="170" height="36" rx="4" class="box" style="stroke:#f0b429" />
+			<text x="1095" y="27" class="t-body" text-anchor="middle" style="font-weight:700">mooncake-store</text>
+		</g>
+		<line x1="110" y1="42" x2="110" y2="466" class="lane" />
+		<line x1="290" y1="42" x2="290" y2="466" class="lane" />
+		<line x1="470" y1="42" x2="470" y2="466" class="lane" />
+		<line x1="690" y1="42" x2="690" y2="466" class="lane" />
+		<line x1="900" y1="42" x2="900" y2="466" class="lane" />
+		<line x1="1095" y1="42" x2="1095" y2="466" class="lane" />
+
+		<!-- step badges -->
+		<g font-size="12" font-weight="700" text-anchor="middle">
+			<circle cx="12" cy="72" r="11" fill="#ed1c24" /><text x="12" y="76" fill="#fff">1</text>
+			<circle cx="12" cy="140" r="11" fill="#ed1c24" /><text x="12" y="144" fill="#fff">2</text>
+			<circle cx="12" cy="208" r="11" fill="#ed1c24" /><text x="12" y="212" fill="#fff">3</text>
+			<circle cx="12" cy="276" r="11" fill="#ed1c24" /><text x="12" y="280" fill="#fff">4</text>
+			<circle cx="12" cy="310" r="11" fill="#ed1c24" /><text x="12" y="314" fill="#fff">5</text>
+			<circle cx="12" cy="378" r="11" fill="#ed1c24" /><text x="12" y="382" fill="#fff">6</text>
+		</g>
+
+		<!-- 1 routing -->
+		<line x1="114" y1="72" x2="284" y2="72" class="l-tcp" marker-end="url(#ah-gray)" />
+		<text x="200" y="65" class="t-msg halo" text-anchor="middle">prompt (picker chose both pods)</text>
+		<line x1="294" y1="106" x2="684" y2="106" class="l-tcp" marker-end="url(#ah-gray)" />
+		<text x="490" y="99" class="t-msg halo" text-anchor="middle">prefill-only request (max 1 token)</text>
+		<!-- 2 lookup -->
+		<line x1="694" y1="140" x2="894" y2="140" class="l-tcp" marker-end="url(#ah-gray)" />
+		<text x="795" y="133" class="t-msg halo" text-anchor="middle">which of these blocks exist?</text>
+		<line x1="896" y1="174" x2="696" y2="174" class="l-tcp" marker-end="url(#ah-gray)" />
+		<text x="795" y="167" class="t-msg halo" text-anchor="middle">these, and where they are</text>
+		<!-- 3 load -->
+		<line x1="1091" y1="208" x2="697" y2="208" class="m-amber" marker-end="url(#ah-amber)" />
+		<text x="893" y="201" class="t-msg-a halo" text-anchor="middle">rail 3 · RDMA get: blocks straight into prefill’s GPU</text>
+		<rect x="610" y="230" width="160" height="26" rx="3" class="box2" />
+		<text x="690" y="247" class="t-sub" text-anchor="middle">computes only the rest</text>
+		<!-- 4 save -->
+		<line x1="694" y1="276" x2="1088" y2="276" class="m-amber" marker-end="url(#ah-amber)" />
+		<text x="893" y="269" class="t-msg-a halo" text-anchor="middle">rail 3 · RDMA put: the new blocks (in the background)</text>
+		<!-- 5 hand-off -->
+		<line x1="686" y1="310" x2="296" y2="310" class="l-tcp" marker-end="url(#ah-gray)" />
+		<text x="490" y="303" class="t-msg halo" text-anchor="middle">done: block IDs and prefill’s address</text>
+		<line x1="294" y1="344" x2="464" y2="344" class="l-tcp" marker-end="url(#ah-gray)" />
+		<text x="380" y="337" class="t-msg halo" text-anchor="middle">request with those IDs</text>
+		<!-- 6 NIXL -->
+		<line x1="474" y1="378" x2="684" y2="378" class="l-tcp" marker-end="url(#ah-gray)" />
+		<text x="580" y="371" class="t-msg halo" text-anchor="middle">first contact: side channel :5600</text>
+		<line x1="686" y1="412" x2="477" y2="412" class="m-blue" marker-end="url(#ah-blue)" />
+		<text x="580" y="405" class="t-msg-b halo" text-anchor="middle">rail 0 · NIXL: decode reads the KV</text>
+		<line x1="466" y1="446" x2="116" y2="446" class="l-tcp" marker-end="url(#ah-gray)" />
+		<text x="290" y="439" class="t-msg halo" text-anchor="middle">answer tokens (through the sidecar)</text>
+	</svg>
+	<div class="legend" style="margin-top:6px">
+		<span><span class="badge">1</span>routing</span>
+		<span><span class="badge">2</span>store lookup</span>
+		<span><span class="badge">3</span>store load</span>
+		<span><span class="badge">4</span>store save</span>
+		<span><span class="badge">5</span>hand-off</span>
+		<span><span class="badge">6</span>NIXL pull</span>
+		<span style="margin-left:auto"><i class="sw amber"></i>rail 3 &nbsp; <i class="sw blue"></i>rail 0 &nbsp; <i class="sw dash"></i>TCP</span>
+	</div>
+	<aside class="notes">
+		<ol style="padding-left:18px; margin:0">
+			<li><strong>Routing (TCP).</strong> The gateway asks KServe's P/D picker for a decode and a prefill pod. The request lands on decode's routing sidecar, which sends the prompt to prefill as a prefill-only request.</li>
+			<li><strong>Store lookup (TCP).</strong> Prefill checks its own GPU prefix cache, then asks its connectors in order. NIXL has nothing to load on the prefill side, so the store answers: prefill asks mooncake-master which blocks exist and where.</li>
+			<li><strong>Store load (RDMA, rail 3).</strong> Prefill reads those blocks from the store's RAM directly into its GPU KV cache (vLLM registers the KV memory with Mooncake, so no CPU copy), then computes only the rest.</li>
+			<li><strong>Store save (RDMA, rail 3).</strong> MultiConnector saves to all: Mooncake writes the new blocks to the store in a background thread; for NIXL, "save" means keeping the blocks until decode has read them.</li>
+			<li><strong>Hand-off (TCP).</strong> Prefill replies with its block IDs and address; the sidecar passes them to decode's vLLM.</li>
+			<li><strong>NIXL pull (RDMA, rail 0).</strong> Decode checks its own prefix cache, reads the missing blocks from prefill's GPU into its own, and writes the answer. The first time it meets a prefill pod it fetches its memory descriptors over a TCP side channel (port 5600).</li>
+		</ol>
+	</aside>
+</section>
+
+<!-- 5. Links and evidence -->
+<section class="slide">
+	<div class="kicker">What runs where</div>
+	<h2>Which link carries what, and how we know it was RDMA</h2>
+	<div class="grid-2" style="grid-template-columns: 1.3fr 1fr; gap: 22px; margin-top: 8px;">
+		<div>
+			<table class="t">
+				<tr><th>Link</th><th>Transport · NIC</th><th>Who moves what</th></tr>
+				<tr><td><span class="blue">prefill · decode</span></td><td>NIXL (UCX <code>rc</code>), RDMA<br /><span class="muted">mlx5_0, rail 0</span></td><td class="m">Decode reads the prompt’s KV out of prefill’s GPU: up to 3.8 GB for a 32k prompt</td></tr>
+				<tr><td><span class="amber">prefill · store</span></td><td>Mooncake, RDMA<br /><span class="muted">mlx5_3, rail 3</span></td><td class="m">Prefill writes every prompt it computes (put) and reads earlier blocks on a hit (get), GPU memory to store RAM</td></tr>
+				<tr class="none"><td>decode · store</td><td>none</td><td>Decode has no rail 3 and no store connector</td></tr>
+				<tr><td>everything else</td><td>TCP<br /><span class="muted">pod network</span></td><td class="m">HTTP requests and replies, the picker, NIXL side channel <code>:5600</code>, master RPC <code>:50051</code>, Mooncake’s connection handshake</td></tr>
+			</table>
+			<p class="note-line">Requests always go through prefill: KServe’s P/D picker sends every prompt there first, so decode never needs the store.</p>
+		</div>
+		<div class="evidence">
+			<div class="ev blue"><strong>NIXL couldn’t fall back to TCP</strong><code>UCX_TLS=self,sm,rocm,rc</code> leaves out UCX’s TCP transport. 3.8 GB in ≈ 90 ms is ≈ 42 GB/s.</div>
+			<div class="ev amber"><strong>Mooncake ran on RDMA, GPU-direct</strong><code>--protocol=rdma</code>; prefill log: <code>Using specified RDMA devices: mlx5_3</code> and <code>non-TCP transport available, memcpy disabled</code>. A 32k get: 3.7 GB in ≈ 0.25 s, ≈ 15 GB/s.</div>
+			<div class="ev"><strong>Both beat the TCP ceiling</strong>TCP between these nodes topped out at 5.76 GB/s, well below either rate.</div>
+			<div class="ev"><strong>Bytes were counted on both sides</strong>Prefill: <code>vllm:external_prefix_cache_hits_total</code> and Mooncake’s get counters. Decode: <code>vllm:nixl_bytes_transferred</code>.</div>
+		</div>
+	</div>
+	<aside class="notes">
+		<p>RDMA carries only KV data. The coordination around it is TCP: HTTP between gateway, sidecar and prefill; the NIXL side channel where decode fetches prefill's memory descriptors; the master RPC; and Mooncake's peer-to-peer handshake that sets up RDMA connections.</p>
+		<p>Evidence it was really RDMA: UCX had no TCP transport to fall back to, Mooncake was configured for RDMA only and logged its RDMA device, and both measured rates are far above what TCP can do here.</p>
+	</aside>
+</section>
+
+<!-- 6. Runs -->
+<section class="slide">
+	<div class="kicker">Today’s runs</div>
+	<h2>Three runs, each a fresh deployment, deleted afterwards</h2>
+	<p class="lede">One GPU per node and rails 0 and 3 on both nodes; free resources checked before and after each run</p>
+	<div class="grid-3">
+		<div class="card accent run-card">
+			<div class="took">Run 1 · 9 minutes</div>
+			<h3>P/D, then a new prefill pod</h3>
+			<div class="replaced"><span class="pod new">prefill replaced</span><span class="pod">decode kept</span><span class="pod">store kept</span></div>
+			<div class="what">P/D through the gateway, 5 prompts per length (1k, 8k, 32k). Then 9 new prompts, the prefill pod deleted, the same 9 again.</div>
+			<div class="proved"><b>Proved</b>The store doesn’t slow P/D down, and a new prefill pod loads earlier prompts from it.</div>
+		</div>
+		<div class="card accent run-card">
+			<div class="took">Run 2 · 7 minutes</div>
+			<h3>New prefill and decode pods</h3>
+			<div class="replaced"><span class="pod new">prefill replaced</span><span class="pod new">decode replaced</span><span class="pod">store kept</span></div>
+			<div class="what">9 new prompts, both engine pods deleted together, the same 9 again. The new decode pod holds nothing, so it needs the whole prompt.</div>
+			<div class="proved"><b>Proved</b>Both paths in one request, whole prompt on each: store to prefill’s GPU on rail 3, then to decode’s GPU on rail 0.</div>
+		</div>
+		<div class="card accent run-card">
+			<div class="took">Run 3 · 11 minutes</div>
+			<h3>Why first loads are slow</h3>
+			<div class="replaced"><span class="pod new">prefill replaced ×2</span><span class="pod">decode kept</span><span class="pod">store kept</span></div>
+			<div class="what">Prefill logs every kernel compile (<code>jit-monitor-verbose</code>). Replace prefill and resend; replace it again, warm up, resend.</div>
+			<div class="proved"><b>Proved</b>The slow first loads are Triton kernel compiles on the new pod, not the store.</div>
+		</div>
+	</div>
+	<p class="note-line">The prompts are random words with a fixed seed, so each run sent the same nine prompts (1009 to 32924 tokens) and resends can be compared token for token.</p>
+	<aside class="notes">
+		<ul>
+			<li>Run 1 checked that adding the store didn't slow P/D, and that a replaced prefill pod finds earlier prompts in the store. Decode was kept, so it still held the prompts and pulled only the last block.</li>
+			<li>Run 2 replaced decode too, which forced a full NIXL pull of KV that prefill had just loaded from the store: the chain store, prefill GPU, decode GPU, with the whole prompt on both legs.</li>
+			<li>Run 3 re-ran the reload with verbose compile logging to explain the slow first loads; it added nothing about the transfer paths themselves.</li>
+			<li>Everything was deleted after each run; the colleague's GPUs and rail 1 were untouched.</li>
+		</ul>
+	</aside>
+</section>
+
+<!-- 7. P/D result -->
+<section class="slide">
+	<div class="kicker">Result · run 1</div>
+	<h2>Adding the store doesn’t slow prefill/decode down</h2>
+	<p class="lede">Time to first token through the gateway, median of 5, client inside the cluster</p>
+	<div class="grid-2" style="grid-template-columns: 1.15fr 1fr; gap: 26px;">
+		<div class="card">
+			<svg viewBox="0 0 600 360" width="100%">
+				<!-- base y 300, 0.41667 px per ms -->
+				<line x1="80" y1="300" x2="590" y2="300" class="axis" />
+				<line x1="80" y1="216.7" x2="590" y2="216.7" class="grid-line" />
+				<line x1="80" y1="133.3" x2="590" y2="133.3" class="grid-line" />
+				<line x1="80" y1="50" x2="590" y2="50" class="grid-line" />
+				<text x="70" y="304" class="t-faint" text-anchor="end">0</text>
+				<text x="70" y="220.7" class="t-faint" text-anchor="end">200</text>
+				<text x="70" y="137.3" class="t-faint" text-anchor="end">400</text>
+				<text x="70" y="54" class="t-faint" text-anchor="end">600 ms</text>
+
+				<rect x="88" y="10" width="14" height="14" fill="#6c6c74" /><text x="108" y="22" class="t-sub">plain P/D (setup 2)</text>
+				<rect x="250" y="10" width="14" height="14" fill="url(#both)" /><text x="270" y="22" class="t-sub">P/D with the store (setup 3)</text>
+
+				<rect x="112" y="280.8" width="54" height="19.2" fill="#6c6c74" />
+				<rect x="174" y="281.7" width="54" height="18.3" fill="url(#both)" />
+				<text x="139" y="274" class="t-body" text-anchor="middle">46</text>
+				<text x="201" y="275" class="t-body" text-anchor="middle">44</text>
+
+				<rect x="272" y="251.7" width="54" height="48.3" fill="#6c6c74" />
+				<rect x="334" y="250" width="54" height="50" fill="url(#both)" />
+				<text x="299" y="245" class="t-body" text-anchor="middle">116</text>
+				<text x="361" y="243" class="t-body" text-anchor="middle">120</text>
+
+				<rect x="432" y="61.3" width="54" height="238.7" fill="#6c6c74" />
+				<rect x="494" y="56.7" width="54" height="243.3" fill="url(#both)" />
+				<text x="459" y="76" class="t-body" text-anchor="middle" style="font-weight:700">573</text>
+				<text x="521" y="50" class="t-body halo" text-anchor="middle" style="font-weight:700">584</text>
+
+				<text x="170" y="322" class="t-body" text-anchor="middle">1k tokens</text>
+				<text x="330" y="322" class="t-body" text-anchor="middle">8k tokens</text>
+				<text x="490" y="322" class="t-body" text-anchor="middle">32k tokens</text>
+				<text x="170" y="340" class="t-faint" text-anchor="middle">NIXL 3.6 / 3.6 ms</text>
+				<text x="330" y="340" class="t-faint" text-anchor="middle">NIXL 22 / 25 ms</text>
+				<text x="490" y="340" class="t-faint" text-anchor="middle">NIXL 84 / 90 ms</text>
+			</svg>
+		</div>
+		<div>
+			<ul style="font-size:19px">
+				<li><strong>Within 4 %</strong> of plain P/D at every length</li>
+				<li>NIXL moved the same bytes: 117–125 MB at 1k, 940 MB at 8k, <strong>3.8 GB</strong> at 32k</li>
+				<li>Prefill wrote <strong>72 GB</strong> into the 32 GB store while the store evicted old blocks, with no failures</li>
+				<li>Output matched one pod in 14 of 15 requests; the other was a bf16 near-tie, not corruption</li>
+				<li>The store writes run in a background thread; since P/D latency didn’t change, they apparently stay off the critical path (not measured directly)</li>
+			</ul>
+		</div>
+	</div>
+	<aside class="notes">
+		<p>Setup 2 is plain P/D (pd.yaml), measured on 2026-12-14. Setup 3 is pd-store.yaml, today. Same image, nodes, rail 0 and prompts.</p>
+		<p>The NIXL transfer itself is a small share of time to first token on this small model: 90 ms of 584 at 32k. Most of the rest is prefill compute and the gateway hop (23 to 100 ms).</p>
+		<p>Comparing outputs: two engines can differ in greedy output where two tokens tie in bf16. The mismatching token had identical log-probabilities for the top two choices, so it isn't KV corruption.</p>
+	</aside>
+</section>
+
+<!-- 8. Reload result -->
+<section class="slide">
+	<div class="kicker">Result · runs 1 and 2</div>
+	<h2>A new prefill pod loads earlier prompts from the store</h2>
+	<p class="lede">9 prompts sent, engine pods replaced, the same 9 sent again; time to first token through the gateway</p>
+	<div class="grid-2" style="grid-template-columns: 1.15fr 1fr; gap: 26px;">
+		<div class="card">
+			<svg viewBox="0 0 600 360" width="100%">
+				<line x1="80" y1="300" x2="590" y2="300" class="axis" />
+				<line x1="80" y1="216.7" x2="590" y2="216.7" class="grid-line" />
+				<line x1="80" y1="133.3" x2="590" y2="133.3" class="grid-line" />
+				<line x1="80" y1="50" x2="590" y2="50" class="grid-line" />
+				<text x="70" y="304" class="t-faint" text-anchor="end">0</text>
+				<text x="70" y="220.7" class="t-faint" text-anchor="end">200</text>
+				<text x="70" y="137.3" class="t-faint" text-anchor="end">400</text>
+				<text x="70" y="54" class="t-faint" text-anchor="end">600 ms</text>
+
+				<rect x="88" y="4" width="14" height="14" fill="#6c6c74" /><text x="108" y="16" class="t-sub">prefill computes it (first send)</text>
+				<rect x="88" y="24" width="14" height="14" fill="#f0b429" /><text x="108" y="36" class="t-sub">new prefill loads it, decode kept (run 1)</text>
+				<rect x="360" y="24" width="14" height="14" fill="url(#both)" /><text x="380" y="36" class="t-sub">new prefill and decode (run 2)</text>
+
+				<!-- 8k group, center 200 -->
+				<rect x="119" y="250.4" width="50" height="49.6" fill="#6c6c74" />
+				<text x="144" y="243" class="t-body" text-anchor="middle">119</text>
+				<rect x="175" y="245.4" width="50" height="54.6" fill="#f0b429" />
+				<rect x="175" y="240.8" width="50" height="4.6" fill="#f0b429" opacity="0.45" />
+				<text x="200" y="234" class="t-sub" text-anchor="middle" style="fill:var(--text)">131–142</text>
+				<rect x="231" y="237.9" width="50" height="62.1" fill="url(#both)" />
+				<rect x="231" y="230.4" width="50" height="7.5" fill="#4c9aff" opacity="0.45" />
+				<text x="258" y="216" class="t-sub" text-anchor="middle" style="fill:var(--text)">149–167</text>
+
+				<!-- 32k group, center 440 -->
+				<rect x="359" y="54.2" width="50" height="245.8" fill="#6c6c74" />
+				<text x="384" y="70" class="t-body" text-anchor="middle" style="font-weight:700">590</text>
+				<rect x="415" y="134.6" width="50" height="165.4" fill="#f0b429" />
+				<text x="440" y="127" class="t-body" text-anchor="middle" style="font-weight:700">397</text>
+				<rect x="471" y="102.9" width="50" height="197.1" fill="url(#both)" />
+				<text x="496" y="95" class="t-body" text-anchor="middle" style="font-weight:700">473</text>
+
+				<text x="200" y="322" class="t-body" text-anchor="middle">8k tokens</text>
+				<text x="440" y="322" class="t-body" text-anchor="middle">32k tokens</text>
+				<text x="200" y="340" class="t-faint" text-anchor="middle">loading loses to computing</text>
+				<text x="440" y="340" class="t-faint" text-anchor="middle">loading wins, even with a full NIXL pull</text>
+			</svg>
+		</div>
+		<div>
+			<ul style="font-size:18.5px">
+				<li>Each new prefill pod loaded <strong>every full 64-token block</strong> from the store (14.4 GB over 9 reads, no failures) and computed only the last partial block</li>
+				<li><span class="amber"><strong>Decode kept:</strong></span> it still held the prompts in its GPU, so it pulled only the last block over NIXL (7.3 MB)</li>
+				<li><span class="blue"><strong>New decode:</strong></span> it pulled the whole prompt over NIXL (3.8 GB at 32k), the KV prefill had just loaded from the store</li>
+				<li>For this small model the store pays only for long prompts; a larger model should win at shorter ones</li>
+				<li>Not counting each new pod’s first two or three loads, which took 0.7 to 1 s (next slides)</li>
+			</ul>
+		</div>
+	</div>
+	<aside class="notes">
+		<p>A store hit covers whole 64-token blocks, at least one token short of the prompt, so the new pod always computes a short tail: 49 tokens of a 1009-token prompt, 28 of 32924.</p>
+		<p>Run 1 kept decode: its own prefix cache still had the prompts, so decode only asked NIXL for the tail. Run 2 replaced decode as well, to force the full chain store to prefill GPU to decode GPU. 473 ms at 32k is store load plus full NIXL pull, against 590 ms for prefill compute plus NIXL.</p>
+		<p>At 8k, loading 0.9 GB is slower than recomputing it for Qwen3-0.6B. That's a property of the small model: per byte of KV it has little compute to save.</p>
+	</aside>
+</section>
+
+<!-- 9. Slow first loads: cause -->
+<section class="slide">
+	<div class="kicker">Slow first loads · the cause</div>
+	<h2>A store hit needs attention kernels a new pod hasn’t compiled</h2>
+	<p class="lede">A new prefill pod’s first two or three store loads took 0.7 to 1 s instead of 60 to 140 ms; the Mooncake reads themselves took ≈ 0.1 s</p>
+	<div class="grid-2" style="grid-template-columns: 1.12fr 1fr; gap: 24px;">
+		<div class="card">
+			<svg viewBox="0 0 580 330" width="100%">
+				<text x="0" y="16" class="t-body" style="font-weight:700">Fresh prompt: all 1009 tokens are new</text>
+				<rect x="0" y="26" width="560" height="26" rx="2" fill="#a1a1a8" />
+				<text x="280" y="44" class="t-body" text-anchor="middle" style="fill:#0a0a0b; font-weight:700">1009 new tokens</text>
+				<text x="0" y="72" class="t-sub">Lots of parallel work: the 2D kernel, or the split kernel with 8 segments.</text>
+				<text x="0" y="88" class="t-sub">A pod compiles these on its first requests.</text>
+
+				<text x="0" y="124" class="t-body" style="font-weight:700">Store hit: 960 tokens loaded, 49 new</text>
+				<rect x="0" y="134" width="533" height="26" rx="2" fill="#f0b429" />
+				<rect x="533" y="134" width="27" height="26" rx="2" fill="#a1a1a8" />
+				<text x="266" y="152" class="t-body" text-anchor="middle" style="fill:#0a0a0b; font-weight:700">960 tokens loaded from the store</text>
+				<g fill="#55555c">
+					<rect x="0" y="166" width="32" height="9" /><rect x="35" y="166" width="32" height="9" fill="#3f3f46" />
+					<rect x="70" y="166" width="32" height="9" /><rect x="105" y="166" width="32" height="9" fill="#3f3f46" />
+					<rect x="140" y="166" width="32" height="9" /><rect x="175" y="166" width="32" height="9" fill="#3f3f46" />
+					<rect x="210" y="166" width="32" height="9" /><rect x="245" y="166" width="32" height="9" fill="#3f3f46" />
+					<rect x="280" y="166" width="32" height="9" /><rect x="315" y="166" width="32" height="9" fill="#3f3f46" />
+					<rect x="350" y="166" width="32" height="9" /><rect x="385" y="166" width="32" height="9" fill="#3f3f46" />
+					<rect x="420" y="166" width="32" height="9" /><rect x="455" y="166" width="32" height="9" fill="#3f3f46" />
+					<rect x="490" y="166" width="32" height="9" /><rect x="525" y="166" width="32" height="9" fill="#3f3f46" />
+				</g>
+				<text x="0" y="195" class="t-sub">Little new work over a long context: the kernel splits the context into</text>
+				<text x="0" y="211" class="t-sub">16 segments so that all 304 compute units have something to do.</text>
+				<text x="0" y="232" class="t-red">The segment count is a compile-time constant: a new count is a new compile, ≈ 0.7 s.</text>
+
+				<text x="0" y="262" class="t-cap">SEGMENTS FOR A SHORT TAIL, BY CONTEXT LENGTH</text>
+				<rect x="0" y="272" width="104" height="50" rx="4" class="box2" />
+				<text x="52" y="294" class="t-body" text-anchor="middle" style="font-weight:700">2D kernel</text>
+				<text x="52" y="312" class="t-faint" text-anchor="middle">≤ 512 tokens</text>
+				<rect x="114" y="272" width="104" height="50" rx="4" class="box2" style="stroke:#ed1c24" />
+				<text x="166" y="294" class="t-body" text-anchor="middle" style="font-weight:700">16</text>
+				<text x="166" y="312" class="t-faint" text-anchor="middle">≤ 1k</text>
+				<rect x="228" y="272" width="104" height="50" rx="4" class="box2" style="stroke:#ed1c24" />
+				<text x="280" y="294" class="t-body" text-anchor="middle" style="font-weight:700">32</text>
+				<text x="280" y="312" class="t-faint" text-anchor="middle">≤ 2k</text>
+				<rect x="342" y="272" width="104" height="50" rx="4" class="box2" />
+				<text x="394" y="294" class="t-body" text-anchor="middle" style="font-weight:700">64</text>
+				<text x="394" y="312" class="t-faint" text-anchor="middle">≤ 4k</text>
+				<rect x="456" y="272" width="104" height="50" rx="4" class="box2" style="stroke:#ed1c24" />
+				<text x="508" y="294" class="t-body" text-anchor="middle" style="font-weight:700">128</text>
+				<text x="508" y="312" class="t-faint" text-anchor="middle">&gt; 4k</text>
+			</svg>
+			<p style="font-size:13px; color:var(--faint); margin:6px 0 0">Red outline: the three counts that compiled on the slow requests in run 3.</p>
+		</div>
+		<div class="evidence">
+			<div class="ev"><strong>Any KV connector switches the attention backend</strong>On ROCm, vLLM then runs AITER’s Triton unified attention. Triton compiles a kernel the first time it sees a new set of compile-time constants.</div>
+			<div class="ev"><strong>Every new pod starts cold</strong>Triton’s compile cache lives in <code>$HOME</code>, an <code>emptyDir</code>: it disappears when KServe replaces the pod.</div>
+			<div class="ev"><strong>Startup doesn’t compile them</strong>vLLM’s startup warm-up covers its registered kernels; its ROCm attention warm-up runs only on RDNA GPUs, not on MI-series.</div>
+			<div class="ev"><strong>The logs hid it</strong>vLLM reports only the first compile per kernel name. <code>"jit-monitor-verbose": true</code> in <code>AIM_ENGINE_ARGS</code> logs every one.</div>
+			<div class="ev"><strong>Not specific to the store</strong>Any long cached prefix with a short new tail does it: vLLM’s own prefix cache, a follow-up turn, or a 32924-token prompt whose last 16k chunk is short.</div>
+		</div>
+	</div>
+	<aside class="notes">
+		<p>AITER's unified attention picks between a 2D kernel and a 3D split-KV kernel. With few new tokens over a long context, the 2D grid would leave most of the 304 compute units idle, so it splits the context into segments and reduces them afterwards. The number of segments is a power of two from 8 to 128, picked from the context length and the amount of new work. It is a Triton constexpr of both the attention kernel and the reduce kernel, so each new value is a compile.</p>
+		<p>Fresh prompts mostly take the 2D kernel or 8 segments, so even a pod that has served traffic hasn't compiled 16, 32 or 128. A store hit leaves exactly the shape that needs them.</p>
+		<p>Sources: <code>vllm/v1/attention/backends/rocm_aiter_unified_attn.py:200</code>, aiter 0.1.30.post2 <code>unified_attention.py:467-471</code> and <code>unified_attention_utils.py:206-261</code>, <code>vllm/utils/jit_monitor.py:143</code>.</p>
+	</aside>
+</section>
+
+<!-- 10. Run 3 proof -->
+<section class="slide">
+	<div class="kicker">Slow first loads · the proof (run 3)</div>
+	<h2>Compiles fell exactly on the slow requests</h2>
+	<p class="lede">Prefill pod replaced, the 9 earlier prompts resent; every Triton compile logged with its constants</p>
+	<svg viewBox="0 0 1184 300" width="100%">
+		<!-- base 250, 0.23333 px per ms -->
+		<line x1="70" y1="250" x2="1170" y2="250" class="axis" />
+		<line x1="70" y1="203.3" x2="1170" y2="203.3" class="grid-line" />
+		<line x1="70" y1="156.7" x2="1170" y2="156.7" class="grid-line" />
+		<line x1="70" y1="110" x2="1170" y2="110" class="grid-line" />
+		<line x1="70" y1="63.3" x2="1170" y2="63.3" class="grid-line" />
+		<text x="60" y="254" class="t-faint" text-anchor="end">0</text>
+		<text x="60" y="207.3" class="t-faint" text-anchor="end">200</text>
+		<text x="60" y="160.7" class="t-faint" text-anchor="end">400</text>
+		<text x="60" y="114" class="t-faint" text-anchor="end">600</text>
+		<text x="60" y="67.3" class="t-faint" text-anchor="end">800 ms</text>
+
+		<g transform="translate(690,6)">
+			<rect x="0" y="0" width="14" height="14" fill="#ff8a8a" /><text x="20" y="12" class="t-sub">part 1: new pod, no warm-up</text>
+			<rect x="200" y="0" width="14" height="14" fill="#6fdc9a" /><text x="220" y="12" class="t-sub">part 2: new pod, after warm-up</text>
+			<rect x="420" y="-1" width="44" height="16" rx="8" fill="#ed1c24" /><text x="442" y="11" font-size="11" font-weight="700" fill="#fff" text-anchor="middle">16</text>
+			<text x="470" y="12" class="t-sub">compile</text>
+		</g>
+
+		<!-- group centers: 131.1 253.3 375.5 497.7 619.9 742.1 864.3 986.5 1108.7 -->
+		<!-- 1k #1 -->
+		<rect x="87.1" y="48.1" width="42" height="201.9" fill="#ff8a8a" />
+		<text x="108.1" y="43" class="t-body" text-anchor="middle">865</text>
+		<rect x="86.1" y="14" width="44" height="16" rx="8" fill="#ed1c24" /><text x="108.1" y="26" font-size="11" font-weight="700" fill="#fff" text-anchor="middle">16</text>
+		<rect x="133.1" y="190.1" width="42" height="59.9" fill="#6fdc9a" />
+		<text x="154.1" y="185" class="t-body" text-anchor="middle">257</text>
+		<!-- 1k #2 -->
+		<rect x="209.3" y="89.4" width="42" height="160.6" fill="#ff8a8a" />
+		<text x="230.3" y="84" class="t-body" text-anchor="middle">688</text>
+		<rect x="208.3" y="55" width="44" height="16" rx="8" fill="#ed1c24" /><text x="230.3" y="67" font-size="11" font-weight="700" fill="#fff" text-anchor="middle">32</text>
+		<rect x="255.3" y="218.8" width="42" height="31.2" fill="#6fdc9a" />
+		<text x="276.3" y="213" class="t-body" text-anchor="middle">134</text>
+		<!-- 1k #3 -->
+		<rect x="331.5" y="235.2" width="42" height="14.8" fill="#ff8a8a" />
+		<text x="352.5" y="230" class="t-body" text-anchor="middle">63</text>
+		<rect x="377.5" y="215.2" width="42" height="34.8" fill="#6fdc9a" />
+		<text x="398.5" y="210" class="t-body" text-anchor="middle">149</text>
+		<!-- 8k #1 -->
+		<rect x="453.7" y="92.2" width="42" height="157.8" fill="#ff8a8a" />
+		<text x="474.7" y="87" class="t-body" text-anchor="middle">676</text>
+		<rect x="452.7" y="58" width="44" height="16" rx="8" fill="#ed1c24" /><text x="474.7" y="70" font-size="11" font-weight="700" fill="#fff" text-anchor="middle">128</text>
+		<rect x="499.7" y="87.8" width="42" height="162.2" fill="#6fdc9a" />
+		<text x="520.7" y="83" class="t-body" text-anchor="middle">695</text>
+		<rect x="498.7" y="40" width="44" height="16" rx="8" fill="#ed1c24" /><text x="520.7" y="52" font-size="11" font-weight="700" fill="#fff" text-anchor="middle">128</text>
+		<!-- 8k #2 -->
+		<rect x="575.9" y="217" width="42" height="33" fill="#ff8a8a" />
+		<text x="596.9" y="212" class="t-body" text-anchor="middle">142</text>
+		<rect x="621.9" y="218.2" width="42" height="31.8" fill="#6fdc9a" />
+		<text x="642.9" y="213" class="t-body" text-anchor="middle">136</text>
+		<!-- 8k #3 -->
+		<rect x="698.1" y="218.8" width="42" height="31.2" fill="#ff8a8a" />
+		<text x="719.1" y="213" class="t-body" text-anchor="middle">134</text>
+		<rect x="744.1" y="217.8" width="42" height="32.2" fill="#6fdc9a" />
+		<text x="765.1" y="213" class="t-body" text-anchor="middle">138</text>
+		<!-- 32k #1 -->
+		<rect x="820.3" y="157.7" width="42" height="92.3" fill="#ff8a8a" />
+		<text x="841.3" y="152" class="t-body" text-anchor="middle">396</text>
+		<rect x="866.3" y="156.2" width="42" height="93.8" fill="#6fdc9a" />
+		<text x="887.3" y="151" class="t-body" text-anchor="middle">402</text>
+		<!-- 32k #2 -->
+		<rect x="942.5" y="156.3" width="42" height="93.7" fill="#ff8a8a" />
+		<text x="963.5" y="151" class="t-body" text-anchor="middle">402</text>
+		<rect x="988.5" y="157.2" width="42" height="92.8" fill="#6fdc9a" />
+		<text x="1009.5" y="152" class="t-body" text-anchor="middle">398</text>
+		<!-- 32k #3 -->
+		<rect x="1064.7" y="158.9" width="42" height="91.1" fill="#ff8a8a" />
+		<text x="1085.7" y="154" class="t-body" text-anchor="middle">391</text>
+		<rect x="1110.7" y="154.4" width="42" height="95.6" fill="#6fdc9a" />
+		<text x="1131.7" y="149" class="t-body" text-anchor="middle">410</text>
+
+		<g class="t-body" text-anchor="middle">
+			<text x="131.1" y="270">1k #1</text><text x="253.3" y="270">1k #2</text><text x="375.5" y="270">1k #3</text>
+			<text x="497.7" y="270">8k #1</text><text x="619.9" y="270">8k #2</text><text x="742.1" y="270">8k #3</text>
+			<text x="864.3" y="270">32k #1</text><text x="986.5" y="270">32k #2</text><text x="1108.7" y="270">32k #3</text>
+		</g>
+		<g class="t-faint" text-anchor="middle">
+			<text x="131.1" y="287">1009 tokens</text><text x="253.3" y="287">1063</text><text x="375.5" y="287">1019</text>
+			<text x="497.7" y="287">8228</text><text x="619.9" y="287">8189</text><text x="742.1" y="287">8210</text>
+			<text x="864.3" y="287">32924</text><text x="986.5" y="287">32639</text><text x="1108.7" y="287">32886</text>
+		</g>
+	</svg>
+	<div class="grid-3" style="margin-top:8px; gap:14px;">
+		<div class="ev" style="border-left-color:#ff8a8a"><strong>Part 1: compiles only where it was slow</strong>Split kernel with 16, 32 and 128 segments at 13:01:57, :58 and :59, the three slow requests. Runs 1 and 2 were slow on the same three prompts.</div>
+		<div class="ev" style="border-left-color:#6fdc9a"><strong>Part 2: the warm-up removes compiles</strong>Four prompts sent twice compiled 8, 16, 32 and 64 segments first; the resends needing 16 and 32 then compiled nothing (865 to 257 ms, 688 to 134 ms).</div>
+		<div class="ev"><strong>Why 128 still compiled</strong>The 4.2k warm-up came out at 4161 tokens, 65 × 64 + 1: its second send had a one-token tail, which takes the decode path, already compiled at startup.</div>
+	</div>
+	<aside class="notes">
+		<ul>
+			<li>Clocks on this machine, the decode pod and the prefill pod agreed within 0.3 s, so request times line up with the prefill log.</li>
+			<li>A model of AITER's selection rules (<code>m5-pd-store/aiter-dispatch.py</code>) predicts all 13 compiles logged by the three prefill pods over 38 requests, and no others.</li>
+			<li>Decode stayed up throughout run 3, so resends pulled only the tail over NIXL (7.3 MB); the 32k bars are store load plus compute of the tail.</li>
+			<li>Still unexplained: after the warm-up the 1k resends took 133 to 257 ms against 63 ms for part 1's third, with no compile and the same Mooncake read times.</li>
+		</ul>
+	</aside>
+</section>
+
+<!-- 11. Fixes -->
+<section class="slide">
+	<div class="kicker">Slow first loads · fixes</div>
+	<h2>Compile once, keep it: three ways out</h2>
+	<p class="lede">The compiles cost ≈ 0.7 s each, a few times per new pod; worth fixing before autoscaling replaces pods often</p>
+	<div class="grid-3">
+		<div class="card accent fix-card">
+			<span class="status part">Partly tested</span>
+			<h3>Warm up before readiness</h3>
+			<ul>
+				<li>Send prompts of about 0.6k, 1.1k, 2.1k and 4.2k tokens, each <strong>twice</strong>; the second send is the short-tail shape</li>
+				<li>Avoid lengths of 64n+1 tokens: their second send takes the decode path</li>
+				<li>Covers single requests only: batches need more variants (<code>reduce_segments</code> treats one sequence and several differently, from source)</li>
+			</ul>
+		</div>
+		<div class="card accent fix-card">
+			<span class="status untested">Untested · likely best</span>
+			<h3>Keep Triton’s cache</h3>
+			<ul>
+				<li>Point <code>TRITON_CACHE_DIR</code> at a volume that outlives the pod</li>
+				<li>Or ship a filled cache in the AIM image: the key is the kernel source, its constants, the Triton version and the GPU</li>
+				<li>Covers batched variants too, once any pod has compiled them</li>
+			</ul>
+		</div>
+		<div class="card accent fix-card">
+			<span class="status up">Upstream</span>
+			<h3>Compile at startup</h3>
+			<ul>
+				<li>Register AITER’s unified attention for vLLM’s startup JIT warm-up on MI-series GPUs</li>
+				<li>Today that warm-up runs on RDNA only</li>
+				<li>Then every image and every deployment gets it for free</li>
+			</ul>
+		</div>
+	</div>
+	<div class="open-box"><strong>To see it on any deployment:</strong> add <code>"jit-monitor-verbose": true</code> to <code>AIM_ENGINE_ARGS</code>; each compile is logged with its constants. <strong>Still open:</strong> after the warm-up, a new pod’s 1k store loads took 133 to 257 ms against 63 ms, with no compile; not explained yet.</div>
+	<aside class="notes">
+		<p>The warm-up worked where it was right: the variants it compiled didn't compile again. It missed 128 segments only because the 4.2k prompt landed on 64n+1 tokens. A production warm-up would build prompts with exact token counts.</p>
+		<p>Batched traffic: <code>reduce_segments</code> takes <code>num_seqs</code> as an untyped int, so Triton specializes the value 1. A step with two or more sequences in the split kernel compiles it again; the attention kernels declare <code>num_seqs: tl.int32</code> and don't. That comes from source, not from a run; our requests went one at a time. A persistent cache covers it, a single-request warm-up can't.</p>
+	</aside>
+</section>
+
+<!-- 12. Not covered and status -->
+<section class="slide">
+	<div class="kicker">Scope</div>
+	<h2>What “both” didn’t cover, and where things are</h2>
+	<div class="grid-2" style="gap: 24px; margin-top: 10px;">
+		<div class="card accent">
+			<div class="label">Not tested yet</div>
+			<ul>
+				<li><strong>Several prefill pods sharing the store:</strong> the case where it really pays off; we ran one</li>
+				<li><strong>Decode reading from the store:</strong> not wired in this layout, and the P/D picker always goes through prefill</li>
+				<li><strong>Load and a larger model:</strong> idle pods and Qwen3-0.6B prove the paths, not the gain</li>
+				<li><strong>Store and NIXL on one rail:</strong> both paths sharing a NIC</li>
+				<li><strong>Store replication:</strong> the store is a single pod; replacing it stalls reads ≈ 30 s and writes ≈ 45 s</li>
+				<li><strong>A persistent Triton cache</strong> for new pods</li>
+			</ul>
+		</div>
+		<div class="card accent">
+			<div class="label">Where things are</div>
+			<ul>
+				<li><code>hack/pd-shared-kv/pd-store.yaml</code> and its README (setup 3) in <a href="https://github.com/amd-enterprise-ai/aim-engine/pull/106">aim-engine#106</a>, draft</li>
+				<li><code>kv-cache/TAKEAWAYS.md</code>: the short version, including what the AIM images and AIMService lack</li>
+				<li><code>kv-cache/m1-image-audit/findings-2026-12-10.log</code>, section 28: timelines, tables, sources</li>
+				<li><code>kv-cache/m5-pd-store/</code>, <code>run2/</code>, <code>run3/</code>: manifests, logs, metrics, <code>reload.py</code>, <code>aiter-dispatch.py</code></li>
+				<li>Cluster: all three runs deleted; GPUs, rails 0 and 3 and the DRA GPU claim are free</li>
+			</ul>
+		</div>
+	</div>
+	<p class="note-line">All of this runs as hand-written LLMInferenceServices with the AIM image: an AIMService can’t set <code>IPC_LOCK</code>, the rail annotation or GPU claims, and refuses prefill/decode.</p>
+	<aside class="notes">
+		<p>The store's real value is sharing across several prefill replicas and surviving pod replacement; today proved the second with one replica. With more prefill pods, llm-d's router still credits a stored prefix only to the pod that wrote it, so it treats a store load like a recompute when it picks a pod.</p>
+		<p>Next steps, if wanted: test a persistent Triton cache (a PVC plus one more short run), mark PR #106 ready for review, and plan a run with a production-size model under load.</p>
+	</aside>
+</section>
+
+</div>
+
+<div class="notes-panel" id="notesPanel"><div class="nh" id="notesHead">Notes</div><div id="notesBody"></div></div>
+
+<script>
+(function () {
+	const stage = document.getElementById("stage");
+	const slides = Array.from(stage.querySelectorAll("section.slide"));
+	const panel = document.getElementById("notesPanel");
+	const notesBody = document.getElementById("notesBody");
+	const notesHead = document.getElementById("notesHead");
+	const progress = document.getElementById("progress");
+	let cur = 0;
+
+	slides.forEach((s, i) => {
+		const f = document.createElement("div");
+		f.className = "deck-footer";
+		f.innerHTML = '<div class="footer-title">Distributed KV cache on MI325X · prefill/decode + Mooncake Store · 2026-12-15</div><div>' + (i + 1) + " / " + slides.length + "</div>";
+		s.appendChild(f);
+	});
+
+	function fit() {
+		const s = Math.min(window.innerWidth / 1280, window.innerHeight / 720);
+		stage.style.transform = "translate(-50%, -50%) scale(" + s + ")";
+	}
+
+	function show(i) {
+		cur = Math.max(0, Math.min(slides.length - 1, i));
+		slides.forEach((s, j) => s.classList.toggle("active", j === cur));
+		const notes = slides[cur].querySelector("aside.notes");
+		notesBody.innerHTML = notes ? notes.innerHTML : "<p>No notes.</p>";
+		notesHead.textContent = "Notes · slide " + (cur + 1);
+		progress.style.width = ((cur + 1) / slides.length) * 100 + "%";
+		if (location.hash !== "#" + (cur + 1)) history.replaceState(null, "", "#" + (cur + 1));
+	}
+
+	document.addEventListener("keydown", (e) => {
+		if (e.metaKey || e.ctrlKey || e.altKey) return;
+		const k = e.key;
+		if (k === "ArrowRight" || k === "PageDown" || k === " " || k === "ArrowDown") { show(cur + 1); e.preventDefault(); }
+		else if (k === "ArrowLeft" || k === "PageUp" || k === "ArrowUp") { show(cur - 1); e.preventDefault(); }
+		else if (k === "Home") show(0);
+		else if (k === "End") show(slides.length - 1);
+		else if (k === "n" || k === "N") panel.classList.toggle("open");
+		else if (k === "f" || k === "F") {
+			if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(() => {});
+			else document.exitFullscreen();
+		}
+	});
+	document.getElementById("prev").onclick = () => show(cur - 1);
+	document.getElementById("next").onclick = () => show(cur + 1);
+	document.getElementById("notesBtn").onclick = () => panel.classList.toggle("open");
+
+	let touchX = null;
+	document.addEventListener("touchstart", (e) => { touchX = e.touches[0].clientX; }, { passive: true });
+	document.addEventListener("touchend", (e) => {
+		if (touchX === null) return;
+		const dx = e.changedTouches[0].clientX - touchX;
+		if (Math.abs(dx) > 50) show(cur + (dx < 0 ? 1 : -1));
+		touchX = null;
+	});
+
+	window.addEventListener("resize", fit);
+	window.addEventListener("hashchange", () => {
+		const n = parseInt(location.hash.slice(1), 10);
+		if (!isNaN(n) && n - 1 !== cur) show(n - 1);
+	});
+
+	fit();
+	const start = parseInt(location.hash.slice(1), 10);
+	show(isNaN(start) ? 0 : start - 1);
+})();
+</script>
+</body>
+</html>
