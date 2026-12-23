@@ -1,0 +1,25 @@
+# A hand-written profile: no source image profile, so no profile YAML contract.
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMProfile
+metadata:
+  name: runtime-hand-written
+spec:
+  aimId: Qwen/Qwen3-0.6B
+  modelId: Qwen/Qwen3-0.6B
+  modelSources:
+    - modelId: Qwen/Qwen3-0.6B
+      sourceUri: hf://Qwen/Qwen3-0.6B
+  image: amdenterpriseai/aim-base:2026.9.1@sha256:a80914a394bfa6fa6806e79f5c998a7f2bcd2c96ab0c35ede6245ff17edcc7ae
+  engine: vllm
+  engineArgs:
+    gpu-memory-utilization: 0.9
+    tensor-parallel-size: 1
+  acceleratorVendor: amd
+  acceleratorType: gpu
+  acceleratorModel: MI300X
+  acceleratorCount: 1
+  acceleratorPartitioningMode: unpartitioned
+  metric: latency
+  precision: fp16
+  type: general
+  profileId: vllm-mi300x-fp16-tp1-latency
