@@ -1,0 +1,7 @@
+apiVersion: v2
+name: aim-engine-chart
+description: A Helm chart to distribute the project aim-engine
+type: application
+version: 0.0.0-publish-main.17a44bc
+appVersion: "publish-main-17a44bc"
+icon: "https://example.com/icon.png"
