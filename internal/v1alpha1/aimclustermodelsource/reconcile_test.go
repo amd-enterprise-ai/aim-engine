@@ -27,11 +27,17 @@ package aimclustermodelsource
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	k8sptr "k8s.io/utils/ptr"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
@@ -51,9 +57,9 @@ func TestClusterModelSourceFetch_GetComponentHealth_AllSuccess(t *testing.T) {
 		source: &aimv1alpha1.AIMClusterModelSource{
 			ObjectMeta: metav1.ObjectMeta{Name: testSourceName},
 		},
-		existingModels: controllerutils.FetchResult[*aimv1alpha1.AIMClusterModelList]{
-			Value: &aimv1alpha1.AIMClusterModelList{
-				Items: []aimv1alpha1.AIMClusterModel{
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{
+				Items: []aimv1alpha2.AIMClusterModel{
 					{ObjectMeta: metav1.ObjectMeta{Name: "model-1"}},
 					{ObjectMeta: metav1.ObjectMeta{Name: "model-2"}},
 				},
@@ -70,8 +76,8 @@ func TestClusterModelSourceFetch_GetComponentHealth_AllSuccess(t *testing.T) {
 
 	health := fetch.GetComponentHealth()
 
-	if len(health) != 2 {
-		t.Fatalf("expected 2 health components, got %d", len(health))
+	if len(health) != 3 {
+		t.Fatalf("expected 3 health components, got %d", len(health))
 	}
 
 	// Check ExistingModels health
@@ -91,6 +97,34 @@ func TestClusterModelSourceFetch_GetComponentHealth_AllSuccess(t *testing.T) {
 	if filterHealth.State != constants.AIMStatusReady {
 		t.Errorf("expected state Ready, got %v", filterHealth.State)
 	}
+
+	runtimeConfigHealth := health[2]
+	if runtimeConfigHealth.Component != "RuntimeConfig" || len(runtimeConfigHealth.Errors) != 0 {
+		t.Errorf("runtime config health = %+v, want no errors when the default config is absent", runtimeConfigHealth)
+	}
+}
+
+func TestClusterModelSourceFetch_GetComponentHealth_RuntimeConfigError(t *testing.T) {
+	fetch := ClusterModelSourceFetch{
+		source: &aimv1alpha1.AIMClusterModelSource{
+			ObjectMeta: metav1.ObjectMeta{Name: testSourceName},
+		},
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{},
+		},
+		runtimeConfig: controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]{
+			Error: errors.New("cache not synced"),
+		},
+	}
+
+	health := fetch.GetComponentHealth()
+
+	if len(health) != 3 {
+		t.Fatalf("expected 3 health components, got %d", len(health))
+	}
+	if health[2].Component != "RuntimeConfig" || len(health[2].Errors) != 1 {
+		t.Fatalf("runtime config health = %+v, want the fetch error so models are not applied without their labels", health[2])
+	}
 }
 
 func TestClusterModelSourceFetch_GetComponentHealth_SomeFiltersFailed(t *testing.T) {
@@ -98,8 +132,8 @@ func TestClusterModelSourceFetch_GetComponentHealth_SomeFiltersFailed(t *testing
 		source: &aimv1alpha1.AIMClusterModelSource{
 			ObjectMeta: metav1.ObjectMeta{Name: testSourceName},
 		},
-		existingModels: controllerutils.FetchResult[*aimv1alpha1.AIMClusterModelList]{
-			Value: &aimv1alpha1.AIMClusterModelList{},
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{},
 		},
 		filterResults: []FilterResult{
 			{
@@ -131,8 +165,8 @@ func TestClusterModelSourceFetch_GetComponentHealth_AllFiltersFailed(t *testing.
 		source: &aimv1alpha1.AIMClusterModelSource{
 			ObjectMeta: metav1.ObjectMeta{Name: testSourceName},
 		},
-		existingModels: controllerutils.FetchResult[*aimv1alpha1.AIMClusterModelList]{
-			Value: &aimv1alpha1.AIMClusterModelList{},
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{},
 		},
 		filterResults: []FilterResult{
 			{
@@ -162,8 +196,8 @@ func TestClusterModelSourceFetch_GetComponentHealth_NoFilters(t *testing.T) {
 		source: &aimv1alpha1.AIMClusterModelSource{
 			ObjectMeta: metav1.ObjectMeta{Name: testSourceName},
 		},
-		existingModels: controllerutils.FetchResult[*aimv1alpha1.AIMClusterModelList]{
-			Value: &aimv1alpha1.AIMClusterModelList{},
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{},
 		},
 		filterResults: []FilterResult{},
 	}
@@ -197,9 +231,9 @@ func TestComposeState_Basic(t *testing.T) {
 
 	fetch := ClusterModelSourceFetch{
 		source: source,
-		existingModels: controllerutils.FetchResult[*aimv1alpha1.AIMClusterModelList]{
-			Value: &aimv1alpha1.AIMClusterModelList{
-				Items: []aimv1alpha1.AIMClusterModel{
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{
+				Items: []aimv1alpha2.AIMClusterModel{
 					{
 						ObjectMeta: metav1.ObjectMeta{Name: "existing-1"},
 						Spec:       aimv1alpha1.AIMModelSpec{Image: "ghcr.io/org/model-1:1.0.0"},
@@ -258,9 +292,9 @@ func TestComposeState_MaxModelsLimit(t *testing.T) {
 
 	fetch := ClusterModelSourceFetch{
 		source: source,
-		existingModels: controllerutils.FetchResult[*aimv1alpha1.AIMClusterModelList]{
-			Value: &aimv1alpha1.AIMClusterModelList{
-				Items: []aimv1alpha1.AIMClusterModel{
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{
+				Items: []aimv1alpha2.AIMClusterModel{
 					{
 						ObjectMeta: metav1.ObjectMeta{Name: "existing-1"},
 						Spec:       aimv1alpha1.AIMModelSpec{Image: "ghcr.io/org/model-1:1.0.0"},
@@ -311,8 +345,8 @@ func TestComposeState_FilterErrors(t *testing.T) {
 
 	fetch := ClusterModelSourceFetch{
 		source: source,
-		existingModels: controllerutils.FetchResult[*aimv1alpha1.AIMClusterModelList]{
-			Value: &aimv1alpha1.AIMClusterModelList{},
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{},
 		},
 		filterResults: []FilterResult{
 			{
@@ -382,7 +416,7 @@ func TestPlanResources_CreatesNewModels(t *testing.T) {
 
 	// Check models have correct labels (owner references are set during apply phase, not plan)
 	for i, obj := range toApply {
-		model, ok := obj.(*aimv1alpha1.AIMClusterModel)
+		model, ok := obj.(*aimv1alpha2.AIMClusterModel)
 		if !ok {
 			t.Errorf("apply[%d] is not an AIMClusterModel", i)
 			continue
@@ -552,8 +586,8 @@ func TestClusterModelSource_DeclaredModelCreatesV1Alpha2ClusterModel(t *testing.
 	reconciler := &ClusterModelSourceReconciler{}
 	fetch := ClusterModelSourceFetch{
 		source: source,
-		existingModels: controllerutils.FetchResult[*aimv1alpha1.AIMClusterModelList]{
-			Value: &aimv1alpha1.AIMClusterModelList{},
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{},
 		},
 	}
 	obs := reconciler.ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha1.AIMClusterModelSource]{Object: source}, fetch)
@@ -585,15 +619,15 @@ func TestClusterModelSource_DeclaredModelRespectsIndependentModel(t *testing.T) 
 			}},
 		},
 	}
-	existing := aimv1alpha1.AIMClusterModel{
+	existing := aimv1alpha2.AIMClusterModel{
 		ObjectMeta: metav1.ObjectMeta{Name: "independent"},
 		Spec:       aimv1alpha1.AIMModelSpec{ModelID: "Qwen/Qwen3.5-0.8B"},
 	}
 	reconciler := &ClusterModelSourceReconciler{}
 	fetch := ClusterModelSourceFetch{
 		source: source,
-		existingModels: controllerutils.FetchResult[*aimv1alpha1.AIMClusterModelList]{
-			Value: &aimv1alpha1.AIMClusterModelList{Items: []aimv1alpha1.AIMClusterModel{existing}},
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{Items: []aimv1alpha2.AIMClusterModel{existing}},
 		},
 	}
 	obs := reconciler.ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha1.AIMClusterModelSource]{Object: source}, fetch)
@@ -615,7 +649,7 @@ func TestClusterModelSource_DeclaredModelUpdatesOwnedModel(t *testing.T) {
 			}},
 		},
 	}
-	existing := aimv1alpha1.AIMClusterModel{
+	existing := aimv1alpha2.AIMClusterModel{
 		ObjectMeta: metav1.ObjectMeta{
 			Name: "owned",
 			Labels: map[string]string{
@@ -628,8 +662,8 @@ func TestClusterModelSource_DeclaredModelUpdatesOwnedModel(t *testing.T) {
 	reconciler := &ClusterModelSourceReconciler{}
 	fetch := ClusterModelSourceFetch{
 		source: source,
-		existingModels: controllerutils.FetchResult[*aimv1alpha1.AIMClusterModelList]{
-			Value: &aimv1alpha1.AIMClusterModelList{Items: []aimv1alpha1.AIMClusterModel{existing}},
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{Items: []aimv1alpha2.AIMClusterModel{existing}},
 		},
 	}
 	obs := reconciler.ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha1.AIMClusterModelSource]{Object: source}, fetch)
@@ -646,9 +680,7 @@ func TestClusterModelSource_DeclaredModelUpdatesOwnedModel(t *testing.T) {
 	}
 }
 
-// Image discovery keeps writing v1alpha1 — only modelId declarations need the
-// v1alpha2 client, so the split must not leak into the discovery path.
-func TestClusterModelSource_DiscoveredImageStaysV1Alpha1(t *testing.T) {
+func TestClusterModelSource_DiscoveredImageCreatesV1Alpha2ClusterModel(t *testing.T) {
 	t.Parallel()
 
 	source := &aimv1alpha1.AIMClusterModelSource{
@@ -660,8 +692,8 @@ func TestClusterModelSource_DiscoveredImageStaysV1Alpha1(t *testing.T) {
 	reconciler := &ClusterModelSourceReconciler{}
 	fetch := ClusterModelSourceFetch{
 		source: source,
-		existingModels: controllerutils.FetchResult[*aimv1alpha1.AIMClusterModelList]{
-			Value: &aimv1alpha1.AIMClusterModelList{},
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{},
 		},
 		filterResults: []FilterResult{{
 			Images: []RegistryImage{{
@@ -676,7 +708,301 @@ func TestClusterModelSource_DiscoveredImageStaysV1Alpha1(t *testing.T) {
 	if len(plan.GetToApply()) != 1 {
 		t.Fatalf("len(toApply) = %d, want 1", len(plan.GetToApply()))
 	}
-	if _, ok := plan.GetToApply()[0].(*aimv1alpha1.AIMClusterModel); !ok {
-		t.Fatalf("applied object = %T, want v1alpha1 AIMClusterModel", plan.GetToApply()[0])
+	if _, ok := plan.GetToApply()[0].(*aimv1alpha2.AIMClusterModel); !ok {
+		t.Fatalf("applied object = %T, want v1alpha2 AIMClusterModel", plan.GetToApply()[0])
+	}
+}
+
+func TestClusterModelSource_PropagatesLabelsToClusterModels(t *testing.T) {
+	t.Parallel()
+
+	source := &aimv1alpha1.AIMClusterModelSource{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "models",
+			Labels: map[string]string{"example.com/team": "inference"},
+		},
+		Spec: aimv1alpha1.AIMClusterModelSourceSpec{
+			Images: []string{"amdenterpriseai/aim-qwen-qwen3-32b:0.8.4"},
+			Models: []aimv1alpha1.AIMClusterModelSourceModel{{ModelID: "Qwen/Qwen3.5-0.8B"}},
+		},
+	}
+	runtimeConfig := &aimv1alpha1.AIMRuntimeConfigCommon{}
+	runtimeConfig.LabelPropagation = &aimv1alpha1.AIMRuntimeConfigLabelPropagationSpec{
+		Enabled: true,
+		Match:   []string{"example.com/team"},
+	}
+	reconciler := &ClusterModelSourceReconciler{}
+	rc := controllerutils.ReconcileContext[*aimv1alpha1.AIMClusterModelSource]{Object: source}
+	obs := reconciler.ComposeState(context.Background(), rc, ClusterModelSourceFetch{
+		source: source,
+		existingModels: controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]{
+			Value: &aimv1alpha2.AIMClusterModelList{},
+		},
+		runtimeConfig: controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]{Value: runtimeConfig},
+		filterResults: []FilterResult{{
+			Images: []RegistryImage{{
+				Registry:   "docker.io",
+				Repository: "amdenterpriseai/aim-qwen-qwen3-32b",
+				Tag:        "0.8.4",
+			}},
+		}},
+	})
+	plan := reconciler.PlanResources(context.Background(), rc, obs)
+	controllerutils.PropagateLabelsForResult(source, &plan, reconciler.GetApplyOptions(obs).LabelPropagation)
+
+	applied := plan.GetToApply()
+	if len(applied) != 2 {
+		t.Fatalf("len(toApply) = %d, want the discovered and the declared model", len(applied))
+	}
+	for _, obj := range applied {
+		if got := obj.GetLabels()["example.com/team"]; got != "inference" {
+			t.Fatalf("model %s label example.com/team = %q, want inference", obj.GetName(), got)
+		}
+	}
+}
+
+func TestFetchRemoteStateRewritesDiscoveredModelOwnerReferences(t *testing.T) {
+	source := &aimv1alpha1.AIMClusterModelSource{
+		ObjectMeta: metav1.ObjectMeta{Name: "images", UID: types.UID("source-uid")},
+	}
+	spec := aimv1alpha1.AIMModelSpec{Image: "amdenterpriseai/aim-dummy:0.2.2"}
+	labels := map[string]string{
+		LabelKeyModelSource:      source.Name,
+		constants.LabelKeyOrigin: constants.LabelValueOriginAutoGenerated,
+	}
+	annotations := map[string]string{
+		annotationSourceRegistry:   "docker.io",
+		annotationSourceRepository: "amdenterpriseai/aim-dummy",
+		annotationSourceTag:        "0.2.2",
+	}
+	owner := metav1.OwnerReference{
+		APIVersion:         "aim.eai.amd.com/v1alpha1",
+		Kind:               "AIMClusterModelSource",
+		Name:               source.Name,
+		UID:                source.UID,
+		Controller:         k8sptr.To(true),
+		BlockOwnerDeletion: k8sptr.To(true),
+	}
+	other := metav1.OwnerReference{
+		APIVersion:         "example.com/v1",
+		Kind:               "Widget",
+		Name:               "other",
+		UID:                types.UID("other-uid"),
+		Controller:         k8sptr.To(false),
+		BlockOwnerDeletion: k8sptr.To(false),
+	}
+	discovered := &aimv1alpha2.AIMClusterModel{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "discovered",
+			UID:             types.UID("discovered-uid"),
+			ResourceVersion: "1",
+			Labels:          labels,
+			Annotations:     annotations,
+			OwnerReferences: []metav1.OwnerReference{owner, other},
+		},
+		Spec: spec,
+	}
+	otherSource := &aimv1alpha2.AIMClusterModel{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "other-source",
+			ResourceVersion: "1",
+			Labels:          map[string]string{LabelKeyModelSource: "someone-else"},
+			Annotations:     annotations,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion:         "aim.eai.amd.com/v1alpha1",
+				Kind:               "AIMClusterModelSource",
+				Name:               "someone-else",
+				UID:                types.UID("other-source-uid"),
+				Controller:         k8sptr.To(true),
+				BlockOwnerDeletion: k8sptr.To(false),
+			}},
+		},
+		Spec: spec,
+	}
+	unowned := &aimv1alpha2.AIMClusterModel{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            "unowned",
+			ResourceVersion: "1",
+			Labels:          map[string]string{"keep": "label"},
+			Annotations:     map[string]string{"keep": "annotation"},
+		},
+		Spec: spec,
+	}
+
+	scheme := runtime.NewScheme()
+	if err := aimv1alpha2.AddToScheme(scheme); err != nil {
+		t.Fatalf("add to scheme: %v", err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(discovered, otherSource, unowned).Build()
+	reconciler := &ClusterModelSourceReconciler{}
+	ctx := context.Background()
+	reconcileCtx := controllerutils.ReconcileContext[*aimv1alpha1.AIMClusterModelSource]{Object: source}
+
+	fetch := reconciler.FetchRemoteState(ctx, c, reconcileCtx)
+	if fetch.existingModels.Error != nil || fetch.ownerRefRewriteErr != nil {
+		t.Fatalf("fetch failed: list %v, rewrite %v", fetch.existingModels.Error, fetch.ownerRefRewriteErr)
+	}
+
+	wantOwner := owner
+	wantOwner.APIVersion = "aim.eai.amd.com/v1alpha2"
+	got := &aimv1alpha2.AIMClusterModel{}
+	if err := c.Get(ctx, client.ObjectKey{Name: discovered.Name}, got); err != nil {
+		t.Fatalf("get discovered model: %v", err)
+	}
+	if got.UID != discovered.UID {
+		t.Fatalf("discovered model UID = %s, want %s", got.UID, discovered.UID)
+	}
+	if !reflect.DeepEqual(got.OwnerReferences, []metav1.OwnerReference{wantOwner, other}) {
+		t.Errorf("owner references = %#v", got.OwnerReferences)
+	}
+	if !reflect.DeepEqual(got.Spec, spec) || !reflect.DeepEqual(got.Labels, labels) || !reflect.DeepEqual(got.Annotations, annotations) {
+		t.Errorf("spec, labels, or annotations changed: %#v", got)
+	}
+
+	assertUntouched := func(name string) {
+		t.Helper()
+		stored := &aimv1alpha2.AIMClusterModel{}
+		if err := c.Get(ctx, client.ObjectKey{Name: name}, stored); err != nil {
+			t.Fatalf("get %s: %v", name, err)
+		}
+		if stored.ResourceVersion != "1" {
+			t.Errorf("%s resourceVersion = %s, want 1", name, stored.ResourceVersion)
+		}
+		switch name {
+		case otherSource.Name:
+			if len(stored.OwnerReferences) != 1 || stored.OwnerReferences[0].APIVersion != "aim.eai.amd.com/v1alpha1" || stored.OwnerReferences[0].UID != "other-source-uid" {
+				t.Errorf("%s owner references = %#v", name, stored.OwnerReferences)
+			}
+		case unowned.Name:
+			if len(stored.OwnerReferences) != 0 {
+				t.Errorf("%s owner references = %#v", name, stored.OwnerReferences)
+			}
+		}
+	}
+	assertUntouched(otherSource.Name)
+	assertUntouched(unowned.Name)
+
+	discoveredVersion := got.ResourceVersion
+	if err := reconciler.FetchRemoteState(ctx, c, reconcileCtx).ownerRefRewriteErr; err != nil {
+		t.Fatalf("second fetch: %v", err)
+	}
+	if err := c.Get(ctx, client.ObjectKey{Name: discovered.Name}, got); err != nil {
+		t.Fatalf("get discovered model after second fetch: %v", err)
+	}
+	if got.ResourceVersion != discoveredVersion {
+		t.Errorf("second fetch changed resourceVersion from %s to %s", discoveredVersion, got.ResourceVersion)
+	}
+}
+
+func TestFetchRemoteStateKeepsExistingModelsWhenRewriteFails(t *testing.T) {
+	source := &aimv1alpha1.AIMClusterModelSource{
+		ObjectMeta: metav1.ObjectMeta{Name: "images", UID: types.UID("source-uid")},
+		Spec: aimv1alpha1.AIMClusterModelSourceSpec{
+			Models: []aimv1alpha1.AIMClusterModelSourceModel{{ModelID: "Qwen/Qwen3.5-0.8B"}},
+		},
+	}
+	image := RegistryImage{Registry: "docker.io", Repository: "amdenterpriseai/aim-dummy", Tag: "0.2.2"}
+
+	// stale still has this source's v1alpha1 owner reference, so its patch races.
+	stale := &aimv1alpha2.AIMClusterModel{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "stale",
+			Labels: map[string]string{LabelKeyModelSource: source.Name},
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "aim.eai.amd.com/v1alpha1",
+				Kind:       "AIMClusterModelSource",
+				Name:       source.Name,
+				UID:        source.UID,
+				Controller: k8sptr.To(true),
+			}},
+		},
+		Spec: aimv1alpha1.AIMModelSpec{Image: "amdenterpriseai/aim-old:0.1.0"},
+	}
+	otherSource := &aimv1alpha2.AIMClusterModel{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "other-source",
+			Labels: map[string]string{LabelKeyModelSource: "someone-else"},
+		},
+		Spec: aimv1alpha1.AIMModelSpec{Image: image.ToImageURI()},
+	}
+	independent := &aimv1alpha2.AIMClusterModel{
+		ObjectMeta: metav1.ObjectMeta{Name: "independent"},
+		Spec:       aimv1alpha1.AIMModelSpec{ModelID: "Qwen/Qwen3.5-0.8B"},
+	}
+
+	tests := []struct {
+		name string
+		// race runs against the stored model just before the rewrite patch.
+		race          func(ctx context.Context, c client.Client, model client.Object) error
+		wantRewriteOK bool
+	}{
+		{
+			name: "model deleted before the patch",
+			race: func(ctx context.Context, c client.Client, model client.Object) error {
+				return c.Delete(ctx, model.DeepCopyObject().(client.Object))
+			},
+			wantRewriteOK: true,
+		},
+		{
+			name: "model changed before the patch",
+			race: func(ctx context.Context, c client.Client, model client.Object) error {
+				current := &aimv1alpha2.AIMClusterModel{}
+				if err := c.Get(ctx, client.ObjectKeyFromObject(model), current); err != nil {
+					return err
+				}
+				current.Labels["edited"] = "true"
+				return c.Update(ctx, current)
+			},
+		},
+	}
+
+	scheme := runtime.NewScheme()
+	if err := aimv1alpha2.AddToScheme(scheme); err != nil {
+		t.Fatalf("add to scheme: %v", err)
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			c := fake.NewClientBuilder().
+				WithScheme(scheme).
+				WithObjects(stale.DeepCopy(), otherSource.DeepCopy(), independent.DeepCopy()).
+				WithInterceptorFuncs(interceptor.Funcs{
+					Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, patch client.Patch, opts ...client.PatchOption) error {
+						if err := tt.race(ctx, c, obj); err != nil {
+							t.Fatalf("race: %v", err)
+						}
+						return c.Patch(ctx, obj, patch, opts...)
+					},
+				}).
+				Build()
+			reconciler := &ClusterModelSourceReconciler{}
+			reconcileCtx := controllerutils.ReconcileContext[*aimv1alpha1.AIMClusterModelSource]{Object: source}
+
+			fetch := reconciler.FetchRemoteState(ctx, c, reconcileCtx)
+			if !fetch.existingModels.OK() || len(fetch.existingModels.Value.Items) != 3 {
+				t.Fatalf("existing models = %+v, want all 3 listed", fetch.existingModels)
+			}
+			health := fetch.GetComponentHealth()[0]
+			if tt.wantRewriteOK {
+				if fetch.ownerRefRewriteErr != nil || len(health.Errors) != 0 {
+					t.Fatalf("rewrite error = %v, health errors = %v, want none", fetch.ownerRefRewriteErr, health.Errors)
+				}
+			} else {
+				if !apierrors.IsConflict(fetch.ownerRefRewriteErr) {
+					t.Fatalf("rewrite error = %v, want conflict", fetch.ownerRefRewriteErr)
+				}
+				if health.Component != "ExistingModels" || len(health.Errors) != 1 || !apierrors.IsConflict(health.Errors[0]) {
+					t.Fatalf("health = %+v, want ExistingModels to report the conflict", health)
+				}
+			}
+
+			fetch.filterResults = []FilterResult{{Images: []RegistryImage{image}}}
+			obs := reconciler.ComposeState(ctx, reconcileCtx, fetch)
+			plan := reconciler.PlanResources(ctx, reconcileCtx, obs)
+			if len(plan.GetToApply()) != 0 {
+				t.Fatalf("toApply = %d objects, want the other source's and the independent model respected", len(plan.GetToApply()))
+			}
+		})
 	}
 }

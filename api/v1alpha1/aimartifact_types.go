@@ -140,7 +140,8 @@ type AIMAdapterDisk struct {
 	Size resource.Quantity `json:"size,omitempty"`
 
 	// StorageClassName specifies the storage class for the adapter disk.
-	// When empty, the cluster default storage class is used.
+	// When empty, the runtime config's storage.adapterDiskStorageClassName is
+	// used, then storage.defaultStorageClassName, then the cluster default.
 	// The access mode is fixed at ReadWriteMany by the controller.
 	// +optional
 	StorageClassName string `json:"storageClassName,omitempty"`
@@ -218,7 +219,7 @@ type AIMArtifactSpec struct {
 	// Env lists environment variables used when downloading the artifact.
 	// For a typed S3 connection, artifact-level env is restricted to bounded
 	// downloader tuning; configure proxy, transport, trust, and credential
-	// providers through the administrator-owned RuntimeConfig.
+	// providers in the administrator-owned runtime config spec.caching.env.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -236,9 +237,8 @@ type AIMArtifactSpec struct {
 	// Overrides any filter set in the runtime config's storage.downloadFilter.
 	// When neither is set, subdirectory files are excluded by default (equivalent to exclude: ["*/*"]).
 	// To download all files including subdirectories, set this to an empty object: downloadFilter: {}.
-	// This field is immutable — to change the filter, recreate the artifact.
+	// This field is immutable, including adding or removing it — to change the filter, recreate the artifact.
 	// +optional
-	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="downloadFilter is immutable"
 	DownloadFilter *AIMDownloadFilter `json:"downloadFilter,omitempty"`
 
 	// ImagePullSecrets references secrets for pulling AIM container images.
@@ -420,6 +420,8 @@ func (s *AIMArtifactStatus) GetAIMStatus() constants.AIMStatus {
 
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
+// +kubebuilder:storageversion
+// +kubebuilder:deprecatedversion:warning="AIMArtifact v1alpha1 is deprecated; use aim.eai.amd.com/v1alpha2"
 // +kubebuilder:resource:shortName=aimart,categories=aim;all
 // +kubebuilder:printcolumn:name="Type",type=string,JSONPath=`.spec.type`,priority=1
 // +kubebuilder:printcolumn:name="Status",type=string,JSONPath=`.status.status`
@@ -430,6 +432,7 @@ func (s *AIMArtifactStatus) GetAIMStatus() constants.AIMStatus {
 // +kubebuilder:printcolumn:name="Attempt",type=string,JSONPath=`.status.download.attempt`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.type) || !oldSelf.hasValue() || !has(oldSelf.value().spec.type) || self.spec.type == oldSelf.value().spec.type",message="spec.type is immutable",optionalOldSelf=true
+// +kubebuilder:validation:XValidation:rule="has(self.spec.downloadFilter) == has(oldSelf.spec.downloadFilter) && (!has(self.spec.downloadFilter) || self.spec.downloadFilter == oldSelf.spec.downloadFilter)",message="spec.downloadFilter is immutable"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.type) || self.spec.type != 'adapter' || ((has(self.spec.parentArtifact) && !has(self.spec.compatibleWith)) || (!has(self.spec.parentArtifact) && has(self.spec.compatibleWith)))",message="exactly one of spec.parentArtifact or spec.compatibleWith is required when spec.type is adapter"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.type) || self.spec.type != 'adapter' || (has(self.spec.modelId) && size(self.spec.modelId) > 0)",message="spec.modelId is required when spec.type is adapter"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.parentArtifact) || (has(self.spec.type) && self.spec.type == 'adapter')",message="spec.parentArtifact is only allowed when spec.type is adapter"
@@ -453,8 +456,4 @@ type AIMArtifactList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []AIMArtifact `json:"items"`
-}
-
-func init() {
-	SchemeBuilder.Register(&AIMArtifact{}, &AIMArtifactList{})
 }

@@ -32,6 +32,7 @@ import (
 	"time"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
+	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/trust"
@@ -107,7 +108,7 @@ type ArtifactFetchResult struct {
 	clusterConfig      *controllerutils.FetchResult[*aimv1alpha1.AIMClusterRuntimeConfig]
 	namespaceArtifacts *controllerutils.FetchResult[*aimv1alpha1.AIMArtifactList]
 	clusterArtifacts   *controllerutils.FetchResult[*aimv1alpha1.AIMArtifactList]
-	templateCaches     *controllerutils.FetchResult[*aimv1alpha1.AIMTemplateCacheList]
+	profileCaches      *controllerutils.FetchResult[*aimv1alpha2.AIMProfileCacheList]
 }
 
 type checkSizeOutput struct {
@@ -359,16 +360,27 @@ func (r *ArtifactReconciler) FetchRemoteState(
 			result.clusterArtifacts = &clArtifacts
 		}
 
-		// Fetch template caches to identify in-use artifacts (whose PVCs may be mounted).
-		// When cluster quota is active, eviction can span namespaces, so we need
-		// template caches from all namespaces to protect in-use artifacts everywhere.
-		if result.clusterArtifacts != nil {
-			tcFetch := controllerutils.FetchListDirect(ctx, ar, &aimv1alpha1.AIMTemplateCacheList{})
-			result.templateCaches = &tcFetch
-		} else {
-			tcFetch := controllerutils.FetchListDirect(ctx, ar,
-				&aimv1alpha1.AIMTemplateCacheList{}, client.InNamespace(mc.Namespace))
-			result.templateCaches = &tcFetch
+		// Fetch profile caches to identify in-use artifacts (whose PVCs may be
+		// mounted). When cluster quota is active, eviction can span namespaces,
+		// so we need caches from all namespaces to protect in-use artifacts everywhere.
+		var cacheListOpts []client.ListOption
+		if result.clusterArtifacts == nil {
+			cacheListOpts = append(cacheListOpts, client.InNamespace(mc.Namespace))
+		}
+		pcFetch := controllerutils.FetchListDirect(ctx, ar, &aimv1alpha2.AIMProfileCacheList{}, cacheListOpts...)
+		result.profileCaches = &pcFetch
+	}
+
+	// These PVCs are not re-applied, so a v1alpha1 owner reference is patched
+	// here from the objects this fetch already loaded.
+	if result.cachePvc.OK() {
+		if err := controllerutils.RewriteV1alpha1OwnerReference(ctx, c, result.cachePvc.Value, mc.GetUID()); err != nil {
+			result.cachePvc.Error = err
+		}
+	}
+	if result.adapterPvc != nil && result.adapterPvc.OK() {
+		if err := controllerutils.RewriteV1alpha1OwnerReference(ctx, c, result.adapterPvc.Value, mc.GetUID()); err != nil {
+			result.adapterPvc.Error = err
 		}
 	}
 
@@ -508,6 +520,19 @@ func (result ArtifactFetchResult) DownloadJobSucceeded() bool {
 	return utils.IsJobSucceeded(result.downloadJob.Value)
 }
 
+// inUseArtifactUIDs returns the UIDs of artifacts listed by the fetched
+// AIMProfileCaches, or the error if the list failed.
+func (result ArtifactFetchResult) inUseArtifactUIDs() (map[types.UID]bool, error) {
+	var profileCaches []aimv1alpha2.AIMProfileCache
+	if result.profileCaches != nil {
+		if result.profileCaches.HasError() {
+			return nil, result.profileCaches.Error
+		}
+		profileCaches = result.profileCaches.Value.Items
+	}
+	return BuildInUseArtifactUIDs(profileCaches), nil
+}
+
 // Observe (thin wrapper for now, may be removed later)
 
 type ArtifactObservation struct {
@@ -604,10 +629,7 @@ func (r *ArtifactReconciler) ComposeState(
 				clusterArtifacts = fetch.clusterArtifacts.Value.Items
 			}
 
-			var inUseUIDs map[types.UID]bool
-			if fetch.templateCaches != nil && !fetch.templateCaches.HasError() {
-				inUseUIDs = BuildInUseArtifactUIDs(fetch.templateCaches.Value.Items)
-			}
+			inUseUIDs, cacheListErr := fetch.inUseArtifactUIDs()
 
 			var defaultRetentionPriority *int32
 			if runtimeConfig != nil && runtimeConfig.Artifact != nil {
@@ -625,6 +647,15 @@ func (r *ArtifactReconciler) ComposeState(
 				defaultRetentionPriority,
 				inUseUIDs,
 			)
+
+			// A failed cache list leaves the in-use artifacts unknown, and evicting one
+			// could delete weights that running inference pods still mount.
+			if cacheListErr != nil && len(dec.ToEvict) > 0 {
+				dec.ToEvict = nil
+				dec.Blocked = true
+				dec.BlockReason = "Quota exceeded; eviction skipped because in-use artifacts could not be determined: " +
+					cacheListErr.Error()
+			}
 			obs.quotaDecision = &dec
 		}
 	}
@@ -888,10 +919,7 @@ func (r *ArtifactReconciler) DecorateStatus(
 		status.PersistentVolumeClaim = obs.cachePvc.Value.Name
 	}
 
-	// Record the adapter disk PVC name for model artifacts that declare an adapterDisk.
-	if mc.Spec.AdapterDisk != nil && obs.adapterPvc != nil && obs.adapterPvc.OK() && obs.adapterPvc.Value != nil {
-		status.AdapterPersistentVolumeClaim = obs.adapterPvc.Value.Name
-	}
+	status.AdapterPersistentVolumeClaim = observedAdapterPvcName(mc, obs.adapterPvc, status.AdapterPersistentVolumeClaim)
 
 	// Check if the pod has failed (before the job is marked as failed by k8s)
 	// This handles the window between pod failure and job failure status

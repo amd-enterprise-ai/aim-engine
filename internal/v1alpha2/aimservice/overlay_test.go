@@ -25,6 +25,7 @@ package aimservice
 import (
 	"context"
 	"encoding/json"
+	"strings"
 	"testing"
 
 	servingv1beta1 "github.com/kserve/kserve/pkg/apis/serving/v1beta1"
@@ -39,6 +40,7 @@ import (
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/trust"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/aimprofile"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/profileyaml"
 )
 
@@ -68,8 +70,7 @@ func TestHasProfileOverrides_DetectsRealOverrides(t *testing.T) {
 // materialising a per-service overlay for users who emit `profileOverrides: {}`
 // from a templating layer. Two services that both end up with nil/empty
 // overrides on the same seed must continue to point at the seed (and hence
-// share the namespace cache) — that's the v1alpha1 sharing parity the chain
-// promises.
+// share the namespace cache).
 func TestHasProfileOverrides_TreatsEmptyAsNoOp(t *testing.T) {
 	cases := map[string]*aimv1alpha1.AIMServiceProfileOverrides{
 		"nil":   nil,
@@ -131,7 +132,7 @@ env_vars: {}
 		Spec: aimv1alpha2.AIMProfileSpec{AIMProfileSpecCommon: *seed},
 	}
 
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      testServiceName,
 			Namespace: "ns",
@@ -271,7 +272,7 @@ func TestBuildServiceOverlayProfile_NameSurvivesRecreate(t *testing.T) {
 	overrides := &aimv1alpha1.AIMServiceProfileOverrides{AcceleratorModel: "MI325X"}
 
 	build := func(uid string) string {
-		service := &aimv1alpha1.AIMService{
+		service := &aimv1alpha2.AIMService{
 			ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: types.UID(uid)},
 			Spec: aimv1alpha1.AIMServiceSpec{
 				Profile:          &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -306,7 +307,7 @@ func TestComposeState_NoOverridesDoesNotMaterialiseOverlay(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: testProfileA, Namespace: "ns"},
 		Spec:       aimv1alpha2.AIMProfileSpec{AIMProfileSpecCommon: *sampleProfileSpec()},
 	}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "u"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -316,7 +317,7 @@ func TestComposeState_NoOverridesDoesNotMaterialiseOverlay(t *testing.T) {
 		service: service,
 		profile: controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: seedProfile},
 	}
-	obs := (&ProfileServiceReconciler{}).ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{}, fetch)
+	obs := (&ProfileServiceReconciler{}).ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{}, fetch)
 
 	if obs.desiredOverlayProfile != nil {
 		t.Fatalf("no overrides set: ComposeState must not materialise an overlay")
@@ -334,7 +335,7 @@ func TestComposeState_OverridesMaterialiseOverlay(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: testProfileA, Namespace: "ns"},
 		Spec:       aimv1alpha2.AIMProfileSpec{AIMProfileSpecCommon: *sampleProfileSpec()},
 	}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "service-uid"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -347,7 +348,7 @@ func TestComposeState_OverridesMaterialiseOverlay(t *testing.T) {
 		service: service,
 		profile: controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: seedProfile},
 	}
-	obs := (&ProfileServiceReconciler{}).ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{}, fetch)
+	obs := (&ProfileServiceReconciler{}).ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{}, fetch)
 
 	if obs.desiredOverlayProfile == nil {
 		t.Fatalf("override set: ComposeState must materialise an overlay")
@@ -363,13 +364,195 @@ func TestComposeState_OverridesMaterialiseOverlay(t *testing.T) {
 	}
 }
 
+func TestComposeState_WeightsReplacementUsesRuntimeConfigBaseImageRegistry(t *testing.T) {
+	seedSpec := sampleProfileSpec()
+	seedSpec.Image = "registry.example.com/models/optimized:0.11"
+	seedSpec.ModelSources = []aimv1alpha1.AIMModelSource{
+		{ModelID: "base/model", SourceURI: "hf://base/model"},
+	}
+	seedProfile := &aimv1alpha2.AIMProfile{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: testProfileA, Namespace: "ns",
+			Annotations: map[string]string{aimprofile.AnnotationBaseImage: "docker.io/amdenterpriseai/aim-base:0.11.2"},
+		},
+		Spec: aimv1alpha2.AIMProfileSpec{AIMProfileSpecCommon: *seedSpec},
+		Status: aimv1alpha2.AIMProfileStatus{
+			// The producer has corrected lineage, but profile status has
+			// not caught up. The overlay must use the new annotation now.
+			Status:    "Ready",
+			BaseImage: "docker.io/vllm/vllm-openai-rocm:v0.16.0",
+		},
+	}
+	service := &aimv1alpha2.AIMService{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "service-uid"},
+		Spec: aimv1alpha1.AIMServiceSpec{
+			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
+			ProfileOverrides: &aimv1alpha1.AIMServiceProfileOverrides{
+				ModelSources: []aimv1alpha1.AIMModelSource{
+					{ModelID: "user/weights", SourceURI: "s3://bucket/weights"},
+				},
+			},
+		},
+	}
+	fetch := ServiceFetchResult{
+		service: service,
+		profile: controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: seedProfile},
+		mergedRuntimeConfig: controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]{
+			Value: &aimv1alpha1.AIMRuntimeConfigCommon{
+				BaseImageRegistry: "registry.example.com/runtimes",
+			},
+		},
+	}
+
+	obs := (&ProfileServiceReconciler{}).ComposeState(
+		context.Background(),
+		controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{},
+		fetch,
+	)
+
+	if obs.configErr != nil {
+		t.Fatalf("ComposeState returned config error: %v", obs.configErr)
+	}
+	if obs.desiredOverlayProfile == nil {
+		t.Fatal("weights replacement must materialise an overlay")
+	}
+	if got, want := obs.desiredOverlayProfile.Spec.Image, "registry.example.com/runtimes/aim-base:0.11.2"; got != want {
+		t.Fatalf("overlay image = %q, want AIM_BASE_IMAGE_REF from the configured registry %q", got, want)
+	}
+	if got, want := obs.desiredOverlayProfile.Spec.BaseImageRef, "docker.io/amdenterpriseai/aim-base:0.11.2"; got != want {
+		t.Fatalf("overlay baseImageRef = %q, want canonical producer reference %q", got, want)
+	}
+	if got, want := obs.desiredOverlayProfile.Annotations[aimprofile.AnnotationBaseImage], "docker.io/amdenterpriseai/aim-base:0.11.2"; got != want {
+		t.Fatalf("overlay base-image annotation = %q, want canonical producer reference %q", got, want)
+	}
+}
+
+func TestComposeState_HandAuthoredBaseImageRefSupportsWeightReplacement(t *testing.T) {
+	seedSpec := sampleProfileSpec()
+	seedSpec.Image = "ghcr.io/private-team/optimized:0.11"
+	seedSpec.BaseImageRef = "ghcr.io/private-team/aim-base:0.11.2"
+	seedSpec.ModelSources = []aimv1alpha1.AIMModelSource{
+		{ModelID: "base/model", SourceURI: "hf://base/model"},
+	}
+	seedProfile := &aimv1alpha2.AIMProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: testProfileA, Namespace: "ns"},
+		Spec:       aimv1alpha2.AIMProfileSpec{AIMProfileSpecCommon: *seedSpec},
+	}
+	service := &aimv1alpha2.AIMService{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "service-uid"},
+		Spec: aimv1alpha1.AIMServiceSpec{
+			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
+			ProfileOverrides: &aimv1alpha1.AIMServiceProfileOverrides{
+				ModelSources: []aimv1alpha1.AIMModelSource{
+					{ModelID: "user/weights", SourceURI: "s3://bucket/weights"},
+				},
+			},
+		},
+	}
+	fetch := ServiceFetchResult{
+		service: service,
+		profile: controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: seedProfile},
+	}
+
+	obs := (&ProfileServiceReconciler{}).ComposeState(
+		context.Background(),
+		controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{},
+		fetch,
+	)
+
+	if obs.configErr != nil {
+		t.Fatalf("ComposeState returned config error: %v", obs.configErr)
+	}
+	if obs.desiredOverlayProfile == nil {
+		t.Fatal("hand-authored baseImageRef must allow the overlay to materialise")
+	}
+	if got, want := obs.desiredOverlayProfile.Spec.Image, seedSpec.BaseImageRef; got != want {
+		t.Fatalf("overlay image = %q, want declared baseImageRef %q", got, want)
+	}
+	if got, want := obs.desiredOverlayProfile.Spec.BaseImageRef, seedSpec.BaseImageRef; got != want {
+		t.Fatalf("overlay baseImageRef = %q, want %q", got, want)
+	}
+}
+
+func TestComposeState_WeightsReplacementWithoutBaseImageFailsGracefully(t *testing.T) {
+	seedSpec := sampleProfileSpec()
+	seedSpec.ModelSources = []aimv1alpha1.AIMModelSource{
+		{ModelID: "base/model", SourceURI: "hf://base/model"},
+	}
+	seedProfile := &aimv1alpha2.AIMProfile{
+		ObjectMeta: metav1.ObjectMeta{Name: testProfileA, Namespace: "ns"},
+		Spec:       aimv1alpha2.AIMProfileSpec{AIMProfileSpecCommon: *seedSpec},
+		Status:     aimv1alpha2.AIMProfileStatus{Status: "Ready"},
+	}
+	service := &aimv1alpha2.AIMService{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "service-uid"},
+		Spec: aimv1alpha1.AIMServiceSpec{
+			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
+			ProfileOverrides: &aimv1alpha1.AIMServiceProfileOverrides{
+				ModelSources: []aimv1alpha1.AIMModelSource{
+					{ModelID: "user/weights", SourceURI: "s3://bucket/weights"},
+				},
+			},
+		},
+	}
+	fetch := ServiceFetchResult{
+		service: service,
+		profile: controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: seedProfile},
+	}
+
+	reconciler := &ProfileServiceReconciler{}
+	obs := reconciler.ComposeState(
+		context.Background(),
+		controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{},
+		fetch,
+	)
+
+	if obs.configErr == nil {
+		t.Fatal("ComposeState config error = nil, want controlled missing-base-image error")
+	}
+	if !strings.Contains(obs.configErr.Error(), "has no AIM_BASE_IMAGE_REF") {
+		t.Fatalf("ComposeState config error = %q, want missing AIM_BASE_IMAGE_REF", obs.configErr)
+	}
+	health := obs.getConfigHealth()
+	if len(health.Errors) != 1 {
+		t.Fatalf("config health errors = %v, want one actionable error", health.Errors)
+	}
+	categorized := controllerutils.CategorizeError(health.Errors[0])
+	if categorized.Reason() != aimprofile.ReasonBaseImageUnresolved {
+		t.Fatalf("config health reason = %q, want %q", categorized.Reason(), aimprofile.ReasonBaseImageUnresolved)
+	}
+	if categorized.Category() != controllerutils.ErrorCategoryMissingUpstreamDependency {
+		t.Fatalf("config health category = %s, want MissingReference", categorized.Category())
+	}
+	if health.State != constants.AIMStatusDegraded {
+		t.Fatalf("config health state = %q, want %q", health.State, constants.AIMStatusDegraded)
+	}
+	if obs.desiredOverlayProfile != nil {
+		t.Fatal("missing AIM_BASE_IMAGE_REF must not materialise an overlay")
+	}
+
+	plan := reconciler.PlanResources(
+		context.Background(),
+		controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{},
+		obs,
+	)
+	if len(plan.GetToCreate()) != 0 ||
+		len(plan.GetToApply()) != 0 ||
+		len(plan.GetToApplyWithoutOwnerRef()) != 0 ||
+		len(plan.GetToApplyAs()) != 0 ||
+		len(plan.GetToApplyWithForce()) != 0 ||
+		len(plan.GetToDelete()) != 0 {
+		t.Fatal("missing AIM_BASE_IMAGE_REF must skip all resource mutations")
+	}
+}
+
 func TestComposeState_OverlayUsesFetchedStatusWhenPresent(t *testing.T) {
 	seedProfile := &aimv1alpha2.AIMProfile{
 		ObjectMeta: metav1.ObjectMeta{Name: testProfileA, Namespace: "ns"},
 		Spec:       aimv1alpha2.AIMProfileSpec{AIMProfileSpecCommon: *sampleProfileSpec()},
 		Status:     aimv1alpha2.AIMProfileStatus{Status: "Ready"},
 	}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "service-uid"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -379,7 +562,10 @@ func TestComposeState_OverlayUsesFetchedStatusWhenPresent(t *testing.T) {
 		},
 	}
 	seedObs := ServiceObservation{
-		ServiceFetchResult:    ServiceFetchResult{service: service},
+		ServiceFetchResult: ServiceFetchResult{
+			service: service,
+			profile: controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: seedProfile},
+		},
 		resolvedProfileSpec:   &seedProfile.Spec.AIMProfileSpecCommon,
 		resolvedProfileStatus: &seedProfile.Status,
 		profileName:           testProfileA,
@@ -397,7 +583,7 @@ func TestComposeState_OverlayUsesFetchedStatusWhenPresent(t *testing.T) {
 		profile:        controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: seedProfile},
 		overlayProfile: controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: overlay},
 	}
-	obs := (&ProfileServiceReconciler{}).ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{}, fetch)
+	obs := (&ProfileServiceReconciler{}).ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{}, fetch)
 
 	if obs.profileName != overlay.Name {
 		t.Fatalf("profileName = %q, want fetched overlay %q", obs.profileName, overlay.Name)
@@ -419,9 +605,12 @@ func TestPlanResources_OverlayMustBeReadyBeforeCache(t *testing.T) {
 	seedProfile := &aimv1alpha2.AIMProfile{
 		ObjectMeta: metav1.ObjectMeta{Name: testProfileA, Namespace: "ns"},
 		Spec:       aimv1alpha2.AIMProfileSpec{AIMProfileSpecCommon: *seedSpec},
-		Status:     aimv1alpha2.AIMProfileStatus{Status: "Ready"},
+		Status: aimv1alpha2.AIMProfileStatus{
+			Status:    "Ready",
+			BaseImage: "docker.io/amdenterpriseai/aim-base:0.11",
+		},
 	}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "service-uid"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -436,8 +625,8 @@ func TestPlanResources_OverlayMustBeReadyBeforeCache(t *testing.T) {
 	}
 
 	r := &ProfileServiceReconciler{}
-	obs := r.ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{}, fetch)
-	plan := r.PlanResources(context.Background(), controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{}, obs)
+	obs := r.ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{}, fetch)
+	plan := r.PlanResources(context.Background(), controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{}, obs)
 
 	var overlays, caches int
 	for _, obj := range plan.GetToApply() {
@@ -467,9 +656,12 @@ func TestPlanResources_OverlayReadyPlansCacheForOverlayName(t *testing.T) {
 	seedProfile := &aimv1alpha2.AIMProfile{
 		ObjectMeta: metav1.ObjectMeta{Name: testProfileA, Namespace: "ns"},
 		Spec:       aimv1alpha2.AIMProfileSpec{AIMProfileSpecCommon: *seedSpec},
-		Status:     aimv1alpha2.AIMProfileStatus{Status: "Ready"},
+		Status: aimv1alpha2.AIMProfileStatus{
+			Status:    "Ready",
+			BaseImage: "docker.io/amdenterpriseai/aim-base:0.11",
+		},
 	}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "service-uid"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -479,7 +671,10 @@ func TestPlanResources_OverlayReadyPlansCacheForOverlayName(t *testing.T) {
 		},
 	}
 	seedObs := ServiceObservation{
-		ServiceFetchResult:    ServiceFetchResult{service: service},
+		ServiceFetchResult: ServiceFetchResult{
+			service: service,
+			profile: controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: seedProfile},
+		},
 		resolvedProfileSpec:   &seedProfile.Spec.AIMProfileSpecCommon,
 		resolvedProfileStatus: &seedProfile.Status,
 		profileName:           testProfileA,
@@ -498,8 +693,8 @@ func TestPlanResources_OverlayReadyPlansCacheForOverlayName(t *testing.T) {
 	}
 
 	r := &ProfileServiceReconciler{}
-	obs := r.ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{}, fetch)
-	plan := r.PlanResources(context.Background(), controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{}, obs)
+	obs := r.ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{}, fetch)
+	plan := r.PlanResources(context.Background(), controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{}, obs)
 
 	var cache *aimv1alpha2.AIMProfileCache
 	for _, obj := range plan.GetToApply() {
@@ -529,7 +724,7 @@ func TestPlanResources_OverlayQueuedForApply(t *testing.T) {
 		Spec:       aimv1alpha2.AIMProfileSpec{AIMProfileSpecCommon: *sampleProfileSpec()},
 		Status:     aimv1alpha2.AIMProfileStatus{Status: "Ready"},
 	}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "service-uid"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -546,8 +741,8 @@ func TestPlanResources_OverlayQueuedForApply(t *testing.T) {
 	}
 
 	r := &ProfileServiceReconciler{}
-	obs := r.ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{}, fetch)
-	plan := r.PlanResources(context.Background(), controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{}, obs)
+	obs := r.ComposeState(context.Background(), controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{}, fetch)
+	plan := r.PlanResources(context.Background(), controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{}, obs)
 
 	overlayFound := false
 	for _, obj := range plan.GetToApply() {
@@ -586,7 +781,7 @@ func TestBuildServiceOverlayProfile_SucceedsAfterContractBackfill(t *testing.T) 
 		Spec:       aimv1alpha2.AIMProfileSpec{AIMProfileSpecCommon: *seedSpec},
 		Status:     aimv1alpha2.AIMProfileStatus{Origin: aimv1alpha1.ProfileOriginDerived},
 	}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "uid"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -639,7 +834,7 @@ func TestBuildServiceOverlayProfile_StampsProvenanceLabels(t *testing.T) {
 			Spec: aimv1alpha2.AIMProfileSpec{AIMProfileSpecCommon: *seedSpec},
 		}
 
-		service := &aimv1alpha1.AIMService{
+		service := &aimv1alpha2.AIMService{
 			ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "uid"},
 			Spec: aimv1alpha1.AIMServiceSpec{
 				Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -679,7 +874,7 @@ func TestBuildServiceOverlayProfile_StampsProvenanceLabels(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{Name: testProfileA, Namespace: "ns"},
 			Spec:       aimv1alpha2.AIMProfileSpec{AIMProfileSpecCommon: *seedSpec},
 		}
-		service := &aimv1alpha1.AIMService{
+		service := &aimv1alpha2.AIMService{
 			ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "uid"},
 			Spec: aimv1alpha1.AIMServiceSpec{
 				Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -758,7 +953,7 @@ func TestBuildServiceOverlayProfile_AppliesExplicitAdapterFeatureOverride(t *tes
 	seed := sampleProfileSpec()
 	seed.Features = nil
 
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: "svc", Namespace: "ns", UID: types.UID("svc-uid")},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			ProfileOverrides: &aimv1alpha1.AIMServiceProfileOverrides{
@@ -786,7 +981,7 @@ func TestBuildServiceOverlayProfile_AppliesExplicitAdapterFeatureOverride(t *tes
 func TestNeedsServiceOverlay_DoesNotInferAdapterFeatureFromServiceIntent(t *testing.T) {
 	t.Parallel()
 
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Adapters: []aimv1alpha1.AIMServiceAdapterReference{
 				{Name: "lora-a", Kind: aimv1alpha1.AdapterKindAIMArtifact},
@@ -802,7 +997,7 @@ func TestNeedsServiceOverlay_DoesNotInferAdapterFeatureFromServiceIntent(t *test
 func TestNeedsServiceOverlay_IncludesExplicitAdapterFeatureOverride(t *testing.T) {
 	t.Parallel()
 
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		Spec: aimv1alpha1.AIMServiceSpec{
 			ProfileOverrides: &aimv1alpha1.AIMServiceProfileOverrides{
 				Features: []string{aimv1alpha2.ProfileFeatureAdapters},

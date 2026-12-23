@@ -13,7 +13,7 @@ An **AIM profile** is a self-contained runtime configuration for an inference wo
 :::{admonition} v1alpha2
 :class: note
 
-Profiles are part of `aim.eai.amd.com/v1alpha2`. They replace v1alpha1 [Service Templates](../legacy/service-templates.md), which are deprecated.
+Profiles are part of `aim.eai.amd.com/v1alpha2`.
 :::
 ## Where profiles come from
 
@@ -24,7 +24,7 @@ Most profiles aren't hand-authored. They're produced by model discovery, model-I
 | Image discovery on an official AIM image | `origin: discovered`, `role: deployable` | `source-model=<official-model>` |
 | Image discovery on a base AIM image | `origin: discovered`, `role: base` | `source-model=<base-model>` |
 | `AIMModel.spec.modelId` plus a RuntimeConfig fallback | `origin: generated`, `role: deployable` | `source-model=<generated-model>` |
-| `AIMProfileSet` derivation | `origin: derived`, `role: deployable` | `source-model=<owning-model>` for a model-owned set |
+| `AIMProfileSet` derivation | `origin: derived`, `role: deployable` | `source-model=<owning-model>` for a model-owned set, otherwise `source-model=<source-model>` when the source came from a model of the same scope and the set keeps its `aimId`, `modelId` and `modelSources` |
 | Hand-authored by a user | `origin: user-authored`, `role: deployable` | (none of the `source-model*` labels) |
 
 See [AIM Models](models.md) for the four model flows that produce these profiles.
@@ -78,7 +78,7 @@ The matching `status` fields mirror the labels for kubectl-friendly access:
 - `status.sourceModel.{name,kind,namespace}` mirrors `source-model` + `source-model-scope`
 - `status.deployable` derives from spec (also implicit from `profile-role`)
 
-See [Naming and Labels → Profile labels](../reference/naming-and-labels.md#profile-labels) for the canonical list (including label setters and selector recipes).
+See [Naming and Labels → Profile labels](../reference/naming-and-labels.md#v1alpha2-profile-provenance-labels) for the canonical list (including label setters and selector recipes).
 
 ## Projected profile YAML compatibility
 
@@ -101,6 +101,8 @@ Discovery records one controller-owned `aim.eai.amd.com/profile-yaml-contract` J
 Profile sets, custom-model derivation, and AIMService overlays inherit the complete contract, so eager and lazy runtime projection reproduce the same field family and retain runtime-only additions such as `metadata.capabilities`. AIM Engine's normalized CRD values remain authoritative: opaque extensions cannot replace identity, hardware, engine, metric, precision, type, `engine_args`, or `env_vars`.
 
 `metadata.features` and `metadata.capabilities` are intentionally distinct. Features advertise runtime/container integration contracts, currently LoRA adapter support (`adapters` or `adapters-scale-only`). AIM Engine models features in `AIMProfile.spec.features` because service composition depends on them. Capabilities describe model/API behavior such as tool calling, structured outputs, and reasoning. AIM runtime validation consumes those flags, while AIM Engine currently preserves the complete capabilities block as an opaque source-owned extension. A profile may declare either field, both, or neither.
+
+A model-specific source profile may declare a top-level `download_filter` with `include` and `exclude` glob lists. Discovery copies it onto the profile's model source as `downloadFilter`, so the profile cache downloads only the matching files. The declaration takes precedence over a runtime config's `storage.downloadFilter`, and a glob ending in `/` selects every file under that directory. `download_filter: {}` downloads the complete repository; prefer it over an enumerated `include` list for models that need every file, because download verification is strict only when both lists are empty. AIM Engine applies the filter itself and does not project it into the runtime profile. Given a filter, aim-runtime reconciles the model against Hugging Face at every startup, which would require network access from serving pods and write access to a cache that other replicas share.
 
 If a later AIM Engine release starts modeling a field that an older contract stored as an extension, the existing opaque value remains authoritative until the source profile is inspected again. Re-inspection moves the value into the canonical CRD and records modeled field presence. This avoids replacing preserved future data with a zero-valued typed field during an upgrade.
 
@@ -130,7 +132,7 @@ Only `spec.aimId` is wired as a selectable field today. Other axes (`spec.engine
 
 ### Hand-authored profiles cannot fake provenance
 
-Hand-stamping `aim.eai.amd.com/source-model` (or `-scope`) labels on a user-authored AIMProfile does **not** work — the operator strips them on every reconcile. The labels are derived from the profile's controller ownerReferences (or from propagated labels for AIMProfileSet-owned profiles), so a profile with no AIM-controller owner ends up labeled `profile-origin: user-authored` with no `source-model` labels.
+Hand-stamping `aim.eai.amd.com/source-model` (or `-scope`) labels on a user-authored AIMProfile does **not** work — the operator strips them on every reconcile. The labels are derived from the profile's controller ownerReferences (or, for AIMProfileSet-owned profiles, from the labels the set stamps), so a profile with no AIM-controller owner ends up labeled `profile-origin: user-authored` with no `source-model` labels.
 
 This is intentional: it protects against stale labels when a user-authored profile loses its owning model. The user-facing consequence is:
 
@@ -194,6 +196,7 @@ spec:
 | `acceleratorType` | `gpu` or `cpu`. Determines resource derivation strategy. |
 | `acceleratorCount` | Number of accelerator units required. Combined with `acceleratorVendor` and `acceleratorType` to compute default resource requests. |
 | `resources` | Optional override for K8s `ResourceRequirements`. Merged on top of computed defaults; result lands in `status.resources`. |
+| `minHostMemory` | Optional minimum host RAM per replica (not per accelerator), excluding `/dev/shm`, as a quantity with a unit, e.g. `256Gi`. Discovery fills it from the image profile's `metadata.min_host_memory_gi`. Raises the generated memory request and limit; an explicit memory value in `resources` or the AIMService `spec.resources` wins. See [Host memory floor](#host-memory-floor). |
 | `image` | **Required.** Deployment container image. For purpose-built profiles: the full AIM image. For overlay-produced custom-model profiles: the base image. |
 | `engineArgs` | Optional inference-engine tuning and overrides as a free-form JSON object. Typed values (ints, floats, booleans, strings) are preserved and projected into engine-specific CLI flags. |
 | `engineEnv` | Environment variables passed to the inference engine subprocess (distinct from `containerEnv`). |
@@ -234,6 +237,26 @@ spec.acceleratorCount: 1
 The [AcceleratorDetector](accelerator-detection.md) DaemonSet labels each node with its vendor and applicable identifiers (specific GPU model, CPU architecture). A generic profile with `acceleratorVendor: nvidia` matches NVIDIA GPU nodes of any model. Adding `acceleratorModel: H100` narrows that profile to H100 nodes.
 
 The label value (count) is informational only — the selector operator is `Exists`. Actual capacity is enforced via the computed device resource request.
+
+GPU profiles also get a `feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU` (`DoesNotExist`) term, which keeps them off nodes that carry more than one GPU model. See [Nodes with mixed GPU models](accelerator-detection.md#nodes-with-mixed-gpu-models).
+
+### Nodes with DRA GPUs
+
+The AMD GPU DRA driver publishes a node's GPUs in `gpu.amd.com` ResourceSlices instead of advertising `amd.com/gpu`. AIM Engine reads the GPUs of these nodes from the ResourceSlices, not the node labels. This needs Kubernetes 1.34 or later, which serves `resource.k8s.io/v1`; on older clusters AIM Engine doesn't detect DRA nodes and matches every node by its labels and `amd.com/gpu`. The operator checks once at startup whether the API is served, so restart it after upgrading the cluster to 1.34.
+
+A node that publishes ResourceSlices while `amd.com/gpu` is still allocatable counts as both kinds of node. While a DeviceClass sets `extendedResourceName: amd.com/gpu`, the scheduler serves `amd.com/gpu` requests from DRA devices, so a DRA node then also counts as a device-plugin node, but only where its DRA devices match the profile. The GPU count is checked against the DRA devices, not against `amd.com/gpu`, which the kubelet keeps on the node at 0 after the device plugin stops. AIM Engine checks only that some DeviceClass has the mapping, not which devices its selector covers.
+
+An AMD GPU profile matches a DRA node when the node has `acceleratorCount` devices of a single GPU model that fit the profile:
+
+- **Model:** the device's PCI device ID is one of the IDs of `acceleratorModel`. Profiles without a model, or with the family-level model `GPU`, accept any model.
+- **Partitioning:** `unpartitioned` takes whole GPUs in the default SPX-NPS1 mode, as on device-plugin nodes, `partitioned` takes partitions, and a scheme such as `CPX-NPS4` takes devices with that partition profile (`cpx_nps4`).
+- **Host resources:** the node has room for the profile's CPU and memory requests.
+
+Devices with a DRA device taint don't count. The scheduler allocates a tainted device only to a claim that tolerates the taint, and the claims of AIM Engine tolerate none. Device taints are an alpha feature of Kubernetes 1.34 (feature gate `DRADeviceTaints`); AIM Engine reads the taints in the ResourceSlices, not those that `DeviceTaintRule` objects add.
+
+Both kinds of node are matched against what they have, not what is free: a node whose GPUs are all in use still matches. `status.matchingNodes` counts each matching node once, and `status.matchingNodesByAllocation` reports the device-plugin and DRA matches separately. Which kind an AIMService uses depends on its [accelerator allocation mode](runtime-config.md#accelerator-allocation). The runtimes AIM Engine projects for a profile (`status.projectedRuntimeName` and the model-slug runtime) request GPUs as `amd.com/gpu`, so they are projected only when a device-plugin node matches. A ServingRuntime can't carry a ResourceClaim on its own.
+
+If listing the ResourceSlices or DeviceClasses fails, AIM Engine matches the nodes as on a cluster without DRA and leaves `status.matchingNodesByAllocation` unset. The profile then has the condition `DRADevicesReady=False` with the reason `DRADeviceListFailed` and the error. The condition doesn't affect the profile's readiness, and it is removed once the devices can be read again. Without the permission to read them, the operator doesn't start: its watches on them never sync, and it exits.
 
 ### Hardware support
 
@@ -330,6 +353,38 @@ spec:
   metric: latency
   precision: fp32
 ```
+
+## Host memory floor
+
+AIM Engine sizes host memory from the accelerator count: 32Gi requested and 48Gi limited per GPU (scaled down for compute partitions), or twice `VLLM_CPU_KVCACHE_SPACE` for EPYC profiles. Some models need more, for example when they offload weights to host memory, and a card with less VRAM can need more host RAM than a larger one. Such a profile declares a floor per replica, excluding `/dev/shm`:
+
+```yaml
+spec:
+  acceleratorType: gpu
+  acceleratorModel: MI300X
+  acceleratorCount: 2
+  minHostMemory: 256Gi
+```
+
+Write the value with a unit, such as `256Gi`. Values below `1Mi` are rejected, which catches a bare number such as `256`, since that means bytes. Discovered profiles get the floor from the image profile's `metadata.min_host_memory_gi`, a whole number of GiB of at least 1, written as an integer, a whole-number float or a numeric string. Any other value fails discovery of the image. The model reports `DiscoveryReady=False` with reason `CacheParseFailed` and then `AwaitingDiscovery`, both with a message naming the profile file, and retries discovery with backoff. Users can also set the floor on hand-authored profiles.
+
+Profiles derived through an `AIMProfileSet` or an AIMService's `spec.profileOverrides` keep the source profile's floor, also when the derivation changes the accelerator or the model sources. Profile overrides cannot change pod sizing, so set memory in the AIMService `spec.resources` when a derived profile needs a different amount.
+
+The predictor's `/dev/shm` is a memory-backed volume (8Gi, or 32Gi for vLLM-Omni) whose usage counts against the container memory limit, so the generated limit adds its size to the floor. The floor only raises the values AIM Engine generates:
+
+| Profile | Generated memory with `minHostMemory: 256Gi` and vLLM |
+|---|---|
+| GPU with known geometry | request at least 256Gi, limit at least 264Gi (two GPUs: request 256Gi instead of 64Gi, limit 264Gi instead of 96Gi) |
+| EPYC | request and limit both at least 264Gi, keeping Guaranteed QoS |
+| Other CPU, no `acceleratorType`, or `partitioned` / unknown partition scheme | request 256Gi; no limit is generated |
+
+When only a request is generated, a namespace `LimitRange` default or a `ResourceQuota` that requires limits can still apply a limit below the floor.
+
+An explicit memory request or limit always wins. That applies to the profile's `spec.resources` and to the AIMService `spec.resources`, which is merged on top of `status.resources` per key, separately for requests and limits. Overriding only the request keeps the floor-raised limit; set `limits.memory` as well to cap it. Overriding below the floor is allowed, but the model may then run out of memory. When an AIMService sets memory in `spec.resources` and its effective memory limit is below the floor plus `/dev/shm`, the service reports the [`HostMemoryFloorMet`](../reference/conditions.md#hostmemoryfloormet) condition and a Warning event. A profile's own `spec.resources` limit below its floor produces no warning: explicit values win, and the profile author set both.
+
+On EPYC profiles, an explicit memory or CPU limit in the profile's `spec.resources` without a request also becomes the request, so the pod keeps Guaranteed QoS. The AIMService `spec.resources` is merged per key without this rule: a service that sets only `limits.memory` keeps the profile's memory request, and its pod is Burstable unless it sets `requests.memory` to the same value.
+
+The floor counts towards node matching, so a profile with accelerator requirements whose floor exceeds every matching node's allocatable memory reports `NotAvailable`. Profiles without accelerator requirements (no `acceleratorCount`, `acceleratorModel` or `acceleratorVendor`) skip node matching and stay `Ready`. Model discovery still creates such profiles, and their `AIMProfileCache` still becomes `Ready`, so an AIMService whose `spec.resources` fit a node can deploy them. A service without a fitting `spec.resources` reports `ProfileReady=False` (`ProfileNotReady`) until a node fits the profile or you set memory in its `spec.resources`.
 
 ## Profile status
 
@@ -468,7 +523,7 @@ kubectl get aimclusterprofile <name> -o jsonpath='{.status.matchingNodes}'
 kubectl get nodes -l feature.node.kubernetes.io/aim-accelerator.MI300X
 ```
 
-Common causes: GPU nodes not yet added, AcceleratorDetector not labeling nodes, wrong `acceleratorModel` value.
+Common causes: GPU nodes not yet added, AcceleratorDetector not labeling nodes, wrong `acceleratorModel` value, or a `minHostMemory` floor larger than any matching node's allocatable memory.
 
 ### `source-model` label disappears after reconcile
 
@@ -491,4 +546,3 @@ If the service uses `spec.profile.selector` or `spec.model.name`, the selector m
 - [Naming and Labels](../reference/naming-and-labels.md) — Full label catalogue
 - [CRD API Reference (v1alpha2)](../reference/api/v1alpha2.md) — Full schema
 - [Conditions Reference](../reference/conditions.md) — Condition catalogue
-- [Legacy Service Templates](../legacy/service-templates.md) — The deprecated v1alpha1 equivalent

@@ -61,13 +61,22 @@ Overall readiness — the aggregate of all other conditions and component health
 | `False` | `ComponentsNotReady` | One or more components are not ready |
 | `False` | `Progressing` | Waiting for components to become ready |
 
-## Migration condition
+When a component fails, `Ready` takes that component's reason. `AIMService` also reports `Ready=False` with reason `RolloutInProgress` while a new predictor or LLMInferenceService workload revision is not ready and the previous revision still serves, or `RolloutStalled` once that revision can't progress. See [InferenceServiceReady](#inferenceserviceready).
 
-### MigrationRequired
+## Template-era fields condition
 
-`MigrationRequired=True` with reason `TemplateAPIDeprecated` identifies a live resource that still uses the deprecated template API or produces template outputs. It appears on template-pipeline `AIMService` objects, legacy-shaped `AIMModel` / `AIMClusterModel` objects (including deprecated `profileCopy` and flat `derivedFrom` shapes, plus image models that still emit templates), `AIMServiceTemplate`, `AIMClusterServiceTemplate`, and `AIMTemplateCache`. Follow the [bounded template migration runbook](../admin/template-migration.md) before removing the v1alpha1 template APIs.
+### TemplateFieldsIgnored
 
-This condition is informational and does not participate in the `Ready` rollup. It is removed when an overlapping service uses the profile pipeline or a model uses only native profile inputs and no longer emits templates. `AIMArtifact`, `AIMRuntimeConfig`, `AIMClusterRuntimeConfig`, and `AIMClusterModelSource` do not report it because native profile pipelines still use those APIs or their outputs.
+`TemplateFieldsIgnored=True` with reason `TemplateFieldsSet` lists spec fields that only configured templates and have no effect on profile-based serving. A `Warning` event is emitted when the condition appears; the operator logs it at info level, not as an error. It does not participate in the `Ready` rollup and is removed once the fields are removed.
+
+`spec.model` can't be edited in place, so for `spec.model.custom` the message names the merge patch that removes it and selects an `AIMProfile` in one step, `{"spec":{"model":null,"profile":{"name":"<AIMProfile>"}}}`. See [Replace unservable services](../admin/upgrading.md#replace-unservable-services).
+
+| Resource | Reported fields |
+|---|---|
+| `AIMService` | `spec.template`, `spec.overrides`, `spec.model.custom` |
+| `AIMModel` / `AIMClusterModel` | `spec.discovery.createServiceTemplates` (when `false`), `spec.defaultServiceTemplate`, `spec.custom`, `spec.customTemplates`, `spec.env`, `spec.resources` |
+
+See [Template-era fields](../concepts/models.md#template-era-fields) for the model equivalents.
 
 ## AIMService conditions (v1alpha2)
 
@@ -78,23 +87,16 @@ This condition is informational and does not participate in the `Ready` rollup. 
 | Status | Reason | Description |
 |---|---|---|
 | `True` | `ProfileResolved` | Profile found and is deployable |
-| `False` | `ProfileNotFound` | No matching `AIMProfile` / `AIMClusterProfile`. For the image shape (`spec.model.image` + reconciler-pipeline annotation), this also covers the transient "auto-creating AIMModel; waiting for discovery" window — the message text disambiguates. |
+| `False` | `ProfileNotFound` | No matching `AIMProfile` / `AIMClusterProfile`. For the image shape (`spec.model.image`), this also covers the transient "auto-creating AIMModel; waiting for discovery" window — the message text disambiguates. |
+| `False` | `ModelHasNoProfiles` | The `AIMModel` or `AIMClusterModel` the service resolves through reports [`ProfilesAvailable=False`](#profilesavailable); the message names the model and the cause |
 | `False` | `ProfileNotReady` | Profile exists but its own `Ready` condition is false |
+| `False` | `NoNodesForAllocation` | The profile has matching nodes, but none for the service's accelerator allocation mode. With `spec.resources`, the nodes that fit the service's resources count. The message gives the node counts per mode. It names the mode that has nodes when the service can use that mode, or, while the service's pods still hold GPUs through its current mode, says that the service moves once they have stopped. Without such pods, it gives the time the service moves, two minutes after its mode had no node left |
 | `False` | `BaseProfile` | `spec.profile.name` resolved to a base profile (not deployable) |
 | `False` | `ProfileSelectorAmbiguous` | Selector returned multiple equally-scored candidates |
 
 When `ProfileReady=False`, the controller suppresses downstream component conditions (`InferenceServiceReady`, `HTTPRouteReady`) — the resources aren't being created until profile resolution succeeds.
 
-### ModelReady
-
-Set when `spec.model` is used (by-model, model+selector, or model.image with the v1alpha2 profile-pipeline annotation).
-
-| Status | Reason | Description |
-|---|---|---|
-| `True` | `ModelResolved` | Model found and ready |
-| `False` | `ModelNotFound` | Referenced model does not exist |
-| `False` | `ModelNotReady` | Model exists but is not ready |
-| `False` | `CreatingModel` | Auto-creating a model from `spec.model.image` (v1alpha1 template pipeline). v1alpha2's image-shape auto-create does not currently set this reason — the transient state is surfaced through `ProfileReady=False / ProfileNotFound` with a message that explains the auto-create. |
+`ProfileNotFound` and `ModelHasNoProfiles` only clear after a spec change or a new `AIMProfile`, so they emit a `Warning` event when they appear and are logged at info level, not as errors.
 
 ### RuntimeConfigReady
 
@@ -105,15 +107,14 @@ Set when `spec.model` is used (by-model, model+selector, or model.image with the
 
 ### ProfileCacheReady
 
-Replaces v1alpha1's `CacheReady`. Tracks the `AIMProfileCache` lifecycle.
+Tracks the `AIMProfileCache` lifecycle.
 
 | Status | Reason | Description |
 |---|---|---|
-| `True` | `CacheReady` | All cache artifacts are downloaded and verified |
-| `False` | `CacheCreating` | Creating the profile cache |
-| `False` | `CacheNotReady` | Cache exists but download is incomplete |
-| `False` | `CacheFailed` | Cache download failed |
-| `False` | `CacheLost` | Previously-ready cache is no longer available |
+| `True` | `ProfileCacheReady` | The profile cache is Ready |
+| `False` | `ProfileCacheNotFound` | The profile cache is not created yet |
+| `False` | `ProfileCacheNotReady` | The profile cache exists but is not Ready, or a Shared profile cache has not processed its latest spec yet. The message includes the cache's own Ready message, such as a failed download, and names the `aim.eai.amd.com/reconciliation-paused` annotation when it is set |
+| `False` | `FetchError` | The operator could not read the profile cache |
 
 ### ProfileRuntimeReady
 
@@ -123,22 +124,83 @@ Tracks the namespaced profile `ServingRuntime` and its same-name ConfigMap befor
 |---|---|---|
 | `True` | `ProfileRuntimeReady` | Both projection siblings match the current profile and cache content hash |
 | `False` | `ProfileRuntimeMaterializing` | One or both projection siblings do not exist yet |
-| `False` | `ProfileRuntimeConverging` | Both siblings exist, but one or both have not converged to the expected content hash |
+| `False` | `ProfileRuntimeConverging` | Both siblings exist, but one or both have not converged to the expected content hash, or the matching Shared profile cache has not processed its latest spec yet |
 | `False` | `FetchError` | AIM Engine could not read one of the projection siblings |
 
-`ProfileRuntimeConverging` can be transient because the two resources are updated independently. If it persists, check for unsupported out-of-band changes to generated `aim-*` resources. See [Consistency and rollout guarantees](../guides/bring-your-own-kserve.md#consistency-and-rollout-guarantees).
+`ProfileRuntimeConverging` can be transient because the two resources are updated independently. If the message names a Shared `AIMProfileCache`, check that cache's conditions and the `reconciliation-paused` annotation instead. Otherwise, if it persists, check for unsupported out-of-band changes to generated `aim-*` resources. See [Consistency and rollout guarantees](../guides/bring-your-own-kserve.md#consistency-and-rollout-guarantees).
 
 ### InferenceServiceReady
 
 | Status | Reason | Description |
 |---|---|---|
 | `True` | `RuntimeReady` | KServe `InferenceService` is serving |
+| `True` | `RuntimeScaling` | Predictor pods on the current revision are ready while KServe reports the InferenceService not ready, for example during a scale-up |
 | `False` | `CreatingRuntime` | Creating or updating the InferenceService |
-| `False` | `RuntimeScaling` | Replica scaling in progress |
+| `False` | `PodCreationFailed` | The predictor Deployment cannot create a pod because the API server or an admission policy refuses it, for example because of a LimitRange or a ResourceQuota. The message contains the refusal text. The service status is `Failed` until a pod can be created. While an older predictor pod is ready, the reason stays `RuntimeScaling`, or `RolloutInProgress` during a rollout, and its message contains the refusal text. While a new predictor pod starts, the reason is `CreatingRuntime` and its message contains the refusal text |
+| `False` | `RolloutInProgress` | A new predictor revision is not ready yet while previous-revision pods keep serving. `status.status` stays `Running` and `Ready` is `False` with this reason. The message names a Pending pod and, when the scheduler reports one, its reason, such as `Unschedulable`, and the refusal text when the predictor Deployment cannot create a pod |
+| `False` | `RolloutStalled` | The new predictor revision can't progress while previous-revision pods keep serving: one of its pods is in `CrashLoopBackOff`, or the predictor Deployment reports `ProgressDeadlineExceeded`. `status.status` stays `Running` and the service emits a Warning event. The message names the Deployment and the blocking pod with its reason, and the refusal text when the predictor Deployment cannot create a pod. It returns to `RolloutInProgress` or `True` on its own once the rollout resumes or finishes |
 
 ### InferenceServicePodsReady
 
 Tracks whether the predictor pods are running and ready.
+
+| Status | Reason | Description |
+|---|---|---|
+| `False` | `PodCreationFailed` | No predictor pod is ready, and the ResourceClaim of a Pending DRA pod can't be created from its ResourceClaimTemplate, for example because a quota refuses it. The message names the pod and gives the `FailedResourceClaimCreation` event text. The service status is `Failed` until the claim is created |
+
+### LLMInferenceServiceReady
+
+Replaces `InferenceServiceReady` when `status.servingAPI` is `LLMInferenceService`. `LLMInferenceServicePodsReady` replaces `InferenceServicePodsReady` the same way.
+
+| Status | Reason | Description |
+|---|---|---|
+| `True` | `RuntimeReady` | KServe `LLMInferenceService` is ready and the workload Deployment has no rollout in progress |
+| `True` | `RuntimeScaling` | Workload pods on the current revision are ready while KServe reports the LLMInferenceService not ready, for example during a scale-up |
+| `False` | `CreatingRuntime` | Creating the LLMInferenceService. While a workload pod starts and the workload Deployment cannot create another one, the message contains the refusal text |
+| `False` | `PodCreationFailed` | The workload Deployment cannot create a pod because the API server or an admission policy refuses it, for example because of Pod Security admission or a ResourceQuota. The message contains the refusal text. The service status is `Failed` until a pod can be created. While an older workload pod is ready, the reason stays `RuntimeScaling`, or `RolloutInProgress` during a rollout, and its message contains the refusal text |
+| `False` | `RolloutInProgress` | A new workload revision is not ready yet while previous-revision pods keep serving. KServe keeps the LLMInferenceService `Ready` during a rollout, so AIM Engine reads the workload Deployment. Otherwise as for [InferenceServiceReady](#inferenceserviceready) |
+| `False` | `RolloutStalled` | The new workload revision can't progress while previous-revision pods keep serving: one of its pods is in `CrashLoopBackOff`, or the workload Deployment reports `ProgressDeadlineExceeded`. Otherwise as for [InferenceServiceReady](#inferenceserviceready) |
+| `False` | `LLMInferenceServiceNotReady` | KServe reports the LLMInferenceService not ready; the message carries KServe's reason |
+
+### LLMInferenceServiceBaseRefsReady
+
+Set only when `spec.llmInferenceService.baseRefs` is non-empty.
+
+| Status | Reason | Description |
+|---|---|---|
+| `True` | `LLMInferenceServiceConfigsResolved` | Every referenced config exists and sets no field AIM Engine owns |
+| `False` | `LLMInferenceServiceConfigNotFound` | A referenced config exists in neither the service namespace nor KServe's system namespace |
+| `False` | `LLMInferenceServiceConfigConflict` | A referenced config sets `spec.router`, `spec.replicas`, `spec.scaling`, `spec.prefill`, `spec.worker`, `spec.model.lora`, or `spec.tracing` |
+| `False` | `FetchError` | A referenced config could not be read; the message names it and carries the API error |
+
+### ServingAPIReady
+
+Set only when `spec.servingAPI` is `LLMInferenceService`.
+
+| Status | Reason | Description |
+|---|---|---|
+| `True` | `ServingAPISupported` | AIM Engine can serve the service through a KServe LLMInferenceService |
+| `False` | `ServingAPIUnsupported` | AIM Engine runs without the LLMInferenceService CRDs or with `--enable-llm-inference-service=false`. Drives `ConfigValid=False` |
+| `False` | `LLMInferenceServiceTLSEnabled` | KServe's `enableLLMInferenceServiceTLS` is on in the `ingress` entry of `inferenceservice-config`. KServe then probes and serves the workload over HTTPS, which AIM images do not support. Drives `ConfigValid=False`; AIM Engine rechecks the setting every minute |
+| `False` | `FetchError` | KServe's `inferenceservice-config` could not be read or its `ingress` entry could not be parsed |
+
+### LLMInferenceServiceAutoscalingReady
+
+Set only when an autoscaled service is served by an LLMInferenceService. The per-service metric collector sidecar needs the `opentelemetry.io/v1beta1` OpenTelemetryCollector CRD.
+
+| Status | Reason | Description |
+|---|---|---|
+| `True` | `OpenTelemetryCollectorAvailable` | The cluster serves the OpenTelemetryCollector CRD |
+| `False` | `OpenTelemetryCollectorUnavailable` | Drives `ConfigValid=False`. Install the OpenTelemetry Operator and restart AIM Engine, or use a fixed replica count |
+
+### ProfileContractIntact
+
+Set only when `spec.llmInferenceService.baseRefs` is non-empty and every referenced config resolved. Reports whether the configs override the profile's contract: its engine image and launch, its accelerator count, or its node affinity. Overrides are allowed and are the config author's responsibility, so this condition is **informational only** and excluded from the `Ready` rollup. See [Additional LLMInferenceServiceConfigs](../concepts/services.md#additional-llminferenceserviceconfigs).
+
+| Status | Reason | Description |
+|---|---|---|
+| `True` | `NoProfileOverrides` | The configs leave the profile's contract alone |
+| `False` | `ProfileContractOverridden` | The message lists each config and the fields it overrides, including `spec.parallelism` and `spec.kvCacheOffloading`, which have no effect with the profile's launch. Emits a warning event on transition |
 
 ### HTTPRouteReady
 
@@ -153,7 +215,7 @@ Set only when `spec.routing.enabled: true`.
 
 ### HPAReady
 
-Set only when `spec.minReplicas` / `spec.maxReplicas` are configured.
+Set only while `spec.minReplicas`, `spec.maxReplicas` or `spec.autoScaling` is configured. AIM Engine removes it when you remove all three.
 
 | Status | Reason | Description |
 |---|---|---|
@@ -200,6 +262,35 @@ Validates that whenever autoscaling is configured (`spec.minReplicas`/`spec.maxR
 
 When valid, this check is silent — no condition or component-health entry is emitted.
 
+### OpenTelemetryCollectorReady
+
+Reports a problem with the `OpenTelemetryCollector` that AIM Engine creates to feed the pod metrics of `spec.autoScaling.metrics` to KEDA. The OpenTelemetry Operator injects the collector as a sidecar into the serving pods. AIM Engine creates the collector of LLMInferenceService-served services, and of InferenceService-served services whose [`podMetricsCollector.provider`](../concepts/runtime-config.md#pod-metrics-collector) is `AIMEngine`; otherwise KServe creates it and this condition is not set. AIM Engine checks at startup whether the cluster serves the `opentelemetry.io/v1beta1` `OpenTelemetryCollector` API.
+
+| Status | Reason | Description |
+|---|---|---|
+| `False` | `OpenTelemetryCollectorUnavailable` | The service declares `spec.autoScaling.metrics`, but the cluster did not serve the `OpenTelemetryCollector` API when AIM Engine started. Drives `ConfigValid=False` (`InvalidSpec` category), so AIM Engine neither creates nor updates the InferenceService of the service. Fix by installing the OpenTelemetry Operator and restarting AIM Engine. LLMInferenceService-served services report this on `LLMInferenceServiceAutoscalingReady` instead. |
+| `False` | `OpenTelemetryCollectorPending` | AIM Engine waits for the collector before it creates the serving workload, so the first pods get the sidecar. Normally lasts one reconcile. |
+| `False` | `ApplyFailed` | The API server refused the collector, for example because of a ResourceQuota or an admission policy; the message has the error. AIM Engine retries every 30 seconds and does not create a new serving workload until the collector exists. |
+| `False` | `OpenTelemetryCollectorHandoverStuck` | The collector `<isvc-name>-predictor` that AIM Engine needs to create, for example after deleting the one KServe created, has been terminating for more than two minutes, because the OpenTelemetry Operator has not removed its finalizer. Running pods keep their sidecar. New predictor pods get the sidecar of the terminating collector; in a namespace that enforces `restricted`, Pod Security admission refuses them if KServe created that collector. The service is `Degraded`. Check that the OpenTelemetry Operator is running. After AIM Engine has created its collector, restart the predictor pods that were created in the meantime. |
+
+When the collector is in order, the condition is removed.
+
+### PodMetricsForwarded
+
+Informational; it never affects `Ready`. Set only while a metric in `spec.autoScaling.metrics` sets `query` without `metricNames`. The collector sidecar, whether KServe or AIM Engine creates it, forwards only the metrics in `metricNames`, so the trigger of such a metric receives no data.
+
+| Status | Reason | Description |
+|---|---|---|
+| `False` | `QueryMetricsNotListed` | The message names the metrics, for example `spec.autoScaling.metrics[1]`. List the metrics that each query reads in `metricNames`. |
+
+### HostMemoryFloorMet
+
+Informational; it never affects `Ready`. Set only while `spec.resources` sets memory and the effective memory limit, after merging over the resolved profile's `status.resources`, is below the profile's `spec.minHostMemory` plus its `/dev/shm` size. The override still applies, so the model may be OOMKilled. A Warning event is emitted when the condition appears. See [Host memory floor](../concepts/profiles.md#host-memory-floor).
+
+| Status | Reason | Description |
+|---|---|---|
+| `False` | `MemoryLimitBelowFloor` | The message names the effective limit and the amount the profile needs. Raise `spec.resources.limits.memory` or remove it to use the profile's limit. |
+
 ## AIMModel / AIMClusterModel conditions (v1alpha2)
 
 ### DiscoveryReady
@@ -213,12 +304,51 @@ Set for image-backed models (`spec.image` set), including models with inline `sp
 | `False` | `DiscoveryStarted` | Discovery Job has been launched |
 | `False` | `DiscoveryInProgress` | Discovery Job is running |
 | `False` | `LogParseFailed` | Discovery completed but logs could not be parsed |
-| `False` | `CacheParseFailed` | Discovery cache `ConfigMap` could not be parsed |
+| `False` | `CacheParseFailed` | The discovered profiles or the discovery cache `ConfigMap` could not be parsed. After a discovery Job, the attempt counts as failed and backs off |
 | `False` | `DiscoveryFailed` | Discovery Job failed (image pull failure, registry auth, etc.) |
+| `False` | `DiscoveryImagePullFailed` | The discovery pod can't pull the image; the Job is deleted and the attempt backs off. An auth or not-found error deletes it right away; for other pull errors the kubelet retries for 10 minutes first |
 | `False` | `DiscoveryCountFailed` | Could not count current attempts |
 | `False` | `DiscoveryCapReached` | Concurrent discovery cap reached; waiting for slot |
+| `False` | `AwaitingDiscovery` | Waiting out the backoff after a failed discovery attempt |
+| `False` | `AwaitingImageMetadata` | A missing image or pull secret, or an invalid reference, holds off discovery; rechecked every minute |
 
-`status.discovery.lastFailureReason` records the most recent failure reason. The message includes the retry backoff window.
+`status.discovery.lastFailureReason` records the most recent failure reason. During backoff the message names the retry time and that failure. A discovery Job that hasn't finished after an hour fails, so a pod that never starts frees its slot.
+
+### ImageMetadataReady
+
+Set for image-backed models. Tracks the operator's registry read of the labels on `spec.image`. The labels are optional, because discovery runs the image in a Job, so only a missing image or pull secret, or an invalid reference, blocks the model. For any other failure the message starts with "Image labels were not read", and the discovery Job is still created: nodes may reach a registry that the operator cannot. Set `spec.imageMetadata` to supply the labels without a registry read.
+
+| Status | Reason | Description |
+|---|---|---|
+| `True` | `ImageMetadataFound` | The image labels describe the model |
+| `True` | `ImageFound` | The image was read but has no AIM model labels |
+| `False` | `ImageNotFound` | The registry has no such repository or tag (HTTP 404). The message names the image. Sets `ConfigValid=False` and blocks the discovery Job |
+| `False` | `InvalidImageReference` | `spec.image` is not a valid image reference. Sets `ConfigValid=False` |
+| `False` | `SecretNotFound` | A referenced `spec.imagePullSecrets` entry does not exist. Sets `ConfigValid=False` |
+| `False` | `ImagePullAuthFailure` | The registry refused access (HTTP 401 or 403). Sets `AuthValid=False`; discovery still runs. Some registries, such as Docker Hub, also answer 401 for a repository that does not exist |
+| `False` | `DNSFailure`, `ConnectionRefused`, `NetworkTimeout`, `ConnectionReset`, `NetworkError` | The operator cannot reach the registry. Discovery still runs |
+| `False` | `ImageInspectionFailed` | Any other registry failure, such as a 5xx response. Discovery still runs |
+
+The operator reads the image again one minute after an HTTP 401, 403 or 404; until then, only models in the same namespace with the same pull secrets get that answer. After any other registry failure it waits 15 minutes, and every model on the image gets the same failure meanwhile.
+
+For a model with `spec.modelSources`, which runs no discovery, auth and network failures block the model and set `AuthValid=False` or `DependenciesReachable=False`.
+
+### RuntimeImageLineage
+
+Set for image-backed models whose image metadata has no `AIM_BASE_IMAGE_REF`. Only weight-replacing profile copies need that reference, so the condition does not participate in the `Ready` rollup. It is removed once the model has a base image reference.
+
+| Status | Reason | Description |
+|---|---|---|
+| `False` | `BaseImageRefMissing` | The image does not declare `AIM_BASE_IMAGE_REF`, or is not inspected because `spec.discovery.extractMetadata` is `false`; set `spec.imageMetadata` with `baseImageRef` to allow weight-replacing copies |
+| `False` | `BaseImageRefInspectionFailed` | Re-inspecting metadata cached by an earlier release failed; the message includes the registry error, and the cached metadata stays in use |
+
+### ProfilesAvailable
+
+Set to `False` when the model's spec produces no `AIMProfiles`. The model stays `Ready`, because the condition does not participate in the `Ready` rollup; an `AIMService` that resolves through the model fails with `ModelHasNoProfiles` instead. A `Warning` event is emitted when the condition appears. The condition is removed once the spec produces `AIMProfiles` or managed `AIMProfiles` exist.
+
+| Status | Reason | Description |
+|---|---|---|
+| `False` | `NoDeployableProfiles` | The message names the cause and the fix: `spec.discovery.extractMetadata` is `false` (set it to `true`); `spec.modelSources` is set on an image model; or none of `spec.image`, `spec.modelId` and `spec.profiles` is set. For the last two, see [Replace models without a native path](../admin/upgrading.md#replace-models-without-a-native-path). |
 
 ### DerivationReady
 
@@ -308,7 +438,28 @@ Appears only while runtime construction or its shared-cache lookup is failing, a
 
 Appears only when AIM Engine cannot list the profiles needed to elect a model-slug runtime winner, and gates aggregate `Ready`. The reason reflects the categorized dependency error. It is removed after election succeeds.
 
+### LLMInferenceServiceConfigProjected
+
+Set when AIM Engine runs with [LLMInferenceService support](../admin/kserve-configuration.md#llminferenceservice-support) and the profile projects at least one runtime. Reports the `LLMInferenceServiceConfig` projected next to each runtime of the same name. Informational: it does not gate aggregate `Ready`, and a failure leaves the ServingRuntime projection untouched.
+
+| Status | Reason | Description |
+|---|---|---|
+| `True` | `LLMInferenceServiceConfigProjected` | The configs are projected |
+| `False` | `LLMInferenceServiceConfigProjectionFailed` | The config cannot be rendered, for example because the profile's first model source has no URI scheme |
+| `False` | `ApplyFailed` | KServe rejected the apply, typically because the LLMInferenceService controller's webhook is unavailable. Retried every 30 seconds; emits a warning event |
+
 ## AIMProfileCache conditions
+
+### ProfileReady
+
+Reports the referenced `AIMProfile` or `AIMClusterProfile`. A profile that no node fits does not gate aggregate `Ready`, so a service whose `spec.resources` fit a node can still deploy it and mount the cache. Every other not-ready profile keeps the cache from becoming `Ready`.
+
+| Status | Reason | Description |
+|---|---|---|
+| `True` | the profile's reason | The profile is `Ready` |
+| `False` | `HardwareNotAvailable` | No node matches the profile's accelerator labels and resources. The cache is `Ready` once its artifacts are; a `Warning` event is emitted when this appears |
+| `False` | `ReferenceNotFound` | The profile does not exist; the cache is `Failed` |
+| `False` | the profile's reason | The profile is not ready for another reason; the cache is not `Ready` |
 
 ### ArtifactsReady
 
@@ -317,6 +468,16 @@ Appears only when AIM Engine cannot list the profiles needed to elect a model-sl
 | `True` | `AllCachesReady` | All artifacts downloaded |
 | `False` | `Creating` | Creating artifact resources |
 | `False` | `CachesNotReady` | Some artifacts not ready |
+
+### ArtifactsReplacing
+
+Appears when an artifact the cache serves no longer matches its model source, typically after the source's `downloadFilter` changed. It does not gate aggregate `Ready`: the served artifact stays in `status.artifacts` until its replacement is `Ready`. See [Replacing an artifact](../concepts/caching.md#replacing-an-artifact).
+
+| Status | Reason | Description |
+|---|---|---|
+| `True` | `ReplacingArtifacts` | The replacement artifact is being created or downloaded; the message names both artifacts |
+| `True` | `ReplacementFailed` | The replacement failed or its download stalled (`Degraded`); the cache keeps serving the old artifact and the message carries the error |
+| `False` | `ArtifactsReplaced` | The cache switched to a `Ready` replacement; an event names the old and new artifacts |
 
 ## AIMArtifact conditions
 
@@ -330,26 +491,9 @@ Appears only when AIM Engine cannot list the profiles needed to elect a model-sl
 | `False` | `RetryBackoff` | Waiting before retrying a failed download |
 | `False` | `Failed` | Terminal failure |
 
-## v1alpha1 conditions
-
-Legacy v1alpha1 controllers (template-based AIMService, AIMServiceTemplate, AIMTemplateCache) still emit their own condition catalog during the deprecation window. See [Legacy Conditions](../legacy/conditions-v1alpha1.md) for the full reference.
-
-### v1alpha1 AIMService (template path)
-
-When an AIMService uses `spec.template` (v1alpha1) the controller emits `TemplateReady` and `CacheReady` instead of `ProfileReady` and `ProfileCacheReady`:
-
-| Condition | Reasons |
-|---|---|
-| `TemplateReady` | `Resolved`, `TemplateNotFound`, `TemplateNotReady`, `TemplateSelectionAmbiguous` |
-| `CacheReady` | `CacheReady`, `CacheCreating`, `CacheNotReady`, `CacheFailed`, `CacheLost` |
-
-### v1alpha1 AIMModel (template-emitting path)
-
-When an AIMModel still emits `AIMServiceTemplate` resources, its `Ready` rollup uses the v1alpha1 reason catalog (`AllTemplatesReady`, `SomeTemplatesReady`, etc.). See the legacy reference for the full list.
-
 ## Condition polarity
 
-Readiness and health conditions follow positive polarity — `status: True` means healthy. `MigrationRequired` is the explicit non-health exception: `True` means administrator action is still required, and it never gates readiness. When building dashboards or alerting:
+Readiness and health conditions follow positive polarity — `status: True` means healthy. `TemplateFieldsIgnored` is the explicit non-health exception: `True` means template-only fields are set, and it never gates readiness. When building dashboards or alerting:
 
 - **Green** — condition `status: True`
 - **Yellow** — condition `status: False` with reason containing `Progressing`, `Creating`, `Awaiting`, `Started`

@@ -30,7 +30,6 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/utils/ptr"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
@@ -42,62 +41,6 @@ import (
 )
 
 var errListNodesFailed = errors.New("list nodes failed")
-
-const testBaseImageRef = "ghcr.io/silogen/aim-base:0.8.5"
-
-func TestHasLegacyFields_DetectsLegacyCompatibilityFields(t *testing.T) {
-	t.Parallel()
-
-	spec := aimv1alpha1.AIMModelSpec{
-		Image:                  "quay.io/amd/aim-qwen:0.10.0",
-		RuntimeConfigRef:       aimv1alpha1.RuntimeConfigRef{Name: "fast"},
-		DefaultServiceTemplate: "default-template",
-		Discovery:              &aimv1alpha1.AIMModelDiscoveryConfig{ExtractMetadata: ptr.To(true)},
-		ModelSources: []aimv1alpha1.AIMModelSource{{
-			ModelID:   "org/model",
-			SourceURI: "hf://org/model",
-		}},
-		ImageMetadata: &aimv1alpha1.ImageMetadata{
-			Model: &aimv1alpha1.ModelMetadata{CanonicalName: "org/model"},
-		},
-	}
-
-	if !spec.HasLegacyFields() {
-		t.Fatalf("HasLegacyFields() = false, want true for spec with legacy fields populated")
-	}
-
-	nativeSpec := aimv1alpha1.AIMModelSpec{
-		Image: "quay.io/amd/aim-qwen:0.10.0",
-		ProfileCopy: &aimv1alpha1.AIMProfileSetSpec{
-			Selector: aimv1alpha1.ProfileSelector{AimId: "qwen/qwen3-32b"},
-		},
-	}
-	if nativeSpec.HasLegacyFields() {
-		t.Fatalf("HasLegacyFields() = true, want false for image+profileCopy spec")
-	}
-}
-
-func TestEnsureBaseImageBridge_PopulatesBothSides(t *testing.T) {
-	t.Parallel()
-
-	specWithBaseImageMetadata := aimv1alpha1.AIMModelSpec{
-		ImageMetadata: &aimv1alpha1.ImageMetadata{BaseImageRef: testBaseImageRef},
-	}
-	status := &aimv1alpha1.AIMModelStatus{}
-	EnsureBaseImageBridge(&specWithBaseImageMetadata, status)
-	if status.BaseImage != testBaseImageRef {
-		t.Fatalf("status.BaseImage = %q, want %q", status.BaseImage, testBaseImageRef)
-	}
-	if status.ImageMetadata == nil || status.ImageMetadata.BaseImageRef != testBaseImageRef {
-		t.Fatalf("status.ImageMetadata.BaseImageRef = %#v, want carried through", status.ImageMetadata)
-	}
-
-	statusOnly := &aimv1alpha1.AIMModelStatus{BaseImage: testBaseImageRef}
-	EnsureBaseImageBridge(&aimv1alpha1.AIMModelSpec{}, statusOnly)
-	if statusOnly.ImageMetadata == nil || statusOnly.ImageMetadata.BaseImageRef != testBaseImageRef {
-		t.Fatalf("status.ImageMetadata.BaseImageRef should mirror status.BaseImage, got %#v", statusOnly.ImageMetadata)
-	}
-}
 
 func TestBuildDesiredProfileSet_UsesDiscoveryCacheForImageBackedCopy(t *testing.T) {
 	t.Parallel()
@@ -189,7 +132,7 @@ env_vars: {}
 		}},
 	}
 
-	desired, err := buildDesiredOfficialProfiles(model, catalog, nil, nil)
+	desired, err := buildDesiredOfficialProfiles(model, catalog, aimprofile.NodeInventory{}, nil)
 	if err != nil {
 		t.Fatalf("buildDesiredOfficialProfiles() error = %v", err)
 	}
@@ -313,28 +256,37 @@ func TestBuildDesiredOfficialProfiles_PrimaryFallbackFromRecommendedDeployments(
 		},
 	}}
 
-	desired, err := buildDesiredOfficialProfiles(model, catalog, nodes, rds)
+	desired, err := buildDesiredOfficialProfiles(model, catalog, aimprofile.NodesOnly(nodes), rds)
 	if err != nil {
 		t.Fatalf("buildDesiredOfficialProfiles() error = %v", err)
 	}
-	if len(desired) != 4 {
-		t.Fatalf("len(desired) = %d, want 4", len(desired))
+	clusterModel := &aimv1alpha2.AIMClusterModel{
+		ObjectMeta: metav1.ObjectMeta{Name: "qwen", UID: "model-uid"},
+	}
+	clusterDesired, err := buildDesiredOfficialClusterModelProfiles(clusterModel, catalog, aimprofile.NodesOnly(nodes), rds)
+	if err != nil {
+		t.Fatalf("buildDesiredOfficialClusterModelProfiles() error = %v", err)
 	}
 
-	got := map[string]bool{}
-	for _, d := range desired {
-		profile := d.Object.(*aimv1alpha2.AIMProfile)
-		got[profile.Spec.ProfileId] = profile.Spec.Primary
-	}
 	want := map[string]bool{
 		"vllm-mi300x-fp16-tp1-latency":    true,
 		"vllm-mi300x-fp8-tp1-latency":     false,
 		"vllm-mi300x-fp16-tp1-throughput": false,
 		"vllm-mi300x-named-special":       true,
 	}
-	for id, wantPrimary := range want {
-		if got[id] != wantPrimary {
-			t.Errorf("profile %q: Primary = %v, want %v", id, got[id], wantPrimary)
+	for scope, desired := range map[string][]desiredProfile{"AIMModel": desired, "AIMClusterModel": clusterDesired} {
+		if len(desired) != 4 {
+			t.Fatalf("%s: len(desired) = %d, want 4", scope, len(desired))
+		}
+		got := map[string]bool{}
+		for _, d := range desired {
+			spec, _ := profileSpecCommon(d.Object)
+			got[spec.ProfileId] = spec.Primary
+		}
+		for id, wantPrimary := range want {
+			if got[id] != wantPrimary {
+				t.Errorf("%s profile %q: Primary = %v, want %v", scope, id, got[id], wantPrimary)
+			}
 		}
 	}
 }
@@ -461,7 +413,7 @@ func TestComposeState_NodeListFailurePreventsPruningManagedProfiles(t *testing.T
 			State:   &aimv1alpha1.ModelDiscoveryState{},
 			Reason:  "DiscoveryCacheValid",
 		},
-		nodes: controllerutils.FetchResult[[]corev1.Node]{Error: errListNodesFailed},
+		nodes: controllerutils.FetchResult[aimprofile.NodeInventory]{Error: errListNodesFailed},
 		existingProfiles: controllerutils.FetchResult[[]managedProfile]{Value: []managedProfile{{
 			Object: &aimv1alpha2.AIMProfile{ObjectMeta: metav1.ObjectMeta{Name: "existing", Namespace: "team-a"}},
 		}}},
@@ -497,8 +449,8 @@ func TestComposeState_ProfileInventoryFailuresBlockNativeMutation(t *testing.T) 
 			fetch: func(model *aimv1alpha2.AIMModel) ModelFetchResult {
 				return ModelFetchResult{
 					model: model,
-					nodes: controllerutils.FetchResult[[]corev1.Node]{
-						Value: []corev1.Node{testNVIDIANode()},
+					nodes: controllerutils.FetchResult[aimprofile.NodeInventory]{
+						Value: aimprofile.NodesOnly([]corev1.Node{testNVIDIANode()}),
 					},
 					existingProfiles: controllerutils.FetchResult[[]managedProfile]{
 						Value: []managedProfile{{
@@ -691,7 +643,7 @@ func TestPlanResources_DiscoveredProfilesCarryOwnerRefBranch(t *testing.T) {
 			State:   &aimv1alpha1.ModelDiscoveryState{},
 			Reason:  "DiscoveryCacheValid",
 		},
-		nodes:            controllerutils.FetchResult[[]corev1.Node]{Value: nil, Error: nil},
+		nodes:            controllerutils.FetchResult[aimprofile.NodeInventory]{},
 		existingProfiles: controllerutils.FetchResult[[]managedProfile]{Value: nil, Error: nil},
 	}
 
@@ -945,7 +897,7 @@ func TestBuildDesiredOfficialProfiles_StampsRoleAndOriginLabels(t *testing.T) {
 		}},
 	}
 
-	desired, err := buildDesiredOfficialProfiles(model, catalog, nil, nil)
+	desired, err := buildDesiredOfficialProfiles(model, catalog, aimprofile.NodeInventory{}, nil)
 	if err != nil {
 		t.Fatalf("buildDesiredOfficialProfiles() error = %v", err)
 	}
@@ -984,7 +936,7 @@ func TestBuildDesiredOfficialProfiles_BaseEntriesStampedAsBase(t *testing.T) {
 	}
 	catalog := aimprofile.DiscoveryCatalog{
 		Profiles: []aimprofile.DiscoveryCatalogItem{{
-			BaseImage:    "ghcr.io/silogen/aim-base-vllm:0.1.0",
+			BaseImage:    "ghcr.io/amdenterpriseai/aim-base-vllm:0.1.0",
 			YAMLContract: profileyaml.DefaultContract(),
 			Spec: aimv1alpha2.AIMProfileSpecCommon{
 				ProfileId: "vllm-cpu-bf16-tp1-latency",
@@ -993,7 +945,7 @@ func TestBuildDesiredOfficialProfiles_BaseEntriesStampedAsBase(t *testing.T) {
 		}},
 	}
 
-	desired, err := buildDesiredOfficialProfiles(model, catalog, nil, nil)
+	desired, err := buildDesiredOfficialProfiles(model, catalog, aimprofile.NodeInventory{}, nil)
 	if err != nil {
 		t.Fatalf("buildDesiredOfficialProfiles() error = %v", err)
 	}
@@ -1055,4 +1007,58 @@ func TestSummarizeManagedProfiles_CountsDeployableEntries(t *testing.T) {
 	if summary.Base != 0 {
 		t.Fatalf("summary.Base = %d, want 0 for deployable-only desired set", summary.Base)
 	}
+}
+
+func generatedProfileRuntimeConfig() *aimv1alpha1.AIMRuntimeConfigCommon {
+	return &aimv1alpha1.AIMRuntimeConfigCommon{
+		Model: &aimv1alpha1.AIMModelConfig{
+			ProfileGeneration: &aimv1alpha1.AIMProfileGenerationConfig{
+				Fallbacks: []aimv1alpha1.AIMProfileGenerationFallback{
+					testNVIDIAFallback("nvidia-vllm", 0),
+				},
+			},
+		},
+	}
+}
+
+func TestGetApplyOptions_PropagatesLabelsForModelWithoutModelID(t *testing.T) {
+	t.Parallel()
+
+	model := &aimv1alpha2.AIMModel{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "derived",
+			Namespace: "team-a",
+			UID:       "model-uid",
+			Labels:    map[string]string{"example.com/team": "inference"},
+		},
+		Spec: aimv1alpha1.AIMModelSpec{
+			DerivedFrom: &aimv1alpha1.AIMProfileSetSpec{
+				Selector: aimv1alpha1.ProfileSelector{AimId: "qwen/qwen3"},
+			},
+		},
+	}
+	runtimeConfig := &aimv1alpha1.AIMRuntimeConfigCommon{}
+	runtimeConfig.LabelPropagation = &aimv1alpha1.AIMRuntimeConfigLabelPropagationSpec{
+		Enabled: true,
+		Match:   []string{"example.com/team"},
+	}
+	fetch := ModelFetchResult{
+		model:         model,
+		runtimeConfig: controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]{Value: runtimeConfig},
+	}
+	reconciler := &ModelReconciler{}
+	rc := controllerutils.ReconcileContext[*aimv1alpha2.AIMModel]{Object: model}
+	obs := reconciler.ComposeState(context.Background(), rc, fetch)
+	plan := reconciler.PlanResources(context.Background(), rc, obs)
+	controllerutils.PropagateLabelsForResult(model, &plan, reconciler.GetApplyOptions(obs).LabelPropagation)
+
+	for _, obj := range plan.GetToApply() {
+		if profileSet, ok := obj.(*aimv1alpha2.AIMProfileSet); ok {
+			if got := profileSet.Labels["example.com/team"]; got != "inference" {
+				t.Fatalf("child AIMProfileSet label example.com/team = %q, want inference", got)
+			}
+			return
+		}
+	}
+	t.Fatalf("plan has no child AIMProfileSet: %#v", plan.GetToApply())
 }

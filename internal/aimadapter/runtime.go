@@ -38,6 +38,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
+	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 )
 
@@ -251,7 +252,7 @@ func podReady(pod *corev1.Pod) bool {
 // ShouldObserveRuntime reports whether status has reached a disk-side state
 // that the runtime can meaningfully confirm. The reconcile that first records
 // Downloaded is followed by either the status watch or the scheduled poll.
-func ShouldObserveRuntime(service *aimv1alpha1.AIMService) bool {
+func ShouldObserveRuntime(service *aimv1alpha2.AIMService) bool {
 	for _, adapter := range service.Status.Adapters {
 		if adapter.State == aimv1alpha1.AdapterStateDownloaded ||
 			adapter.State == aimv1alpha1.AdapterStateLoaded {
@@ -265,7 +266,7 @@ func ShouldObserveRuntime(service *aimv1alpha1.AIMService) bool {
 // staged. Pod and Job watches drive earlier convergence. A deterministic jitter
 // spreads services across an 11-second window without introducing test
 // nondeterminism or mutable random state.
-func RuntimePollRequeueAfter(service *aimv1alpha1.AIMService, state State) time.Duration {
+func RuntimePollRequeueAfter(service *aimv1alpha2.AIMService, state State) time.Duration {
 	hasDownloadedAdapter := false
 	for _, adapter := range state.Adapters {
 		if adapter.State == aimv1alpha1.AdapterStateDownloaded {

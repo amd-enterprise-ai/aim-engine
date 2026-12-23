@@ -1,19 +1,14 @@
 # Image URL to use all building/pushing image targets
 TAG ?= $(shell git describe --tags --abbrev=0 2>/dev/null || echo "latest")
-GIT_ORG ?= $(shell git remote get-url origin 2>/dev/null | sed -n 's|.*github\.com[:/]\([^/]*\)/.*|\1|p')
-# Default operator image repo for local-dev builds. Fork-aware: silogen pushes
-# to docker.io/silogenai (private), everyone else (notably amd-enterprise-ai)
-# uses the public docker.io/amdenterpriseai mirror. CI always overrides via IMG.
-ifeq ($(GIT_ORG),silogen)
+# Push destinations (IMG_REPO, CHART_OCI_OWNER) default to the private
+# docker.io/silogenai org so a manual push can never reach the public
+# docker.io/amdenterpriseai mirror, which only promotion may populate. CI always
+# passes its destinations explicitly.
 IMG_REPO ?= docker.io/silogenai/aim-engine
-else
-IMG_REPO ?= docker.io/amdenterpriseai/aim-engine
-endif
 IMG ?= $(IMG_REPO):$(TAG)
-# Default to the public docker.io/amdenterpriseai mirror so non-CI builds
-# (and the amd-enterprise-ai public release flow) produce a binary whose
-# compiled-in artifact-downloader default is publicly pullable. Silogen-private
-# CI overrides this to docker.io/silogenai/aim-artifact-downloader at build time.
+# Not a push destination: compile-release relies on this public default so the
+# released binary's compiled-in downloader is pullable once promoted.
+# publish-main overrides it to the private silogenai downloader.
 ARTIFACT_DOWNLOADER_IMG ?= docker.io/amdenterpriseai/aim-artifact-downloader:$(TAG)
 LDFLAGS ?= -X 'github.com/amd-enterprise-ai/aim-engine/api/v1alpha1.DefaultDownloadImage=$(ARTIFACT_DOWNLOADER_IMG)'
 
@@ -52,7 +47,7 @@ NVIDIA_DEVICE_PLUGIN_VERSION ?= 0.19.3
 
 # --- ttl.sh ephemeral-registry fallback for external GPU clusters ------------
 # AIMModel discovery reads a model image's OCI labels *inside the operator* via
-# go-containerregistry remote.Get (see internal/v1alpha1/aimmodel/inspector.go).
+# go-containerregistry remote.Get (see internal/imagemetadata/inspector.go).
 # `kind load` only satisfies kubelet pod pulls, NOT that in-operator registry
 # read, so discovery against a not-yet-public ref (e.g. the new
 # docker.io/amdenterpriseai mirror before it's published) fails with
@@ -64,7 +59,7 @@ NVIDIA_DEVICE_PLUGIN_VERSION ?= 0.19.3
 # expanded (=) so the find/hash only runs when a ttl target is invoked.
 #
 # The TAG is preserved per fixture: the operator derives
-# AIMProfile/AIMServiceTemplate .status.version from the image tag (see image
+# AIMProfile .status.version from the image tag (see image
 # discovery), and some fixtures assert version == their tag (e.g. 0.2.0).
 # Fixtures may reference multiple tags (e.g. 0.2.0 and 0.2.1) because aim-dummy
 # is backwards- but not always forward-compatible: tests written against an
@@ -85,25 +80,15 @@ CHART_NAME ?= aim-engine-chart
 CRDS_CHART_NAME ?= aim-engine-crds-chart
 CHART_VERSION ?= $(shell git describe --tags --abbrev=0 2>/dev/null | sed 's/^v//' || echo "0.1.0")
 APP_VERSION ?= $(TAG)
-# Image baked into the packaged chart's values.yaml. CI always overrides via
-# CHART_IMAGE_REPO. For local-dev runs of `make helm-package`, silogen builds
-# reference docker.io/silogenai (the private dev mirror); everything else
-# (notably the amd-enterprise-ai official fork) references the public
-# docker.io/amdenterpriseai org that end users actually pull from.
-ifeq ($(GIT_ORG),silogen)
-CHART_IMAGE_REPO ?= docker.io/silogenai/aim-engine
-else
-CHART_IMAGE_REPO ?= docker.io/amdenterpriseai/aim-engine
-endif
+# Image baked into the packaged chart's values.yaml; defaults to IMG_REPO so a
+# locally pushed chart references the locally pushed image. CI always
+# overrides via CHART_IMAGE_REPO.
+CHART_IMAGE_REPO ?= $(IMG_REPO)
 CHART_IMAGE_TAG  ?= $(TAG)
-# OCI registry receiving the packaged Helm + CRDs charts. Same fork-aware
-# split as CHART_IMAGE_REPO; CI overrides via CHART_OCI_REPO env.
+# OCI registry receiving the packaged Helm + CRDs charts. CI overrides via
+# CHART_OCI_REPO.
 CHART_OCI_REGISTRY ?= registry-1.docker.io
-ifeq ($(GIT_ORG),silogen)
 CHART_OCI_OWNER ?= silogenai
-else
-CHART_OCI_OWNER ?= amdenterpriseai
-endif
 CHART_OCI_REPO ?= oci://$(CHART_OCI_REGISTRY)/$(CHART_OCI_OWNER)
 
 # Cluster environment configuration
@@ -175,17 +160,29 @@ vet: ## Run go vet against code.
 	go vet ./...
 
 .PHONY: test
-test: manifests generate fmt vet test-artifact-downloader ## Run tests.
-	go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
+test: manifests generate fmt vet test-artifact-downloader test-upgrade-preflight ## Run tests.
+	KUBEBUILDER_ASSETS="$$($(MAKE) -s envtest)" go test $$(go list ./... | grep -v /e2e) -coverprofile cover.out
 
-.PHONY: test-bridge-contract
-test-bridge-contract: ## Verify the minimal v1alpha1 bridge contract.
-	go test ./internal/bridgecontract -run '^TestBridgeContract$$' -count=1
+# Kubernetes version of the envtest control plane (kube-apiserver, etcd) that
+# the operator-start test in cmd/ runs against.
+ENVTEST_K8S_VERSION ?= 1.34.1
+
+.PHONY: envtest
+envtest: ## Download the envtest control plane if needed and print its path (the KUBEBUILDER_ASSETS value).
+	@setup-envtest use $(ENVTEST_K8S_VERSION) -p path
+
+.PHONY: test-rbac-contract
+test-rbac-contract: ## Verify the generated operator ClusterRole stays least-privilege.
+	go test ./internal/rbaccontract -run '^TestRBACContract$$' -count=1
 
 .PHONY: test-artifact-downloader
 test-artifact-downloader: ## Run dependency-free artifact-downloader script tests.
 	PYTHONPATH=images/artifact-downloader python3 -m unittest discover \
 		-s images/artifact-downloader/tests -p 'test_combine_ca.py'
+
+.PHONY: test-upgrade-preflight
+test-upgrade-preflight: ## Run the upgrade preflight script tests against a fake kubectl.
+	python3 -B hack/test_upgrade_preflight.py
 
 # TODO(user): To use a different vendor for e2e tests, modify the setup under 'tests/e2e'.
 # The default setup assumes Kind is pre-installed and builds/loads the Manager Docker image locally.
@@ -211,6 +208,41 @@ setup-test-e2e: ## Set up a Kind cluster for e2e tests if it does not exist
 install-nvidia-dependencies: ## Install the NVIDIA device plugin and its bundled NFD.
 	NVIDIA_DEVICE_PLUGIN_VERSION=$(NVIDIA_DEVICE_PLUGIN_VERSION) \
 		helmfile sync -f hack/nvidia/helmfile.yaml.gotmpl
+
+# Fake AMD GPU nodes run by KWOK, for the KWOK e2e lane. See
+# docs/docs/contributing/testing.md#fake-gpu-nodes-kwok.
+FAKE_GPU_FLEET ?= hack/fakegpu/fleet.yaml
+FAKE_GPU_SELECTOR := aim.eai.amd.com/fake-gpu=true
+# These targets add nodes to (or remove them from) the current cluster, which
+# would disrupt a shared GPU cluster, so they run only against kind-* contexts
+# unless FAKE_GPU_CONTEXT names the current context.
+FAKE_GPU_CONTEXT ?=
+
+.PHONY: fake-gpu-check-context
+fake-gpu-check-context:
+	@case "$(CURRENT_CONTEXT)" in \
+		"") echo "No current kubectl context." >&2; exit 1 ;; \
+		kind-*|"$(FAKE_GPU_CONTEXT)") ;; \
+		*) echo "Refusing to change cluster '$(CURRENT_CONTEXT)': it is not a kind cluster." >&2; \
+		   echo "Switch to a kind context, or set FAKE_GPU_CONTEXT=$(CURRENT_CONTEXT) to use this one." >&2; \
+		   exit 1 ;; \
+	esac
+
+.PHONY: kwok-install
+kwok-install: fake-gpu-check-context ## Install the KWOK controller, which runs the fake GPU nodes.
+	hack/kwok/install.sh
+
+.PHONY: fake-gpu-fleet
+fake-gpu-fleet: fake-gpu-check-context ## (Re)create the fake GPU nodes of FAKE_GPU_FLEET on the current cluster; needs `make kwok-install`.
+	kubectl delete nodes,resourceslices -l $(FAKE_GPU_SELECTOR) --ignore-not-found
+	@kubectl get deviceclass gpu.amd.com >/dev/null 2>&1 || \
+		go run ./hack/fakegpu -device-class | kubectl create -f -
+	go run ./hack/fakegpu -f $(FAKE_GPU_FLEET) | kubectl create -f -
+	kubectl wait --for=condition=Ready nodes -l $(FAKE_GPU_SELECTOR) --timeout=120s
+
+.PHONY: fake-gpu-fleet-delete
+fake-gpu-fleet-delete: fake-gpu-check-context ## Delete the fake GPU nodes, their ResourceSlices, and the DeviceClass if fake-gpu-fleet created it.
+	kubectl delete nodes,resourceslices,deviceclasses -l $(FAKE_GPU_SELECTOR) --ignore-not-found
 
 .PHONY: kind-create
 kind-create: manifests ## Create kind cluster with all dependencies for local development.
@@ -345,7 +377,7 @@ CHAINSAW_DEBUG_DIR := .tmp/chainsaw-debug
 CHAINSAW_CONFIG_DIR := tests/chainsaw/config
 
 # needs-secret tags tests with environmental credential prerequisites
-# (HF token, Docker Hub pull secret for docker.io/silogenai, etc.)
+# (HF token, Docker Hub pull secret for private AIM images, etc.)
 # that aren't universally provisioned. Excluded from the default selectors;
 # opt in through a dedicated target or by overriding the selector.
 CHAINSAW_NEEDS_SECRET_EXCLUDE := needs-secret notin (hf_token,dockerhub_pull_secret)
@@ -363,6 +395,20 @@ CHAINSAW_PROJECTION_MODE_EXCLUDE := reduced-mode
 # operator replacement. They are run explicitly by test-upgrade.yml and must
 # not be discovered as independent tests by the regular Chainsaw lanes.
 CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE := upgrade-workflow
+
+# Tests against the fake GPU nodes (requires=kwok) need KWOK and the fleet
+# (make kwok-install fake-gpu-fleet). The fleet adds GPU-labelled nodes that
+# would change other tests' node counts, so these run only in their own lane,
+# `make test-chainsaw-kwok`, and are excluded from every other selector.
+CHAINSAW_KWOK_EXCLUDE := kwok
+CHAINSAW_KWOK_DIR := tests/e2e/kwok
+
+# Tests on real AMD GPUs allocated through DRA (requires=gpu-amd-dra) need nodes
+# running the AMD GPU DRA driver, which most GPU clusters don't have. They run
+# only in their own lane, `make test-chainsaw-dra`, and are excluded from every
+# other selector.
+CHAINSAW_DRA_EXCLUDE := gpu-amd-dra
+CHAINSAW_DRA_DIR := tests/e2e/dra-gpu
 
 # The mode-gated projection tests all live under one tree. The
 # `test-chainsaw-projection-mode` target below is the inverse entry point of the
@@ -383,25 +429,25 @@ CHAINSAW_PROJECTION_MODE_DIR := tests/e2e/v1alpha2/runtime-projection
 # longhorn storage and NFD-gated tests. Expensive / operator-gated
 # tests (e.g. multi-hundred-GiB live model downloads) gate themselves via one of
 # these `requires` values rather than a separate tier axis.
-CHAINSAW_SELECTOR_KIND := requires notin (gpu,gpu-amd,gpu-nvidia,longhorn,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE)),$(CHAINSAW_NEEDS_SECRET_EXCLUDE)
+CHAINSAW_SELECTOR_KIND := requires notin (gpu,gpu-amd,gpu-nvidia,longhorn,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE),$(CHAINSAW_DRA_EXCLUDE)),$(CHAINSAW_NEEDS_SECRET_EXCLUDE)
 
 # AMD GPU environment: runs AMD GPU tests (gpu, gpu-amd) end-to-end. Excludes
 # Kind-only tests (mocked node labels), NVIDIA-only tests, and NFD-gated
 # tests. Run an excluded test explicitly by invoking chainsaw directly against
 # its dir without a selector.
-CHAINSAW_SELECTOR_GPU := requires notin (kind,gpu-nvidia,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE)),$(CHAINSAW_NEEDS_SECRET_EXCLUDE)
+CHAINSAW_SELECTOR_GPU := requires notin (kind,gpu-nvidia,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE),$(CHAINSAW_DRA_EXCLUDE)),$(CHAINSAW_NEEDS_SECRET_EXCLUDE)
 
 # NVIDIA GPU environment: runs only NVIDIA GPU tests (gpu-nvidia). Excludes
 # Kind-only tests and the AMD GPU values (bare gpu is AMD-built today), plus
 # NFD-gated tests.
-CHAINSAW_SELECTOR_NVIDIA := requires notin (kind,gpu,gpu-amd,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE)),$(CHAINSAW_NEEDS_SECRET_EXCLUDE)
+CHAINSAW_SELECTOR_NVIDIA := requires notin (kind,gpu,gpu-amd,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE),$(CHAINSAW_DRA_EXCLUDE)),$(CHAINSAW_NEEDS_SECRET_EXCLUDE)
 
 # Dedicated authenticated lane for tests whose model/size makes a token a hard
 # prerequisite. Normal trusted suites also receive HF_TOKEN and exercise all
 # other hf-access=live tests.
-CHAINSAW_HF_SELECTOR_KIND := needs-secret in (hf_token),requires notin (gpu,gpu-amd,gpu-nvidia,longhorn,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE))
-CHAINSAW_HF_SELECTOR_GPU := needs-secret in (hf_token),requires notin (kind,gpu-nvidia,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE))
-CHAINSAW_HF_SELECTOR_NVIDIA := needs-secret in (hf_token),requires notin (kind,gpu,gpu-amd,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE))
+CHAINSAW_HF_SELECTOR_KIND := needs-secret in (hf_token),requires notin (gpu,gpu-amd,gpu-nvidia,longhorn,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE),$(CHAINSAW_DRA_EXCLUDE))
+CHAINSAW_HF_SELECTOR_GPU := needs-secret in (hf_token),requires notin (kind,gpu-nvidia,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE),$(CHAINSAW_DRA_EXCLUDE))
+CHAINSAW_HF_SELECTOR_NVIDIA := needs-secret in (hf_token),requires notin (kind,gpu,gpu-amd,nfd,$(CHAINSAW_PROJECTION_MODE_EXCLUDE),$(CHAINSAW_UPGRADE_WORKFLOW_EXCLUDE),$(CHAINSAW_KWOK_EXCLUDE),$(CHAINSAW_DRA_EXCLUDE))
 
 # Select appropriate config based on ENV and CI detection
 # CI is detected via CI env var (set by GitHub Actions, GitLab CI, etc.)
@@ -460,6 +506,18 @@ test-chainsaw-projection-mode: ## Run ONLY the mode-gated projection tests (MODE
 		CHAINSAW_TEST_DIR=$(CHAINSAW_PROJECTION_MODE_DIR) \
 		CHAINSAW_ENV_SELECTOR="--selector \"requires in ($$gate)\""
 
+.PHONY: test-chainsaw-kwok
+test-chainsaw-kwok: ## Run ONLY the fake GPU node tests (requires=kwok) against the current cluster. Run `make kwok-install fake-gpu-fleet` first and `make fake-gpu-fleet-delete` afterwards.
+	$(MAKE) test-chainsaw \
+		CHAINSAW_TEST_DIR=$(CHAINSAW_KWOK_DIR) \
+		CHAINSAW_ENV_SELECTOR="--selector \"requires in ($(CHAINSAW_KWOK_EXCLUDE))\""
+
+.PHONY: test-chainsaw-dra
+test-chainsaw-dra: ## Run ONLY the real-GPU DRA tests (requires=gpu-amd-dra) against the current cluster, which needs nodes running the AMD GPU DRA driver and the AcceleratorDetector.
+	$(MAKE) test-chainsaw ENV=gpu \
+		CHAINSAW_TEST_DIR=$(CHAINSAW_DRA_DIR) \
+		CHAINSAW_ENV_SELECTOR="--selector \"requires in ($(CHAINSAW_DRA_EXCLUDE))\""
+
 .PHONY: test-chainsaw-kind-zot
 test-chainsaw-kind-zot: aim-dummy-zot-push ## Run Kind e2e against the ephemeral in-cluster Zot registry.
 	@set -euo pipefail; \
@@ -471,13 +529,6 @@ test-chainsaw-kind-zot: aim-dummy-zot-push ## Run Kind e2e against the ephemeral
 	matches=$$(grep -rlF "docker.io/amdenterpriseai/aim-dummy:" "$$zot_dir" || true); \
 	if [ -z "$$matches" ]; then echo "ERROR: no fixtures under $$zot_dir reference docker.io/amdenterpriseai/aim-dummy:"; exit 1; fi; \
 	echo "$$matches" | xargs sed -i "s|docker.io/amdenterpriseai/aim-dummy:|$(ZOT_AIM_DUMMY_REPO):|g"; \
-	: "Derivation tests assert an aim-base ref rebased onto the source image's registry."; \
-	: "Do not rewrite image-discovery-happy-path: status.baseImage is the literal"; \
-	: "AIM_BASE_IMAGE_REF baked into aim-dummy, not a derived registry reference."; \
-	base_matches=$$(grep -rlF "docker.io/amdenterpriseai/aim-base:" "$$zot_dir" | grep -vE '/image-discovery-happy-path/' || true); \
-	if [ -n "$$base_matches" ]; then \
-		echo "$$base_matches" | xargs sed -i "s|docker.io/amdenterpriseai/aim-base:|$(ZOT_CLUSTER_REGISTRY)/aim-base:|g"; \
-	fi; \
 	$(MAKE) test-chainsaw ENV=kind CHAINSAW_TEST_DIR="$$zot_dir"
 
 .PHONY: aim-dummy-ttl-push
@@ -515,17 +566,6 @@ test-chainsaw-gpu-ttl: aim-dummy-ttl-push ## Run GPU e2e against an ephemeral tt
 	matches=$$(grep -rlF "docker.io/amdenterpriseai/aim-dummy:" "$$ttl_dir" || true); \
 	if [ -z "$$matches" ]; then echo "ERROR: no fixtures under $$ttl_dir reference docker.io/amdenterpriseai/aim-dummy:"; exit 1; fi; \
 	echo "$$matches" | xargs sed -i "s|docker.io/amdenterpriseai/aim-dummy:|$(TTL_AIM_DUMMY_REPO):|g"; \
-	: "Cascade: derivation tests assert a derived image that RebaseRegistry grafts"; \
-	: "onto the *source* image's registry+org. With the ttl source ref the prefix"; \
-	: "collapses to '$(TTL_REGISTRY)', so rewrite the docker.io/amdenterpriseai aim-base"; \
-	: "assertions to match (tag preserved). No-op for the real docker.io ref."; \
-	: "EXCLUDE image-discovery-happy-path: its status.baseImage is the literal"; \
-	: "AIM_BASE_IMAGE_REF env baked into aim-dummy (NOT rebased), so it stays"; \
-	: "docker.io/amdenterpriseai/aim-base:dummy regardless of the source registry."; \
-	base_matches=$$(grep -rlF "docker.io/amdenterpriseai/aim-base:" "$$ttl_dir" | grep -vE '/image-discovery-happy-path(-ttl)?/' || true); \
-	if [ -n "$$base_matches" ]; then \
-		echo "$$base_matches" | xargs sed -i "s|docker.io/amdenterpriseai/aim-base:|$(TTL_REGISTRY)/aim-base:|g"; \
-	fi; \
 	$(MAKE) test-chainsaw ENV=gpu CHAINSAW_TEST_DIR="$$ttl_dir"
 
 # Focus test configuration - per-branch local config
@@ -631,6 +671,26 @@ vcluster-connect: ## Connect to personal vcluster and switch context.
 env-info: ## Show current environment configuration (derived from kubectl context).
 	@echo "Context: $(CURRENT_CONTEXT)"
 	@echo "ENV:     $(ENV) (kind-* contexts -> kind, otherwise -> gpu; ENV=nvidia is explicit)"
+
+##@ Security
+
+# Both scans report critical vulnerabilities only and don't fail on them.
+# SCAN_FAIL_ON_CRITICAL=1 makes a critical finding fail the target.
+SCAN_FAIL_ON_CRITICAL ?= 0
+SCAN_IMG ?= $(IMG)
+
+.PHONY: scan-deps
+scan-deps: ## Report critical vulnerabilities in go.mod and requirements files (OSV-Scanner).
+	SCAN_FAIL_ON_CRITICAL=$(SCAN_FAIL_ON_CRITICAL) hack/scan-dependencies.py
+
+.PHONY: test-scan-dependencies
+test-scan-dependencies: ## Run the dependency scan report-filter tests.
+	python3 -B hack/test_scan_dependencies.py
+
+.PHONY: scan-image
+scan-image: ## Report critical vulnerabilities in a built image (Trivy): make scan-image SCAN_IMG=<image>.
+	trivy image --scanners vuln --severity CRITICAL --no-progress \
+		--exit-code $(SCAN_FAIL_ON_CRITICAL) $(SCAN_IMG)
 
 ##@ Build
 

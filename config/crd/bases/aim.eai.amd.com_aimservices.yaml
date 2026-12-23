@@ -75,6 +75,21 @@ spec:
               Binds a canonical model to an AIMServiceTemplate and configures replicas,
               caching behavior, and optional overrides.
             properties:
+              acceleratorAllocation:
+                description: |-
+                  AcceleratorAllocation selects how inference pods request GPUs: as
+                  device-plugin resources such as amd.com/gpu, or through Dynamic Resource
+                  Allocation (DRA). Services served as an LLMInferenceService use the
+                  device plugin.
+                properties:
+                  mode:
+                    description: Mode is Auto (the default), DRA or DevicePlugin.
+                    enum:
+                    - Auto
+                    - DRA
+                    - DevicePlugin
+                    type: string
+                type: object
               adapterMode:
                 default: static
                 description: |-
@@ -204,8 +219,8 @@ spec:
                                   type: string
                                 metricNames:
                                   description: |-
-                                    MetricNames specifies which metrics to collect from pods and send to ServerAddress.
-                                    Example: ["vllm:num_requests_running"]
+                                    MetricNames lists the scraped pod metrics that the collector sidecar
+                                    forwards to the KEDA OpenTelemetry scaler.
                                   items:
                                     type: string
                                   type: array
@@ -223,8 +238,10 @@ spec:
                                   type: string
                                 serverAddress:
                                   description: |-
-                                    ServerAddress specifies the address of the metrics backend server.
-                                    If not specified, defaults to "keda-otel-scaler.keda.svc:4317" for OpenTelemetry backend.
+                                    ServerAddress overrides the gRPC address (host:port) of the KEDA OpenTelemetry
+                                    scaler that the ScaledObject trigger for this metric queries.
+                                    If not specified, AIM Engine uses its configured scaler address, by default
+                                    "keda-otel-scaler.keda.svc:4318".
                                   type: string
                               type: object
                               x-kubernetes-validations:
@@ -345,7 +362,9 @@ spec:
                               description: Selects a key of a ConfigMap.
                               properties:
                                 key:
-                                  description: The key to select.
+                                  description: |-
+                                    The key to select from the ConfigMap's Data field.
+                                    Keys in the BinaryData field are not currently propagated to container env vars.
                                   type: string
                                 name:
                                   default: ""
@@ -485,9 +504,9 @@ spec:
                   rule: self.mode == oldSelf.mode
               env:
                 description: |-
-                  Env specifies environment variables for inference containers.
-                  When set on AIMService, these take highest precedence in the merge hierarchy.
-                  When set on RuntimeConfig, these provide namespace/cluster-level defaults.
+                  Env specifies environment variables for inference containers. On an
+                  AIMService they apply to that service; on a runtime config they set
+                  namespace or cluster defaults. Download Jobs don't read this field.
                 items:
                   description: EnvVar represents an environment variable present in
                     a Container.
@@ -512,7 +531,9 @@ spec:
                           description: Selects a key of a ConfigMap.
                           properties:
                             key:
-                              description: The key to select.
+                              description: |-
+                                The key to select from the ConfigMap's Data field.
+                                Keys in the BinaryData field are not currently propagated to container env vars.
                               type: string
                             name:
                               default: ""
@@ -655,6 +676,42 @@ spec:
                   type: object
                   x-kubernetes-map-type: atomic
                 type: array
+              llmInferenceService:
+                description: |-
+                  LLMInferenceService configures the KServe LLMInferenceService that serves
+                  the service. Only valid with spec.servingAPI=LLMInferenceService.
+                properties:
+                  baseRefs:
+                    description: |-
+                      BaseRefs lists additional KServe LLMInferenceServiceConfigs to merge into
+                      the LLMInferenceService after the resolved profile's projected config.
+                      Later entries override earlier ones, and they may override any profile
+                      field.
+                    items:
+                      description: |-
+                        AIMLLMInferenceServiceConfigReference names a KServe
+                        LLMInferenceServiceConfig.
+                      properties:
+                        name:
+                          description: |-
+                            Name of the LLMInferenceServiceConfig. The aim- prefix is reserved for
+                            configs AIM Engine projects from profiles.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                          x-kubernetes-validations:
+                          - message: baseRefs names must not use the reserved aim-
+                              prefix
+                            rule: '!self.startsWith(''aim-'')'
+                      required:
+                      - name
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                type: object
               maxReplicas:
                 description: |-
                   MaxReplicas specifies the maximum number of replicas for autoscaling.
@@ -684,7 +741,7 @@ spec:
                         description: |-
                           BaseImage is the container image URI for the AIM base image.
                           This will be used as the image for the auto-created AIMModel.
-                          Example: `ghcr.io/silogen/aim-base:0.7.0`
+                          Example: `docker.io/amdenterpriseai/aim-base:0.7.0`
                         type: string
                       hardware:
                         description: |-
@@ -769,6 +826,30 @@ spec:
                             AIMModelSource describes a model artifact that must be downloaded for inference.
                             Discovery extracts these from the container's configuration to enable caching and validation.
                           properties:
+                            downloadFilter:
+                              description: |-
+                                DownloadFilter declares which files of this source to download, overriding the
+                                runtime config filter and the hf:// subdirectory-exclude default.
+                                An empty object downloads every file.
+                              properties:
+                                exclude:
+                                  description: |-
+                                    Exclude specifies glob patterns for files to skip.
+                                    Files matching any exclude pattern are removed after include filtering.
+                                    Patterns use fnmatch syntax (e.g., ["*/*", "*.bin"]).
+                                  items:
+                                    type: string
+                                  type: array
+                                include:
+                                  description: |-
+                                    Include specifies glob patterns for files to download.
+                                    Only files matching at least one pattern are considered.
+                                    If empty, all files pass the include check.
+                                    Patterns use fnmatch syntax (e.g., ["*.safetensors", "config.json"]).
+                                  items:
+                                    type: string
+                                  type: array
+                              type: object
                             env:
                               description: |-
                                 Env specifies per-source credential overrides.
@@ -798,7 +879,9 @@ spec:
                                         description: Selects a key of a ConfigMap.
                                         properties:
                                           key:
-                                            description: The key to select.
+                                            description: |-
+                                              The key to select from the ConfigMap's Data field.
+                                              Keys in the BinaryData field are not currently propagated to container env vars.
                                             type: string
                                           name:
                                             default: ""
@@ -995,7 +1078,7 @@ spec:
                       Image specifies a container image URI directly.
                       The controller searches for an existing model with this image, or creates one if none exists.
                       Auto-created models are namespace-scoped and can be reused by other services.
-                      Example: `ghcr.
+                      Example: `docker.
                     type: string
                   name:
                     description: |-
@@ -1008,7 +1091,8 @@ spec:
                 - message: exactly one of name, image, or custom must be specified
                   rule: '(has(self.name) ? 1 : 0) + (has(self.image) ? 1 : 0) + (has(self.custom)
                     ? 1 : 0) == 1'
-                - message: model selection is immutable after creation
+                - message: spec.model can't be edited in place; to change the model,
+                    remove spec.model and set spec.profile in the same update
                   rule: self == oldSelf
               overrides:
                 description: |-
@@ -1137,6 +1221,233 @@ spec:
                     - message: precision is immutable
                       rule: self == oldSelf
                 type: object
+              podMetricsCollector:
+                description: |-
+                  PodMetricsCollector configures the metrics collector sidecar of services
+                  that autoscale on spec.autoScaling.metrics. An AIMService's value
+                  overrides the runtime config's, and a namespace config's overrides the
+                  cluster's.
+                properties:
+                  provider:
+                    description: |-
+                      Provider selects who creates the OpenTelemetryCollector of an autoscaled
+                      InferenceService predictor.
+                    enum:
+                    - KServe
+                    - AIMEngine
+                    type: string
+                type: object
+              podSecurityContext:
+                description: |-
+                  PodSecurityContext for inference pods. An AIMService's value replaces
+                  the runtime config's, and a namespace config's replaces the cluster's.
+                  A set value, also {}, replaces the inherited one as a whole.
+                properties:
+                  appArmorProfile:
+                    description: |-
+                      appArmorProfile is the AppArmor options to use by the containers in this pod.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    properties:
+                      localhostProfile:
+                        description: |-
+                          localhostProfile indicates a profile loaded on the node that should be used.
+                          The profile must be preconfigured on the node to work.
+                          Must match the loaded name of the profile.
+                          Must be set if and only if type is "Localhost".
+                        type: string
+                      type:
+                        description: |-
+                          type indicates which kind of AppArmor profile will be applied.
+                          Valid options are:
+                            Localhost - a profile pre-loaded on the node.
+                            RuntimeDefault - the container runtime's default profile.
+                            Unconfined - no AppArmor enforcement.
+                        type: string
+                    required:
+                    - type
+                    type: object
+                  fsGroup:
+                    description: |-
+                      A special supplemental group that applies to all containers in a pod.
+                      Some volume types allow the Kubelet to change the ownership of that volume
+                      to be owned by the pod:
+
+                      1. The owning GID will be the FSGroup
+                      2.
+                    format: int64
+                    type: integer
+                  fsGroupChangePolicy:
+                    description: |-
+                      fsGroupChangePolicy defines behavior of changing ownership and permission of the volume
+                      before being exposed inside Pod. This field will only apply to
+                      volume types which support fsGroup based ownership(and permissions).
+                    type: string
+                  runAsGroup:
+                    description: |-
+                      The GID to run the entrypoint of the container process.
+                      Uses runtime default if unset.
+                      May also be set in SecurityContext.
+                    format: int64
+                    type: integer
+                  runAsNonRoot:
+                    description: |-
+                      Indicates that the container must run as a non-root user.
+                      If true, the Kubelet will validate the image at runtime to ensure that it
+                      does not run as UID 0 (root) and fail to start the container if it does.
+                    type: boolean
+                  runAsUser:
+                    description: |-
+                      The UID to run the entrypoint of the container process.
+                      Defaults to user specified in image metadata if unspecified.
+                      May also be set in SecurityContext.
+                    format: int64
+                    type: integer
+                  seLinuxChangePolicy:
+                    description: |-
+                      seLinuxChangePolicy defines how the container's SELinux label is applied to all volumes used by the Pod.
+                      It has no effect on nodes that do not support SELinux or to volumes does not support SELinux.
+                      Valid values are "MountOption" and "Recursive".
+                    type: string
+                  seLinuxOptions:
+                    description: |-
+                      The SELinux context to be applied to all containers.
+                      If unspecified, the container runtime will allocate a random SELinux context for each
+                      container.  May also be set in SecurityContext.
+                    properties:
+                      level:
+                        description: Level is SELinux level label that applies to
+                          the container.
+                        type: string
+                      role:
+                        description: Role is a SELinux role label that applies to
+                          the container.
+                        type: string
+                      type:
+                        description: Type is a SELinux type label that applies to
+                          the container.
+                        type: string
+                      user:
+                        description: User is a SELinux user label that applies to
+                          the container.
+                        type: string
+                    type: object
+                  seccompProfile:
+                    description: |-
+                      The seccomp options to use by the containers in this pod.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    properties:
+                      localhostProfile:
+                        description: |-
+                          localhostProfile indicates a profile defined in a file on the node should be used.
+                          The profile must be preconfigured on the node to work.
+                          Must be a descending path, relative to the kubelet's configured seccomp profile location.
+                        type: string
+                      type:
+                        description: |-
+                          type indicates which kind of seccomp profile will be applied.
+                          Valid options are:
+
+                          Localhost - a profile defined in a file on the node should be used.
+                          RuntimeDefault - the container runtime default profile should be used.
+                        type: string
+                    required:
+                    - type
+                    type: object
+                  supplementalGroups:
+                    description: |-
+                      A list of groups applied to the first process run in each container, in
+                      addition to the container's primary GID and fsGroup (if specified).
+                    items:
+                      format: int64
+                      type: integer
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  supplementalGroupsPolicy:
+                    description: |-
+                      Defines how supplemental groups of the first container processes are calculated.
+                      Valid values are "Merge" and "Strict". If not specified, "Merge" is used.
+                    type: string
+                  sysctls:
+                    description: |-
+                      Sysctls hold a list of namespaced sysctls used for the pod. Pods with unsupported
+                      sysctls (by the container runtime) might fail to launch.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    items:
+                      description: Sysctl defines a kernel parameter to be set
+                      properties:
+                        name:
+                          description: Name of a property to set
+                          type: string
+                        value:
+                          description: Value of a property to set
+                          type: string
+                      required:
+                      - name
+                      - value
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  windowsOptions:
+                    description: |-
+                      The Windows specific settings applied to all containers.
+                      If unspecified, the options within a container's SecurityContext will be used.
+                      If set in both SecurityContext and PodSecurityContext, the value specified in SecurityContext takes precedence.
+                    properties:
+                      gmsaCredentialSpec:
+                        description: |-
+                          GMSACredentialSpec is where the GMSA admission webhook
+                          (https://github.com/kubernetes-sigs/windows-gmsa) inlines the contents of the
+                          GMSA credential spec named by the GMSACredentialSpecName field.
+                        type: string
+                      gmsaCredentialSpecName:
+                        description: GMSACredentialSpecName is the name of the GMSA
+                          credential spec to use.
+                        type: string
+                      hostProcess:
+                        description: |-
+                          HostProcess determines if a container should be run as a 'Host Process' container.
+                          All of a Pod's containers must have the same effective HostProcess value
+                          (it is not allowed to have a mix of HostProcess containers and non-HostProcess containers).
+                        type: boolean
+                      runAsUserName:
+                        description: |-
+                          The UserName in Windows to run the entrypoint of the container process.
+                          Defaults to the user specified in image metadata if unspecified.
+                          May also be set in PodSecurityContext.
+                        type: string
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: podSecurityContext.sysctls must be empty; AIM Engine refuses
+                    all sysctls, also those that Pod Security baseline allows
+                  rule: '!has(self.sysctls) || size(self.sysctls) == 0'
+                - message: podSecurityContext.seccompProfile.type must be RuntimeDefault
+                    or Localhost; AIM Engine refuses settings that Pod Security baseline
+                    forbids
+                  rule: '!has(self.seccompProfile) || self.seccompProfile.type in
+                    [''RuntimeDefault'', ''Localhost'']'
+                - message: podSecurityContext.appArmorProfile.type must be RuntimeDefault
+                    or Localhost; AIM Engine refuses settings that Pod Security baseline
+                    forbids
+                  rule: '!has(self.appArmorProfile) || self.appArmorProfile.type in
+                    [''RuntimeDefault'', ''Localhost'']'
+                - message: podSecurityContext.windowsOptions.hostProcess must not
+                    be true; AIM Engine refuses settings that Pod Security baseline
+                    forbids
+                  rule: '!has(self.windowsOptions) || !has(self.windowsOptions.hostProcess)
+                    || !self.windowsOptions.hostProcess'
+                - message: podSecurityContext.seLinuxOptions.type must be empty, container_t,
+                    container_init_t, container_kvm_t or container_engine_t; AIM Engine
+                    refuses settings that Pod Security baseline forbids
+                  rule: '!has(self.seLinuxOptions) || !has(self.seLinuxOptions.type)
+                    || self.seLinuxOptions.type in ['''', ''container_t'', ''container_init_t'',
+                    ''container_kvm_t'', ''container_engine_t'']'
+                - message: podSecurityContext.seLinuxOptions.user and role must be
+                    empty; AIM Engine refuses settings that Pod Security baseline
+                    forbids
+                  rule: '!has(self.seLinuxOptions) || ((!has(self.seLinuxOptions.user)
+                    || self.seLinuxOptions.user == '''') && (!has(self.seLinuxOptions.role)
+                    || self.seLinuxOptions.role == ''''))'
               priorityClassName:
                 description: |-
                   PriorityClassName specifies the priority class for the inference pods.
@@ -1359,7 +1670,9 @@ spec:
                               description: Selects a key of a ConfigMap.
                               properties:
                                 key:
-                                  description: The key to select.
+                                  description: |-
+                                    The key to select from the ConfigMap's Data field.
+                                    Keys in the BinaryData field are not currently propagated to container env vars.
                                   type: string
                                 name:
                                   default: ""
@@ -1514,6 +1827,30 @@ spec:
                         AIMModelSource describes a model artifact that must be downloaded for inference.
                         Discovery extracts these from the container's configuration to enable caching and validation.
                       properties:
+                        downloadFilter:
+                          description: |-
+                            DownloadFilter declares which files of this source to download, overriding the
+                            runtime config filter and the hf:// subdirectory-exclude default.
+                            An empty object downloads every file.
+                          properties:
+                            exclude:
+                              description: |-
+                                Exclude specifies glob patterns for files to skip.
+                                Files matching any exclude pattern are removed after include filtering.
+                                Patterns use fnmatch syntax (e.g., ["*/*", "*.bin"]).
+                              items:
+                                type: string
+                              type: array
+                            include:
+                              description: |-
+                                Include specifies glob patterns for files to download.
+                                Only files matching at least one pattern are considered.
+                                If empty, all files pass the include check.
+                                Patterns use fnmatch syntax (e.g., ["*.safetensors", "config.json"]).
+                              items:
+                                type: string
+                              type: array
+                          type: object
                         env:
                           description: |-
                             Env specifies per-source credential overrides.
@@ -1543,7 +1880,9 @@ spec:
                                     description: Selects a key of a ConfigMap.
                                     properties:
                                       key:
-                                        description: The key to select.
+                                        description: |-
+                                          The key to select from the ConfigMap's Data field.
+                                          Keys in the BinaryData field are not currently propagated to container env vars.
                                         type: string
                                       name:
                                         default: ""
@@ -1927,12 +2266,237 @@ spec:
                     minLength: 1
                     type: string
                 type: object
+              securityContext:
+                description: |-
+                  SecurityContext for the inference container. An AIMService's value
+                  replaces the runtime config's, and a namespace config's replaces the
+                  cluster's. A set value, also {}, replaces the inherited one as a whole.
+                properties:
+                  allowPrivilegeEscalation:
+                    description: |-
+                      AllowPrivilegeEscalation controls whether a process can gain more
+                      privileges than its parent process. This bool directly controls if
+                      the no_new_privs flag will be set on the container process.
+                    type: boolean
+                  appArmorProfile:
+                    description: |-
+                      appArmorProfile is the AppArmor options to use by this container. If set, this profile
+                      overrides the pod's appArmorProfile.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    properties:
+                      localhostProfile:
+                        description: |-
+                          localhostProfile indicates a profile loaded on the node that should be used.
+                          The profile must be preconfigured on the node to work.
+                          Must match the loaded name of the profile.
+                          Must be set if and only if type is "Localhost".
+                        type: string
+                      type:
+                        description: |-
+                          type indicates which kind of AppArmor profile will be applied.
+                          Valid options are:
+                            Localhost - a profile pre-loaded on the node.
+                            RuntimeDefault - the container runtime's default profile.
+                            Unconfined - no AppArmor enforcement.
+                        type: string
+                    required:
+                    - type
+                    type: object
+                  capabilities:
+                    description: |-
+                      The capabilities to add/drop when running containers.
+                      Defaults to the default set of capabilities granted by the container runtime.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    properties:
+                      add:
+                        description: Added capabilities
+                        items:
+                          description: Capability represent POSIX capabilities type
+                          type: string
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      drop:
+                        description: Removed capabilities
+                        items:
+                          description: Capability represent POSIX capabilities type
+                          type: string
+                        type: array
+                        x-kubernetes-list-type: atomic
+                    type: object
+                  privileged:
+                    description: |-
+                      Run container in privileged mode.
+                      Processes in privileged containers are essentially equivalent to root on the host.
+                      Defaults to false.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    type: boolean
+                  procMount:
+                    description: |-
+                      procMount denotes the type of proc mount to use for the containers.
+                      The default value is Default which uses the container runtime defaults for
+                      readonly paths and masked paths.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    type: string
+                  readOnlyRootFilesystem:
+                    description: |-
+                      Whether this container has a read-only root filesystem.
+                      Default is false.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    type: boolean
+                  runAsGroup:
+                    description: |-
+                      The GID to run the entrypoint of the container process.
+                      Uses runtime default if unset.
+                      May also be set in PodSecurityContext.  If set in both SecurityContext and
+                      PodSecurityContext, the value specified in SecurityContext takes precedence.
+                    format: int64
+                    type: integer
+                  runAsNonRoot:
+                    description: |-
+                      Indicates that the container must run as a non-root user.
+                      If true, the Kubelet will validate the image at runtime to ensure that it
+                      does not run as UID 0 (root) and fail to start the container if it does.
+                    type: boolean
+                  runAsUser:
+                    description: |-
+                      The UID to run the entrypoint of the container process.
+                      Defaults to user specified in image metadata if unspecified.
+                      May also be set in PodSecurityContext.
+                    format: int64
+                    type: integer
+                  seLinuxOptions:
+                    description: |-
+                      The SELinux context to be applied to the container.
+                      If unspecified, the container runtime will allocate a random SELinux context for each
+                      container.  May also be set in PodSecurityContext.
+                    properties:
+                      level:
+                        description: Level is SELinux level label that applies to
+                          the container.
+                        type: string
+                      role:
+                        description: Role is a SELinux role label that applies to
+                          the container.
+                        type: string
+                      type:
+                        description: Type is a SELinux type label that applies to
+                          the container.
+                        type: string
+                      user:
+                        description: User is a SELinux user label that applies to
+                          the container.
+                        type: string
+                    type: object
+                  seccompProfile:
+                    description: |-
+                      The seccomp options to use by this container. If seccomp options are
+                      provided at both the pod & container level, the container options
+                      override the pod options.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    properties:
+                      localhostProfile:
+                        description: |-
+                          localhostProfile indicates a profile defined in a file on the node should be used.
+                          The profile must be preconfigured on the node to work.
+                          Must be a descending path, relative to the kubelet's configured seccomp profile location.
+                        type: string
+                      type:
+                        description: |-
+                          type indicates which kind of seccomp profile will be applied.
+                          Valid options are:
+
+                          Localhost - a profile defined in a file on the node should be used.
+                          RuntimeDefault - the container runtime default profile should be used.
+                        type: string
+                    required:
+                    - type
+                    type: object
+                  windowsOptions:
+                    description: |-
+                      The Windows specific settings applied to all containers.
+                      If unspecified, the options from the PodSecurityContext will be used.
+                      If set in both SecurityContext and PodSecurityContext, the value specified in SecurityContext takes precedence.
+                    properties:
+                      gmsaCredentialSpec:
+                        description: |-
+                          GMSACredentialSpec is where the GMSA admission webhook
+                          (https://github.com/kubernetes-sigs/windows-gmsa) inlines the contents of the
+                          GMSA credential spec named by the GMSACredentialSpecName field.
+                        type: string
+                      gmsaCredentialSpecName:
+                        description: GMSACredentialSpecName is the name of the GMSA
+                          credential spec to use.
+                        type: string
+                      hostProcess:
+                        description: |-
+                          HostProcess determines if a container should be run as a 'Host Process' container.
+                          All of a Pod's containers must have the same effective HostProcess value
+                          (it is not allowed to have a mix of HostProcess containers and non-HostProcess containers).
+                        type: boolean
+                      runAsUserName:
+                        description: |-
+                          The UserName in Windows to run the entrypoint of the container process.
+                          Defaults to the user specified in image metadata if unspecified.
+                          May also be set in PodSecurityContext.
+                        type: string
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: securityContext.privileged must not be true; AIM Engine
+                    refuses settings that Pod Security baseline forbids
+                  rule: '!has(self.privileged) || !self.privileged'
+                - message: securityContext.capabilities.add must be empty; AIM Engine
+                    refuses all added capabilities, also those that Pod Security baseline
+                    allows
+                  rule: '!has(self.capabilities) || !has(self.capabilities.add) ||
+                    size(self.capabilities.add) == 0'
+                - message: securityContext.procMount must be Default; AIM Engine refuses
+                    settings that Pod Security baseline forbids
+                  rule: '!has(self.procMount) || self.procMount == ''Default'''
+                - message: securityContext.seccompProfile.type must be RuntimeDefault
+                    or Localhost; AIM Engine refuses settings that Pod Security baseline
+                    forbids
+                  rule: '!has(self.seccompProfile) || self.seccompProfile.type in
+                    [''RuntimeDefault'', ''Localhost'']'
+                - message: securityContext.appArmorProfile.type must be RuntimeDefault
+                    or Localhost; AIM Engine refuses settings that Pod Security baseline
+                    forbids
+                  rule: '!has(self.appArmorProfile) || self.appArmorProfile.type in
+                    [''RuntimeDefault'', ''Localhost'']'
+                - message: securityContext.windowsOptions.hostProcess must not be
+                    true; AIM Engine refuses settings that Pod Security baseline forbids
+                  rule: '!has(self.windowsOptions) || !has(self.windowsOptions.hostProcess)
+                    || !self.windowsOptions.hostProcess'
+                - message: securityContext.seLinuxOptions.type must be empty, container_t,
+                    container_init_t, container_kvm_t or container_engine_t; AIM Engine
+                    refuses settings that Pod Security baseline forbids
+                  rule: '!has(self.seLinuxOptions) || !has(self.seLinuxOptions.type)
+                    || self.seLinuxOptions.type in ['''', ''container_t'', ''container_init_t'',
+                    ''container_kvm_t'', ''container_engine_t'']'
+                - message: securityContext.seLinuxOptions.user and role must be empty;
+                    AIM Engine refuses settings that Pod Security baseline forbids
+                  rule: '!has(self.seLinuxOptions) || ((!has(self.seLinuxOptions.user)
+                    || self.seLinuxOptions.user == '''') && (!has(self.seLinuxOptions.role)
+                    || self.seLinuxOptions.role == ''''))'
               serviceAccountName:
                 description: |-
                   ServiceAccountName specifies the Kubernetes service account to use for the inference workload.
                   This service account is used by the deployed inference pods.
                   If empty, the default service account for the namespace is used.
                 type: string
+              servingAPI:
+                default: InferenceService
+                description: |-
+                  ServingAPI selects the KServe API that serves this service:
+                  InferenceService (the default) or LLMInferenceService. Immutable after
+                  creation. LLMInferenceService requires spec.
+                enum:
+                - InferenceService
+                - LLMInferenceService
+                type: string
+                x-kubernetes-validations:
+                - message: spec.servingAPI is immutable after creation
+                  rule: self == oldSelf
               storage:
                 description: |-
                   Storage configures storage defaults for this service's PVCs and caches.
@@ -2014,6 +2578,49 @@ spec:
                 x-kubernetes-validations:
                 - message: template selection is immutable after creation
                   rule: self == oldSelf
+              tolerations:
+                description: |-
+                  Tolerations for inference pods. Runtime config lists also apply to the
+                  model download and discovery Jobs. An AIMService's list replaces the
+                  runtime config's, a namespace config's replaces the cluster's, and an
+                  empty list removes the inherited one.
+                items:
+                  description: |-
+                    The pod this Toleration is attached to tolerates any taint that matches
+                    the triple <key,value,effect> using the matching operator <operator>.
+                  properties:
+                    effect:
+                      description: |-
+                        Effect indicates the taint effect to match. Empty means match all taint effects.
+                        When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                      type: string
+                    key:
+                      description: |-
+                        Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                        If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                      type: string
+                    operator:
+                      description: |-
+                        Operator represents a key's relationship to the value.
+                        Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                        Exists is equivalent to wildcard for value, so that a pod can
+                        tolerate all taints of a particular category.
+                      type: string
+                    tolerationSeconds:
+                      description: |-
+                        TolerationSeconds represents the period of time the toleration (which must be
+                        of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                        it is not set, which means tolerate the taint forever (do not evict).
+                      format: int64
+                      type: integer
+                    value:
+                      description: |-
+                        Value is the taint value the toleration matches to.
+                        If the operator is Exists, the value should be empty, otherwise just a regular string.
+                      type: string
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
             x-kubernetes-validations:
             - message: minReplicas must be less than or equal to maxReplicas
@@ -2026,6 +2633,15 @@ spec:
           status:
             description: AIMServiceStatus defines the observed state of AIMService.
             properties:
+              acceleratorAllocation:
+                description: |-
+                  AcceleratorAllocation is the allocation mode decided for the service:
+                  DRA or DevicePlugin.
+                enum:
+                - Auto
+                - DRA
+                - DevicePlugin
+                type: string
               adapterDiskPersistentVolumeClaim:
                 description: |-
                   AdapterDiskPersistentVolumeClaim is the shared adapter-disk PVC whose
@@ -2414,6 +3030,18 @@ spec:
                 - maxReplicas
                 - minReplicas
                 type: object
+              servingAPI:
+                allOf:
+                - enum:
+                  - InferenceService
+                  - LLMInferenceService
+                - enum:
+                  - InferenceService
+                  - LLMInferenceService
+                description: |-
+                  ServingAPI is the KServe API that serves this service, as selected by
+                  spec.servingAPI.
+                type: string
               status:
                 default: Pending
                 description: |-
@@ -2447,7 +3075,16 @@ spec:
           rule: self.spec.adapterMode == 'dynamic' || (has(self.spec.adapters) ==
             has(oldSelf.spec.adapters) && (!has(self.spec.adapters) || self.spec.adapters
             == oldSelf.spec.adapters))
-    served: true
+        - message: spec.servingAPI=LLMInferenceService is not supported on v1alpha1;
+            use aim.eai.amd.com/v1alpha2
+          optionalOldSelf: true
+          rule: '!has(self.spec.servingAPI) || self.spec.servingAPI != ''LLMInferenceService''
+            || (oldSelf.hasValue() && has(oldSelf.value().spec.servingAPI) && oldSelf.value().spec.servingAPI
+            == ''LLMInferenceService'')'
+        - message: spec.llmInferenceService is not supported on v1alpha1; use aim.eai.amd.com/v1alpha2
+          optionalOldSelf: true
+          rule: '!has(self.spec.llmInferenceService) || (oldSelf.hasValue() && has(oldSelf.value().spec.llmInferenceService))'
+    served: false
     storage: false
     subresources:
       status: {}
@@ -2463,6 +3100,10 @@ spec:
       type: string
     - jsonPath: .status.runtime.replicas
       name: Replicas
+      type: string
+    - jsonPath: .status.servingAPI
+      name: Serving-API
+      priority: 1
       type: string
     - jsonPath: .metadata.creationTimestamp
       name: Age
@@ -2499,6 +3140,21 @@ spec:
               Binds a canonical model to an AIMServiceTemplate and configures replicas,
               caching behavior, and optional overrides.
             properties:
+              acceleratorAllocation:
+                description: |-
+                  AcceleratorAllocation selects how inference pods request GPUs: as
+                  device-plugin resources such as amd.com/gpu, or through Dynamic Resource
+                  Allocation (DRA). Services served as an LLMInferenceService use the
+                  device plugin.
+                properties:
+                  mode:
+                    description: Mode is Auto (the default), DRA or DevicePlugin.
+                    enum:
+                    - Auto
+                    - DRA
+                    - DevicePlugin
+                    type: string
+                type: object
               adapterMode:
                 default: static
                 description: |-
@@ -2628,8 +3284,8 @@ spec:
                                   type: string
                                 metricNames:
                                   description: |-
-                                    MetricNames specifies which metrics to collect from pods and send to ServerAddress.
-                                    Example: ["vllm:num_requests_running"]
+                                    MetricNames lists the scraped pod metrics that the collector sidecar
+                                    forwards to the KEDA OpenTelemetry scaler.
                                   items:
                                     type: string
                                   type: array
@@ -2647,8 +3303,10 @@ spec:
                                   type: string
                                 serverAddress:
                                   description: |-
-                                    ServerAddress specifies the address of the metrics backend server.
-                                    If not specified, defaults to "keda-otel-scaler.keda.svc:4317" for OpenTelemetry backend.
+                                    ServerAddress overrides the gRPC address (host:port) of the KEDA OpenTelemetry
+                                    scaler that the ScaledObject trigger for this metric queries.
+                                    If not specified, AIM Engine uses its configured scaler address, by default
+                                    "keda-otel-scaler.keda.svc:4318".
                                   type: string
                               type: object
                               x-kubernetes-validations:
@@ -2769,7 +3427,9 @@ spec:
                               description: Selects a key of a ConfigMap.
                               properties:
                                 key:
-                                  description: The key to select.
+                                  description: |-
+                                    The key to select from the ConfigMap's Data field.
+                                    Keys in the BinaryData field are not currently propagated to container env vars.
                                   type: string
                                 name:
                                   default: ""
@@ -2909,9 +3569,9 @@ spec:
                   rule: self.mode == oldSelf.mode
               env:
                 description: |-
-                  Env specifies environment variables for inference containers.
-                  When set on AIMService, these take highest precedence in the merge hierarchy.
-                  When set on RuntimeConfig, these provide namespace/cluster-level defaults.
+                  Env specifies environment variables for inference containers. On an
+                  AIMService they apply to that service; on a runtime config they set
+                  namespace or cluster defaults. Download Jobs don't read this field.
                 items:
                   description: EnvVar represents an environment variable present in
                     a Container.
@@ -2936,7 +3596,9 @@ spec:
                           description: Selects a key of a ConfigMap.
                           properties:
                             key:
-                              description: The key to select.
+                              description: |-
+                                The key to select from the ConfigMap's Data field.
+                                Keys in the BinaryData field are not currently propagated to container env vars.
                               type: string
                             name:
                               default: ""
@@ -3079,6 +3741,42 @@ spec:
                   type: object
                   x-kubernetes-map-type: atomic
                 type: array
+              llmInferenceService:
+                description: |-
+                  LLMInferenceService configures the KServe LLMInferenceService that serves
+                  the service. Only valid with spec.servingAPI=LLMInferenceService.
+                properties:
+                  baseRefs:
+                    description: |-
+                      BaseRefs lists additional KServe LLMInferenceServiceConfigs to merge into
+                      the LLMInferenceService after the resolved profile's projected config.
+                      Later entries override earlier ones, and they may override any profile
+                      field.
+                    items:
+                      description: |-
+                        AIMLLMInferenceServiceConfigReference names a KServe
+                        LLMInferenceServiceConfig.
+                      properties:
+                        name:
+                          description: |-
+                            Name of the LLMInferenceServiceConfig. The aim- prefix is reserved for
+                            configs AIM Engine projects from profiles.
+                          maxLength: 253
+                          minLength: 1
+                          type: string
+                          x-kubernetes-validations:
+                          - message: baseRefs names must not use the reserved aim-
+                              prefix
+                            rule: '!self.startsWith(''aim-'')'
+                      required:
+                      - name
+                      type: object
+                    maxItems: 16
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - name
+                    x-kubernetes-list-type: map
+                type: object
               maxReplicas:
                 description: |-
                   MaxReplicas specifies the maximum number of replicas for autoscaling.
@@ -3108,7 +3806,7 @@ spec:
                         description: |-
                           BaseImage is the container image URI for the AIM base image.
                           This will be used as the image for the auto-created AIMModel.
-                          Example: `ghcr.io/silogen/aim-base:0.7.0`
+                          Example: `docker.io/amdenterpriseai/aim-base:0.7.0`
                         type: string
                       hardware:
                         description: |-
@@ -3193,6 +3891,30 @@ spec:
                             AIMModelSource describes a model artifact that must be downloaded for inference.
                             Discovery extracts these from the container's configuration to enable caching and validation.
                           properties:
+                            downloadFilter:
+                              description: |-
+                                DownloadFilter declares which files of this source to download, overriding the
+                                runtime config filter and the hf:// subdirectory-exclude default.
+                                An empty object downloads every file.
+                              properties:
+                                exclude:
+                                  description: |-
+                                    Exclude specifies glob patterns for files to skip.
+                                    Files matching any exclude pattern are removed after include filtering.
+                                    Patterns use fnmatch syntax (e.g., ["*/*", "*.bin"]).
+                                  items:
+                                    type: string
+                                  type: array
+                                include:
+                                  description: |-
+                                    Include specifies glob patterns for files to download.
+                                    Only files matching at least one pattern are considered.
+                                    If empty, all files pass the include check.
+                                    Patterns use fnmatch syntax (e.g., ["*.safetensors", "config.json"]).
+                                  items:
+                                    type: string
+                                  type: array
+                              type: object
                             env:
                               description: |-
                                 Env specifies per-source credential overrides.
@@ -3222,7 +3944,9 @@ spec:
                                         description: Selects a key of a ConfigMap.
                                         properties:
                                           key:
-                                            description: The key to select.
+                                            description: |-
+                                              The key to select from the ConfigMap's Data field.
+                                              Keys in the BinaryData field are not currently propagated to container env vars.
                                             type: string
                                           name:
                                             default: ""
@@ -3419,7 +4143,7 @@ spec:
                       Image specifies a container image URI directly.
                       The controller searches for an existing model with this image, or creates one if none exists.
                       Auto-created models are namespace-scoped and can be reused by other services.
-                      Example: `ghcr.
+                      Example: `docker.
                     type: string
                   name:
                     description: |-
@@ -3432,7 +4156,8 @@ spec:
                 - message: exactly one of name, image, or custom must be specified
                   rule: '(has(self.name) ? 1 : 0) + (has(self.image) ? 1 : 0) + (has(self.custom)
                     ? 1 : 0) == 1'
-                - message: model selection is immutable after creation
+                - message: spec.model can't be edited in place; to change the model,
+                    remove spec.model and set spec.profile in the same update
                   rule: self == oldSelf
               overrides:
                 description: |-
@@ -3561,6 +4286,233 @@ spec:
                     - message: precision is immutable
                       rule: self == oldSelf
                 type: object
+              podMetricsCollector:
+                description: |-
+                  PodMetricsCollector configures the metrics collector sidecar of services
+                  that autoscale on spec.autoScaling.metrics. An AIMService's value
+                  overrides the runtime config's, and a namespace config's overrides the
+                  cluster's.
+                properties:
+                  provider:
+                    description: |-
+                      Provider selects who creates the OpenTelemetryCollector of an autoscaled
+                      InferenceService predictor.
+                    enum:
+                    - KServe
+                    - AIMEngine
+                    type: string
+                type: object
+              podSecurityContext:
+                description: |-
+                  PodSecurityContext for inference pods. An AIMService's value replaces
+                  the runtime config's, and a namespace config's replaces the cluster's.
+                  A set value, also {}, replaces the inherited one as a whole.
+                properties:
+                  appArmorProfile:
+                    description: |-
+                      appArmorProfile is the AppArmor options to use by the containers in this pod.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    properties:
+                      localhostProfile:
+                        description: |-
+                          localhostProfile indicates a profile loaded on the node that should be used.
+                          The profile must be preconfigured on the node to work.
+                          Must match the loaded name of the profile.
+                          Must be set if and only if type is "Localhost".
+                        type: string
+                      type:
+                        description: |-
+                          type indicates which kind of AppArmor profile will be applied.
+                          Valid options are:
+                            Localhost - a profile pre-loaded on the node.
+                            RuntimeDefault - the container runtime's default profile.
+                            Unconfined - no AppArmor enforcement.
+                        type: string
+                    required:
+                    - type
+                    type: object
+                  fsGroup:
+                    description: |-
+                      A special supplemental group that applies to all containers in a pod.
+                      Some volume types allow the Kubelet to change the ownership of that volume
+                      to be owned by the pod:
+
+                      1. The owning GID will be the FSGroup
+                      2.
+                    format: int64
+                    type: integer
+                  fsGroupChangePolicy:
+                    description: |-
+                      fsGroupChangePolicy defines behavior of changing ownership and permission of the volume
+                      before being exposed inside Pod. This field will only apply to
+                      volume types which support fsGroup based ownership(and permissions).
+                    type: string
+                  runAsGroup:
+                    description: |-
+                      The GID to run the entrypoint of the container process.
+                      Uses runtime default if unset.
+                      May also be set in SecurityContext.
+                    format: int64
+                    type: integer
+                  runAsNonRoot:
+                    description: |-
+                      Indicates that the container must run as a non-root user.
+                      If true, the Kubelet will validate the image at runtime to ensure that it
+                      does not run as UID 0 (root) and fail to start the container if it does.
+                    type: boolean
+                  runAsUser:
+                    description: |-
+                      The UID to run the entrypoint of the container process.
+                      Defaults to user specified in image metadata if unspecified.
+                      May also be set in SecurityContext.
+                    format: int64
+                    type: integer
+                  seLinuxChangePolicy:
+                    description: |-
+                      seLinuxChangePolicy defines how the container's SELinux label is applied to all volumes used by the Pod.
+                      It has no effect on nodes that do not support SELinux or to volumes does not support SELinux.
+                      Valid values are "MountOption" and "Recursive".
+                    type: string
+                  seLinuxOptions:
+                    description: |-
+                      The SELinux context to be applied to all containers.
+                      If unspecified, the container runtime will allocate a random SELinux context for each
+                      container.  May also be set in SecurityContext.
+                    properties:
+                      level:
+                        description: Level is SELinux level label that applies to
+                          the container.
+                        type: string
+                      role:
+                        description: Role is a SELinux role label that applies to
+                          the container.
+                        type: string
+                      type:
+                        description: Type is a SELinux type label that applies to
+                          the container.
+                        type: string
+                      user:
+                        description: User is a SELinux user label that applies to
+                          the container.
+                        type: string
+                    type: object
+                  seccompProfile:
+                    description: |-
+                      The seccomp options to use by the containers in this pod.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    properties:
+                      localhostProfile:
+                        description: |-
+                          localhostProfile indicates a profile defined in a file on the node should be used.
+                          The profile must be preconfigured on the node to work.
+                          Must be a descending path, relative to the kubelet's configured seccomp profile location.
+                        type: string
+                      type:
+                        description: |-
+                          type indicates which kind of seccomp profile will be applied.
+                          Valid options are:
+
+                          Localhost - a profile defined in a file on the node should be used.
+                          RuntimeDefault - the container runtime default profile should be used.
+                        type: string
+                    required:
+                    - type
+                    type: object
+                  supplementalGroups:
+                    description: |-
+                      A list of groups applied to the first process run in each container, in
+                      addition to the container's primary GID and fsGroup (if specified).
+                    items:
+                      format: int64
+                      type: integer
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  supplementalGroupsPolicy:
+                    description: |-
+                      Defines how supplemental groups of the first container processes are calculated.
+                      Valid values are "Merge" and "Strict". If not specified, "Merge" is used.
+                    type: string
+                  sysctls:
+                    description: |-
+                      Sysctls hold a list of namespaced sysctls used for the pod. Pods with unsupported
+                      sysctls (by the container runtime) might fail to launch.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    items:
+                      description: Sysctl defines a kernel parameter to be set
+                      properties:
+                        name:
+                          description: Name of a property to set
+                          type: string
+                        value:
+                          description: Value of a property to set
+                          type: string
+                      required:
+                      - name
+                      - value
+                      type: object
+                    type: array
+                    x-kubernetes-list-type: atomic
+                  windowsOptions:
+                    description: |-
+                      The Windows specific settings applied to all containers.
+                      If unspecified, the options within a container's SecurityContext will be used.
+                      If set in both SecurityContext and PodSecurityContext, the value specified in SecurityContext takes precedence.
+                    properties:
+                      gmsaCredentialSpec:
+                        description: |-
+                          GMSACredentialSpec is where the GMSA admission webhook
+                          (https://github.com/kubernetes-sigs/windows-gmsa) inlines the contents of the
+                          GMSA credential spec named by the GMSACredentialSpecName field.
+                        type: string
+                      gmsaCredentialSpecName:
+                        description: GMSACredentialSpecName is the name of the GMSA
+                          credential spec to use.
+                        type: string
+                      hostProcess:
+                        description: |-
+                          HostProcess determines if a container should be run as a 'Host Process' container.
+                          All of a Pod's containers must have the same effective HostProcess value
+                          (it is not allowed to have a mix of HostProcess containers and non-HostProcess containers).
+                        type: boolean
+                      runAsUserName:
+                        description: |-
+                          The UserName in Windows to run the entrypoint of the container process.
+                          Defaults to the user specified in image metadata if unspecified.
+                          May also be set in PodSecurityContext.
+                        type: string
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: podSecurityContext.sysctls must be empty; AIM Engine refuses
+                    all sysctls, also those that Pod Security baseline allows
+                  rule: '!has(self.sysctls) || size(self.sysctls) == 0'
+                - message: podSecurityContext.seccompProfile.type must be RuntimeDefault
+                    or Localhost; AIM Engine refuses settings that Pod Security baseline
+                    forbids
+                  rule: '!has(self.seccompProfile) || self.seccompProfile.type in
+                    [''RuntimeDefault'', ''Localhost'']'
+                - message: podSecurityContext.appArmorProfile.type must be RuntimeDefault
+                    or Localhost; AIM Engine refuses settings that Pod Security baseline
+                    forbids
+                  rule: '!has(self.appArmorProfile) || self.appArmorProfile.type in
+                    [''RuntimeDefault'', ''Localhost'']'
+                - message: podSecurityContext.windowsOptions.hostProcess must not
+                    be true; AIM Engine refuses settings that Pod Security baseline
+                    forbids
+                  rule: '!has(self.windowsOptions) || !has(self.windowsOptions.hostProcess)
+                    || !self.windowsOptions.hostProcess'
+                - message: podSecurityContext.seLinuxOptions.type must be empty, container_t,
+                    container_init_t, container_kvm_t or container_engine_t; AIM Engine
+                    refuses settings that Pod Security baseline forbids
+                  rule: '!has(self.seLinuxOptions) || !has(self.seLinuxOptions.type)
+                    || self.seLinuxOptions.type in ['''', ''container_t'', ''container_init_t'',
+                    ''container_kvm_t'', ''container_engine_t'']'
+                - message: podSecurityContext.seLinuxOptions.user and role must be
+                    empty; AIM Engine refuses settings that Pod Security baseline
+                    forbids
+                  rule: '!has(self.seLinuxOptions) || ((!has(self.seLinuxOptions.user)
+                    || self.seLinuxOptions.user == '''') && (!has(self.seLinuxOptions.role)
+                    || self.seLinuxOptions.role == ''''))'
               priorityClassName:
                 description: |-
                   PriorityClassName specifies the priority class for the inference pods.
@@ -3783,7 +4735,9 @@ spec:
                               description: Selects a key of a ConfigMap.
                               properties:
                                 key:
-                                  description: The key to select.
+                                  description: |-
+                                    The key to select from the ConfigMap's Data field.
+                                    Keys in the BinaryData field are not currently propagated to container env vars.
                                   type: string
                                 name:
                                   default: ""
@@ -3938,6 +4892,30 @@ spec:
                         AIMModelSource describes a model artifact that must be downloaded for inference.
                         Discovery extracts these from the container's configuration to enable caching and validation.
                       properties:
+                        downloadFilter:
+                          description: |-
+                            DownloadFilter declares which files of this source to download, overriding the
+                            runtime config filter and the hf:// subdirectory-exclude default.
+                            An empty object downloads every file.
+                          properties:
+                            exclude:
+                              description: |-
+                                Exclude specifies glob patterns for files to skip.
+                                Files matching any exclude pattern are removed after include filtering.
+                                Patterns use fnmatch syntax (e.g., ["*/*", "*.bin"]).
+                              items:
+                                type: string
+                              type: array
+                            include:
+                              description: |-
+                                Include specifies glob patterns for files to download.
+                                Only files matching at least one pattern are considered.
+                                If empty, all files pass the include check.
+                                Patterns use fnmatch syntax (e.g., ["*.safetensors", "config.json"]).
+                              items:
+                                type: string
+                              type: array
+                          type: object
                         env:
                           description: |-
                             Env specifies per-source credential overrides.
@@ -3967,7 +4945,9 @@ spec:
                                     description: Selects a key of a ConfigMap.
                                     properties:
                                       key:
-                                        description: The key to select.
+                                        description: |-
+                                          The key to select from the ConfigMap's Data field.
+                                          Keys in the BinaryData field are not currently propagated to container env vars.
                                         type: string
                                       name:
                                         default: ""
@@ -4351,12 +5331,237 @@ spec:
                     minLength: 1
                     type: string
                 type: object
+              securityContext:
+                description: |-
+                  SecurityContext for the inference container. An AIMService's value
+                  replaces the runtime config's, and a namespace config's replaces the
+                  cluster's. A set value, also {}, replaces the inherited one as a whole.
+                properties:
+                  allowPrivilegeEscalation:
+                    description: |-
+                      AllowPrivilegeEscalation controls whether a process can gain more
+                      privileges than its parent process. This bool directly controls if
+                      the no_new_privs flag will be set on the container process.
+                    type: boolean
+                  appArmorProfile:
+                    description: |-
+                      appArmorProfile is the AppArmor options to use by this container. If set, this profile
+                      overrides the pod's appArmorProfile.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    properties:
+                      localhostProfile:
+                        description: |-
+                          localhostProfile indicates a profile loaded on the node that should be used.
+                          The profile must be preconfigured on the node to work.
+                          Must match the loaded name of the profile.
+                          Must be set if and only if type is "Localhost".
+                        type: string
+                      type:
+                        description: |-
+                          type indicates which kind of AppArmor profile will be applied.
+                          Valid options are:
+                            Localhost - a profile pre-loaded on the node.
+                            RuntimeDefault - the container runtime's default profile.
+                            Unconfined - no AppArmor enforcement.
+                        type: string
+                    required:
+                    - type
+                    type: object
+                  capabilities:
+                    description: |-
+                      The capabilities to add/drop when running containers.
+                      Defaults to the default set of capabilities granted by the container runtime.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    properties:
+                      add:
+                        description: Added capabilities
+                        items:
+                          description: Capability represent POSIX capabilities type
+                          type: string
+                        type: array
+                        x-kubernetes-list-type: atomic
+                      drop:
+                        description: Removed capabilities
+                        items:
+                          description: Capability represent POSIX capabilities type
+                          type: string
+                        type: array
+                        x-kubernetes-list-type: atomic
+                    type: object
+                  privileged:
+                    description: |-
+                      Run container in privileged mode.
+                      Processes in privileged containers are essentially equivalent to root on the host.
+                      Defaults to false.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    type: boolean
+                  procMount:
+                    description: |-
+                      procMount denotes the type of proc mount to use for the containers.
+                      The default value is Default which uses the container runtime defaults for
+                      readonly paths and masked paths.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    type: string
+                  readOnlyRootFilesystem:
+                    description: |-
+                      Whether this container has a read-only root filesystem.
+                      Default is false.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    type: boolean
+                  runAsGroup:
+                    description: |-
+                      The GID to run the entrypoint of the container process.
+                      Uses runtime default if unset.
+                      May also be set in PodSecurityContext.  If set in both SecurityContext and
+                      PodSecurityContext, the value specified in SecurityContext takes precedence.
+                    format: int64
+                    type: integer
+                  runAsNonRoot:
+                    description: |-
+                      Indicates that the container must run as a non-root user.
+                      If true, the Kubelet will validate the image at runtime to ensure that it
+                      does not run as UID 0 (root) and fail to start the container if it does.
+                    type: boolean
+                  runAsUser:
+                    description: |-
+                      The UID to run the entrypoint of the container process.
+                      Defaults to user specified in image metadata if unspecified.
+                      May also be set in PodSecurityContext.
+                    format: int64
+                    type: integer
+                  seLinuxOptions:
+                    description: |-
+                      The SELinux context to be applied to the container.
+                      If unspecified, the container runtime will allocate a random SELinux context for each
+                      container.  May also be set in PodSecurityContext.
+                    properties:
+                      level:
+                        description: Level is SELinux level label that applies to
+                          the container.
+                        type: string
+                      role:
+                        description: Role is a SELinux role label that applies to
+                          the container.
+                        type: string
+                      type:
+                        description: Type is a SELinux type label that applies to
+                          the container.
+                        type: string
+                      user:
+                        description: User is a SELinux user label that applies to
+                          the container.
+                        type: string
+                    type: object
+                  seccompProfile:
+                    description: |-
+                      The seccomp options to use by this container. If seccomp options are
+                      provided at both the pod & container level, the container options
+                      override the pod options.
+                      Note that this field cannot be set when spec.os.name is windows.
+                    properties:
+                      localhostProfile:
+                        description: |-
+                          localhostProfile indicates a profile defined in a file on the node should be used.
+                          The profile must be preconfigured on the node to work.
+                          Must be a descending path, relative to the kubelet's configured seccomp profile location.
+                        type: string
+                      type:
+                        description: |-
+                          type indicates which kind of seccomp profile will be applied.
+                          Valid options are:
+
+                          Localhost - a profile defined in a file on the node should be used.
+                          RuntimeDefault - the container runtime default profile should be used.
+                        type: string
+                    required:
+                    - type
+                    type: object
+                  windowsOptions:
+                    description: |-
+                      The Windows specific settings applied to all containers.
+                      If unspecified, the options from the PodSecurityContext will be used.
+                      If set in both SecurityContext and PodSecurityContext, the value specified in SecurityContext takes precedence.
+                    properties:
+                      gmsaCredentialSpec:
+                        description: |-
+                          GMSACredentialSpec is where the GMSA admission webhook
+                          (https://github.com/kubernetes-sigs/windows-gmsa) inlines the contents of the
+                          GMSA credential spec named by the GMSACredentialSpecName field.
+                        type: string
+                      gmsaCredentialSpecName:
+                        description: GMSACredentialSpecName is the name of the GMSA
+                          credential spec to use.
+                        type: string
+                      hostProcess:
+                        description: |-
+                          HostProcess determines if a container should be run as a 'Host Process' container.
+                          All of a Pod's containers must have the same effective HostProcess value
+                          (it is not allowed to have a mix of HostProcess containers and non-HostProcess containers).
+                        type: boolean
+                      runAsUserName:
+                        description: |-
+                          The UserName in Windows to run the entrypoint of the container process.
+                          Defaults to the user specified in image metadata if unspecified.
+                          May also be set in PodSecurityContext.
+                        type: string
+                    type: object
+                type: object
+                x-kubernetes-validations:
+                - message: securityContext.privileged must not be true; AIM Engine
+                    refuses settings that Pod Security baseline forbids
+                  rule: '!has(self.privileged) || !self.privileged'
+                - message: securityContext.capabilities.add must be empty; AIM Engine
+                    refuses all added capabilities, also those that Pod Security baseline
+                    allows
+                  rule: '!has(self.capabilities) || !has(self.capabilities.add) ||
+                    size(self.capabilities.add) == 0'
+                - message: securityContext.procMount must be Default; AIM Engine refuses
+                    settings that Pod Security baseline forbids
+                  rule: '!has(self.procMount) || self.procMount == ''Default'''
+                - message: securityContext.seccompProfile.type must be RuntimeDefault
+                    or Localhost; AIM Engine refuses settings that Pod Security baseline
+                    forbids
+                  rule: '!has(self.seccompProfile) || self.seccompProfile.type in
+                    [''RuntimeDefault'', ''Localhost'']'
+                - message: securityContext.appArmorProfile.type must be RuntimeDefault
+                    or Localhost; AIM Engine refuses settings that Pod Security baseline
+                    forbids
+                  rule: '!has(self.appArmorProfile) || self.appArmorProfile.type in
+                    [''RuntimeDefault'', ''Localhost'']'
+                - message: securityContext.windowsOptions.hostProcess must not be
+                    true; AIM Engine refuses settings that Pod Security baseline forbids
+                  rule: '!has(self.windowsOptions) || !has(self.windowsOptions.hostProcess)
+                    || !self.windowsOptions.hostProcess'
+                - message: securityContext.seLinuxOptions.type must be empty, container_t,
+                    container_init_t, container_kvm_t or container_engine_t; AIM Engine
+                    refuses settings that Pod Security baseline forbids
+                  rule: '!has(self.seLinuxOptions) || !has(self.seLinuxOptions.type)
+                    || self.seLinuxOptions.type in ['''', ''container_t'', ''container_init_t'',
+                    ''container_kvm_t'', ''container_engine_t'']'
+                - message: securityContext.seLinuxOptions.user and role must be empty;
+                    AIM Engine refuses settings that Pod Security baseline forbids
+                  rule: '!has(self.seLinuxOptions) || ((!has(self.seLinuxOptions.user)
+                    || self.seLinuxOptions.user == '''') && (!has(self.seLinuxOptions.role)
+                    || self.seLinuxOptions.role == ''''))'
               serviceAccountName:
                 description: |-
                   ServiceAccountName specifies the Kubernetes service account to use for the inference workload.
                   This service account is used by the deployed inference pods.
                   If empty, the default service account for the namespace is used.
                 type: string
+              servingAPI:
+                default: InferenceService
+                description: |-
+                  ServingAPI selects the KServe API that serves this service:
+                  InferenceService (the default) or LLMInferenceService. Immutable after
+                  creation. LLMInferenceService requires spec.
+                enum:
+                - InferenceService
+                - LLMInferenceService
+                type: string
+                x-kubernetes-validations:
+                - message: spec.servingAPI is immutable after creation
+                  rule: self == oldSelf
               storage:
                 description: |-
                   Storage configures storage defaults for this service's PVCs and caches.
@@ -4438,6 +5643,49 @@ spec:
                 x-kubernetes-validations:
                 - message: template selection is immutable after creation
                   rule: self == oldSelf
+              tolerations:
+                description: |-
+                  Tolerations for inference pods. Runtime config lists also apply to the
+                  model download and discovery Jobs. An AIMService's list replaces the
+                  runtime config's, a namespace config's replaces the cluster's, and an
+                  empty list removes the inherited one.
+                items:
+                  description: |-
+                    The pod this Toleration is attached to tolerates any taint that matches
+                    the triple <key,value,effect> using the matching operator <operator>.
+                  properties:
+                    effect:
+                      description: |-
+                        Effect indicates the taint effect to match. Empty means match all taint effects.
+                        When specified, allowed values are NoSchedule, PreferNoSchedule and NoExecute.
+                      type: string
+                    key:
+                      description: |-
+                        Key is the taint key that the toleration applies to. Empty means match all taint keys.
+                        If the key is empty, operator must be Exists; this combination means to match all values and all keys.
+                      type: string
+                    operator:
+                      description: |-
+                        Operator represents a key's relationship to the value.
+                        Valid operators are Exists, Equal, Lt, and Gt. Defaults to Equal.
+                        Exists is equivalent to wildcard for value, so that a pod can
+                        tolerate all taints of a particular category.
+                      type: string
+                    tolerationSeconds:
+                      description: |-
+                        TolerationSeconds represents the period of time the toleration (which must be
+                        of effect NoExecute, otherwise this field is ignored) tolerates the taint. By default,
+                        it is not set, which means tolerate the taint forever (do not evict).
+                      format: int64
+                      type: integer
+                    value:
+                      description: |-
+                        Value is the taint value the toleration matches to.
+                        If the operator is Exists, the value should be empty, otherwise just a regular string.
+                      type: string
+                  type: object
+                type: array
+                x-kubernetes-list-type: atomic
             type: object
             x-kubernetes-validations:
             - message: minReplicas must be less than or equal to maxReplicas
@@ -4450,6 +5698,15 @@ spec:
           status:
             description: AIMServiceStatus defines the observed state of AIMService.
             properties:
+              acceleratorAllocation:
+                description: |-
+                  AcceleratorAllocation is the allocation mode decided for the service:
+                  DRA or DevicePlugin.
+                enum:
+                - Auto
+                - DRA
+                - DevicePlugin
+                type: string
               adapterDiskPersistentVolumeClaim:
                 description: |-
                   AdapterDiskPersistentVolumeClaim is the shared adapter-disk PVC whose
@@ -4838,6 +6095,18 @@ spec:
                 - maxReplicas
                 - minReplicas
                 type: object
+              servingAPI:
+                allOf:
+                - enum:
+                  - InferenceService
+                  - LLMInferenceService
+                - enum:
+                  - InferenceService
+                  - LLMInferenceService
+                description: |-
+                  ServingAPI is the KServe API that serves this service, as selected by
+                  spec.servingAPI.
+                type: string
               status:
                 default: Pending
                 description: |-
@@ -4862,6 +6131,11 @@ spec:
         - message: spec.overrides is not supported on v1alpha2; use spec.profileOverrides
           optionalOldSelf: true
           rule: '!has(self.spec.overrides) || (oldSelf.hasValue() && has(oldSelf.value().spec.overrides))'
+        - message: spec.model.custom is not supported on v1alpha2; create an AIMModel
+            and reference it with spec.model.name
+          optionalOldSelf: true
+          rule: '!has(self.spec.model) || !has(self.spec.model.custom) || (oldSelf.hasValue()
+            && has(oldSelf.value().spec.model) && has(oldSelf.value().spec.model.custom))'
         - message: one of spec.model or spec.profile must be specified
           rule: has(self.spec.model) || has(self.spec.profile)
         - message: spec.profile.selector.role on v1alpha2 may only be omitted or set
@@ -4886,6 +6160,12 @@ spec:
           rule: self.spec.adapterMode == 'dynamic' || (has(self.spec.adapters) ==
             has(oldSelf.spec.adapters) && (!has(self.spec.adapters) || self.spec.adapters
             == oldSelf.spec.adapters))
+        - message: spec.servingAPI=LLMInferenceService requires spec.profile
+          rule: '!has(self.spec.servingAPI) || self.spec.servingAPI != ''LLMInferenceService''
+            || has(self.spec.profile)'
+        - message: spec.llmInferenceService requires spec.servingAPI=LLMInferenceService
+          rule: '!has(self.spec.llmInferenceService) || (has(self.spec.servingAPI)
+            && self.spec.servingAPI == ''LLMInferenceService'')'
     served: true
     storage: true
     subresources:

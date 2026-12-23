@@ -279,7 +279,9 @@ spec:
                                 description: Selects a key of a ConfigMap.
                                 properties:
                                   key:
-                                    description: The key to select.
+                                    description: |-
+                                      The key to select from the ConfigMap's Data field.
+                                      Keys in the BinaryData field are not currently propagated to container env vars.
                                     type: string
                                   name:
                                     default: ""
@@ -661,7 +663,9 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: |-
+                                        The key to select from the ConfigMap's Data field.
+                                        Keys in the BinaryData field are not currently propagated to container env vars.
                                       type: string
                                     name:
                                       default: ""
@@ -830,6 +834,30 @@ spec:
                             AIMModelSource describes a model artifact that must be downloaded for inference.
                             Discovery extracts these from the container's configuration to enable caching and validation.
                           properties:
+                            downloadFilter:
+                              description: |-
+                                DownloadFilter declares which files of this source to download, overriding the
+                                runtime config filter and the hf:// subdirectory-exclude default.
+                                An empty object downloads every file.
+                              properties:
+                                exclude:
+                                  description: |-
+                                    Exclude specifies glob patterns for files to skip.
+                                    Files matching any exclude pattern are removed after include filtering.
+                                    Patterns use fnmatch syntax (e.g., ["*/*", "*.bin"]).
+                                  items:
+                                    type: string
+                                  type: array
+                                include:
+                                  description: |-
+                                    Include specifies glob patterns for files to download.
+                                    Only files matching at least one pattern are considered.
+                                    If empty, all files pass the include check.
+                                    Patterns use fnmatch syntax (e.g., ["*.safetensors", "config.json"]).
+                                  items:
+                                    type: string
+                                  type: array
+                              type: object
                             env:
                               description: |-
                                 Env specifies per-source credential overrides.
@@ -859,7 +887,9 @@ spec:
                                         description: Selects a key of a ConfigMap.
                                         properties:
                                           key:
-                                            description: The key to select.
+                                            description: |-
+                                              The key to select from the ConfigMap's Data field.
+                                              Keys in the BinaryData field are not currently propagated to container env vars.
                                             type: string
                                           name:
                                             default: ""
@@ -1296,7 +1326,9 @@ spec:
                           description: Selects a key of a ConfigMap.
                           properties:
                             key:
-                              description: The key to select.
+                              description: |-
+                                The key to select from the ConfigMap's Data field.
+                                Keys in the BinaryData field are not currently propagated to container env vars.
                               type: string
                             name:
                               default: ""
@@ -1434,31 +1466,30 @@ spec:
                     description: |-
                       BaseImageRef is the value of the AIM_BASE_IMAGE_REF environment variable
                       baked into the image's OCI config at build time. For AIM model images this
-                      records the base image (e.g. "ghcr.io/silogen/aim-base:0.8.5") that the
-                      model image was built from.
+                      records the base image (e.g. "docker.io/amdenterpriseai/aim-base:0.8.
                     type: string
                   model:
-                    description: Model contains AMD Silogen model-specific metadata.
+                    description: Model contains AIM model-specific metadata.
                     properties:
                       canonicalName:
                         description: |-
                           CanonicalName is the canonical model identifier (e.g., mistralai/Mixtral-8x22B-Instruct-v0.1).
-                          Extracted from: org.amd.silogen.model.canonicalName
+                          Extracted from: com.amd.aim.model.canonicalName
                         type: string
                       descriptionFull:
                         description: |-
                           DescriptionFull is the full description.
-                          Extracted from: org.amd.silogen.description.full
+                          Extracted from: com.amd.aim.description.full
                         type: string
                       hfTokenRequired:
                         description: |-
                           HFTokenRequired indicates if a HuggingFace token is required.
-                          Extracted from: org.amd.silogen.hfToken.required
+                          Extracted from: com.amd.aim.hfToken.required
                         type: boolean
                       recommendedDeployments:
                         description: |-
                           RecommendedDeployments contains recommended deployment configurations.
-                          Extracted from: org.amd.silogen.model.recommendedDeployments (parsed from JSON array)
+                          Extracted from: com.amd.aim.model.recommendedDeployments (parsed from JSON array)
                         items:
                           description: RecommendedDeployment describes a recommended
                             deployment configuration for a model.
@@ -1494,36 +1525,36 @@ spec:
                       releaseNotes:
                         description: |-
                           ReleaseNotes contains release notes for this version.
-                          Extracted from: org.amd.silogen.release.notes
+                          Extracted from: com.amd.aim.release.notes
                         type: string
                       source:
                         description: |-
                           Source is the URL where the model can be found.
-                          Extracted from: org.amd.silogen.model.source
+                          Extracted from: com.amd.aim.model.source
                         type: string
                       tags:
                         description: |-
                           Tags are descriptive tags (e.g., ["text-generation", "chat", "instruction"]).
-                          Extracted from: org.amd.silogen.model.tags (comma-separated)
+                          Extracted from: com.amd.aim.model.tags (comma-separated)
                         items:
                           type: string
                         type: array
                       title:
                         description: |-
-                          Title is the Silogen-specific title for the model.
-                          Extracted from: org.amd.silogen.title
+                          Title is the AIM-specific title for the model.
+                          Extracted from: com.amd.aim.title
                         type: string
                       variants:
                         description: |-
                           Variants lists model variants.
-                          Extracted from: org.amd.silogen.model.variants (comma-separated)
+                          Extracted from: com.amd.aim.model.variants (comma-separated)
                         items:
                           type: string
                         type: array
                       versions:
                         description: |-
                           Versions lists available versions.
-                          Extracted from: org.amd.silogen.model.versions (comma-separated)
+                          Extracted from: com.amd.aim.model.versions (comma-separated)
                         items:
                           type: string
                         type: array
@@ -1627,6 +1658,30 @@ spec:
                     AIMModelSource describes a model artifact that must be downloaded for inference.
                     Discovery extracts these from the container's configuration to enable caching and validation.
                   properties:
+                    downloadFilter:
+                      description: |-
+                        DownloadFilter declares which files of this source to download, overriding the
+                        runtime config filter and the hf:// subdirectory-exclude default.
+                        An empty object downloads every file.
+                      properties:
+                        exclude:
+                          description: |-
+                            Exclude specifies glob patterns for files to skip.
+                            Files matching any exclude pattern are removed after include filtering.
+                            Patterns use fnmatch syntax (e.g., ["*/*", "*.bin"]).
+                          items:
+                            type: string
+                          type: array
+                        include:
+                          description: |-
+                            Include specifies glob patterns for files to download.
+                            Only files matching at least one pattern are considered.
+                            If empty, all files pass the include check.
+                            Patterns use fnmatch syntax (e.g., ["*.safetensors", "config.json"]).
+                          items:
+                            type: string
+                          type: array
+                      type: object
                     env:
                       description: |-
                         Env specifies per-source credential overrides.
@@ -1656,7 +1711,9 @@ spec:
                                 description: Selects a key of a ConfigMap.
                                 properties:
                                   key:
-                                    description: The key to select.
+                                    description: |-
+                                      The key to select from the ConfigMap's Data field.
+                                      Keys in the BinaryData field are not currently propagated to container env vars.
                                     type: string
                                   name:
                                     default: ""
@@ -1938,7 +1995,9 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: |-
+                                        The key to select from the ConfigMap's Data field.
+                                        Keys in the BinaryData field are not currently propagated to container env vars.
                                       type: string
                                     name:
                                       default: ""
@@ -2107,6 +2166,30 @@ spec:
                             AIMModelSource describes a model artifact that must be downloaded for inference.
                             Discovery extracts these from the container's configuration to enable caching and validation.
                           properties:
+                            downloadFilter:
+                              description: |-
+                                DownloadFilter declares which files of this source to download, overriding the
+                                runtime config filter and the hf:// subdirectory-exclude default.
+                                An empty object downloads every file.
+                              properties:
+                                exclude:
+                                  description: |-
+                                    Exclude specifies glob patterns for files to skip.
+                                    Files matching any exclude pattern are removed after include filtering.
+                                    Patterns use fnmatch syntax (e.g., ["*/*", "*.bin"]).
+                                  items:
+                                    type: string
+                                  type: array
+                                include:
+                                  description: |-
+                                    Include specifies glob patterns for files to download.
+                                    Only files matching at least one pattern are considered.
+                                    If empty, all files pass the include check.
+                                    Patterns use fnmatch syntax (e.g., ["*.safetensors", "config.json"]).
+                                  items:
+                                    type: string
+                                  type: array
+                              type: object
                             env:
                               description: |-
                                 Env specifies per-source credential overrides.
@@ -2136,7 +2219,9 @@ spec:
                                         description: Selects a key of a ConfigMap.
                                         properties:
                                           key:
-                                            description: The key to select.
+                                            description: |-
+                                              The key to select from the ConfigMap's Data field.
+                                              Keys in the BinaryData field are not currently propagated to container env vars.
                                             type: string
                                           name:
                                             default: ""
@@ -2766,7 +2851,9 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: |-
+                                        The key to select from the ConfigMap's Data field.
+                                        Keys in the BinaryData field are not currently propagated to container env vars.
                                       type: string
                                     name:
                                       default: ""
@@ -2935,6 +3022,30 @@ spec:
                             AIMModelSource describes a model artifact that must be downloaded for inference.
                             Discovery extracts these from the container's configuration to enable caching and validation.
                           properties:
+                            downloadFilter:
+                              description: |-
+                                DownloadFilter declares which files of this source to download, overriding the
+                                runtime config filter and the hf:// subdirectory-exclude default.
+                                An empty object downloads every file.
+                              properties:
+                                exclude:
+                                  description: |-
+                                    Exclude specifies glob patterns for files to skip.
+                                    Files matching any exclude pattern are removed after include filtering.
+                                    Patterns use fnmatch syntax (e.g., ["*/*", "*.bin"]).
+                                  items:
+                                    type: string
+                                  type: array
+                                include:
+                                  description: |-
+                                    Include specifies glob patterns for files to download.
+                                    Only files matching at least one pattern are considered.
+                                    If empty, all files pass the include check.
+                                    Patterns use fnmatch syntax (e.g., ["*.safetensors", "config.json"]).
+                                  items:
+                                    type: string
+                                  type: array
+                              type: object
                             env:
                               description: |-
                                 Env specifies per-source credential overrides.
@@ -2964,7 +3075,9 @@ spec:
                                         description: Selects a key of a ConfigMap.
                                         properties:
                                           key:
-                                            description: The key to select.
+                                            description: |-
+                                              The key to select from the ConfigMap's Data field.
+                                              Keys in the BinaryData field are not currently propagated to container env vars.
                                             type: string
                                           name:
                                             default: ""
@@ -3293,7 +3406,9 @@ spec:
                               description: Selects a key of a ConfigMap.
                               properties:
                                 key:
-                                  description: The key to select.
+                                  description: |-
+                                    The key to select from the ConfigMap's Data field.
+                                    Keys in the BinaryData field are not currently propagated to container env vars.
                                   type: string
                                 name:
                                   default: ""
@@ -3688,31 +3803,30 @@ spec:
                     description: |-
                       BaseImageRef is the value of the AIM_BASE_IMAGE_REF environment variable
                       baked into the image's OCI config at build time. For AIM model images this
-                      records the base image (e.g. "ghcr.io/silogen/aim-base:0.8.5") that the
-                      model image was built from.
+                      records the base image (e.g. "docker.io/amdenterpriseai/aim-base:0.8.
                     type: string
                   model:
-                    description: Model contains AMD Silogen model-specific metadata.
+                    description: Model contains AIM model-specific metadata.
                     properties:
                       canonicalName:
                         description: |-
                           CanonicalName is the canonical model identifier (e.g., mistralai/Mixtral-8x22B-Instruct-v0.1).
-                          Extracted from: org.amd.silogen.model.canonicalName
+                          Extracted from: com.amd.aim.model.canonicalName
                         type: string
                       descriptionFull:
                         description: |-
                           DescriptionFull is the full description.
-                          Extracted from: org.amd.silogen.description.full
+                          Extracted from: com.amd.aim.description.full
                         type: string
                       hfTokenRequired:
                         description: |-
                           HFTokenRequired indicates if a HuggingFace token is required.
-                          Extracted from: org.amd.silogen.hfToken.required
+                          Extracted from: com.amd.aim.hfToken.required
                         type: boolean
                       recommendedDeployments:
                         description: |-
                           RecommendedDeployments contains recommended deployment configurations.
-                          Extracted from: org.amd.silogen.model.recommendedDeployments (parsed from JSON array)
+                          Extracted from: com.amd.aim.model.recommendedDeployments (parsed from JSON array)
                         items:
                           description: RecommendedDeployment describes a recommended
                             deployment configuration for a model.
@@ -3748,36 +3862,36 @@ spec:
                       releaseNotes:
                         description: |-
                           ReleaseNotes contains release notes for this version.
-                          Extracted from: org.amd.silogen.release.notes
+                          Extracted from: com.amd.aim.release.notes
                         type: string
                       source:
                         description: |-
                           Source is the URL where the model can be found.
-                          Extracted from: org.amd.silogen.model.source
+                          Extracted from: com.amd.aim.model.source
                         type: string
                       tags:
                         description: |-
                           Tags are descriptive tags (e.g., ["text-generation", "chat", "instruction"]).
-                          Extracted from: org.amd.silogen.model.tags (comma-separated)
+                          Extracted from: com.amd.aim.model.tags (comma-separated)
                         items:
                           type: string
                         type: array
                       title:
                         description: |-
-                          Title is the Silogen-specific title for the model.
-                          Extracted from: org.amd.silogen.title
+                          Title is the AIM-specific title for the model.
+                          Extracted from: com.amd.aim.title
                         type: string
                       variants:
                         description: |-
                           Variants lists model variants.
-                          Extracted from: org.amd.silogen.model.variants (comma-separated)
+                          Extracted from: com.amd.aim.model.variants (comma-separated)
                         items:
                           type: string
                         type: array
                       versions:
                         description: |-
                           Versions lists available versions.
-                          Extracted from: org.amd.silogen.model.versions (comma-separated)
+                          Extracted from: com.amd.aim.model.versions (comma-separated)
                         items:
                           type: string
                         type: array
@@ -3844,6 +3958,12 @@ spec:
                       This preserves all labels from the image, including those not mapped to structured fields.
                     type: object
                 type: object
+              imageMetadataVersion:
+                description: |-
+                  ImageMetadataVersion identifies the extraction contract used to populate
+                  ImageMetadata.
+                format: int32
+                type: integer
               kind:
                 description: |-
                   Kind classifies the v1alpha2 onboarding flow that produced this
@@ -4004,7 +4124,7 @@ spec:
           rule: '!has(self.spec.modelId)'
         - message: spec.accelerator is only supported on v1alpha2
           rule: '!has(self.spec.accelerator)'
-    served: true
+    served: false
     storage: false
     subresources:
       status: {}
@@ -4271,7 +4391,9 @@ spec:
                                 description: Selects a key of a ConfigMap.
                                 properties:
                                   key:
-                                    description: The key to select.
+                                    description: |-
+                                      The key to select from the ConfigMap's Data field.
+                                      Keys in the BinaryData field are not currently propagated to container env vars.
                                     type: string
                                   name:
                                     default: ""
@@ -4653,7 +4775,9 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: |-
+                                        The key to select from the ConfigMap's Data field.
+                                        Keys in the BinaryData field are not currently propagated to container env vars.
                                       type: string
                                     name:
                                       default: ""
@@ -4822,6 +4946,30 @@ spec:
                             AIMModelSource describes a model artifact that must be downloaded for inference.
                             Discovery extracts these from the container's configuration to enable caching and validation.
                           properties:
+                            downloadFilter:
+                              description: |-
+                                DownloadFilter declares which files of this source to download, overriding the
+                                runtime config filter and the hf:// subdirectory-exclude default.
+                                An empty object downloads every file.
+                              properties:
+                                exclude:
+                                  description: |-
+                                    Exclude specifies glob patterns for files to skip.
+                                    Files matching any exclude pattern are removed after include filtering.
+                                    Patterns use fnmatch syntax (e.g., ["*/*", "*.bin"]).
+                                  items:
+                                    type: string
+                                  type: array
+                                include:
+                                  description: |-
+                                    Include specifies glob patterns for files to download.
+                                    Only files matching at least one pattern are considered.
+                                    If empty, all files pass the include check.
+                                    Patterns use fnmatch syntax (e.g., ["*.safetensors", "config.json"]).
+                                  items:
+                                    type: string
+                                  type: array
+                              type: object
                             env:
                               description: |-
                                 Env specifies per-source credential overrides.
@@ -4851,7 +4999,9 @@ spec:
                                         description: Selects a key of a ConfigMap.
                                         properties:
                                           key:
-                                            description: The key to select.
+                                            description: |-
+                                              The key to select from the ConfigMap's Data field.
+                                              Keys in the BinaryData field are not currently propagated to container env vars.
                                             type: string
                                           name:
                                             default: ""
@@ -5288,7 +5438,9 @@ spec:
                           description: Selects a key of a ConfigMap.
                           properties:
                             key:
-                              description: The key to select.
+                              description: |-
+                                The key to select from the ConfigMap's Data field.
+                                Keys in the BinaryData field are not currently propagated to container env vars.
                               type: string
                             name:
                               default: ""
@@ -5426,31 +5578,30 @@ spec:
                     description: |-
                       BaseImageRef is the value of the AIM_BASE_IMAGE_REF environment variable
                       baked into the image's OCI config at build time. For AIM model images this
-                      records the base image (e.g. "ghcr.io/silogen/aim-base:0.8.5") that the
-                      model image was built from.
+                      records the base image (e.g. "docker.io/amdenterpriseai/aim-base:0.8.
                     type: string
                   model:
-                    description: Model contains AMD Silogen model-specific metadata.
+                    description: Model contains AIM model-specific metadata.
                     properties:
                       canonicalName:
                         description: |-
                           CanonicalName is the canonical model identifier (e.g., mistralai/Mixtral-8x22B-Instruct-v0.1).
-                          Extracted from: org.amd.silogen.model.canonicalName
+                          Extracted from: com.amd.aim.model.canonicalName
                         type: string
                       descriptionFull:
                         description: |-
                           DescriptionFull is the full description.
-                          Extracted from: org.amd.silogen.description.full
+                          Extracted from: com.amd.aim.description.full
                         type: string
                       hfTokenRequired:
                         description: |-
                           HFTokenRequired indicates if a HuggingFace token is required.
-                          Extracted from: org.amd.silogen.hfToken.required
+                          Extracted from: com.amd.aim.hfToken.required
                         type: boolean
                       recommendedDeployments:
                         description: |-
                           RecommendedDeployments contains recommended deployment configurations.
-                          Extracted from: org.amd.silogen.model.recommendedDeployments (parsed from JSON array)
+                          Extracted from: com.amd.aim.model.recommendedDeployments (parsed from JSON array)
                         items:
                           description: RecommendedDeployment describes a recommended
                             deployment configuration for a model.
@@ -5486,36 +5637,36 @@ spec:
                       releaseNotes:
                         description: |-
                           ReleaseNotes contains release notes for this version.
-                          Extracted from: org.amd.silogen.release.notes
+                          Extracted from: com.amd.aim.release.notes
                         type: string
                       source:
                         description: |-
                           Source is the URL where the model can be found.
-                          Extracted from: org.amd.silogen.model.source
+                          Extracted from: com.amd.aim.model.source
                         type: string
                       tags:
                         description: |-
                           Tags are descriptive tags (e.g., ["text-generation", "chat", "instruction"]).
-                          Extracted from: org.amd.silogen.model.tags (comma-separated)
+                          Extracted from: com.amd.aim.model.tags (comma-separated)
                         items:
                           type: string
                         type: array
                       title:
                         description: |-
-                          Title is the Silogen-specific title for the model.
-                          Extracted from: org.amd.silogen.title
+                          Title is the AIM-specific title for the model.
+                          Extracted from: com.amd.aim.title
                         type: string
                       variants:
                         description: |-
                           Variants lists model variants.
-                          Extracted from: org.amd.silogen.model.variants (comma-separated)
+                          Extracted from: com.amd.aim.model.variants (comma-separated)
                         items:
                           type: string
                         type: array
                       versions:
                         description: |-
                           Versions lists available versions.
-                          Extracted from: org.amd.silogen.model.versions (comma-separated)
+                          Extracted from: com.amd.aim.model.versions (comma-separated)
                         items:
                           type: string
                         type: array
@@ -5619,6 +5770,30 @@ spec:
                     AIMModelSource describes a model artifact that must be downloaded for inference.
                     Discovery extracts these from the container's configuration to enable caching and validation.
                   properties:
+                    downloadFilter:
+                      description: |-
+                        DownloadFilter declares which files of this source to download, overriding the
+                        runtime config filter and the hf:// subdirectory-exclude default.
+                        An empty object downloads every file.
+                      properties:
+                        exclude:
+                          description: |-
+                            Exclude specifies glob patterns for files to skip.
+                            Files matching any exclude pattern are removed after include filtering.
+                            Patterns use fnmatch syntax (e.g., ["*/*", "*.bin"]).
+                          items:
+                            type: string
+                          type: array
+                        include:
+                          description: |-
+                            Include specifies glob patterns for files to download.
+                            Only files matching at least one pattern are considered.
+                            If empty, all files pass the include check.
+                            Patterns use fnmatch syntax (e.g., ["*.safetensors", "config.json"]).
+                          items:
+                            type: string
+                          type: array
+                      type: object
                     env:
                       description: |-
                         Env specifies per-source credential overrides.
@@ -5648,7 +5823,9 @@ spec:
                                 description: Selects a key of a ConfigMap.
                                 properties:
                                   key:
-                                    description: The key to select.
+                                    description: |-
+                                      The key to select from the ConfigMap's Data field.
+                                      Keys in the BinaryData field are not currently propagated to container env vars.
                                     type: string
                                   name:
                                     default: ""
@@ -5930,7 +6107,9 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: |-
+                                        The key to select from the ConfigMap's Data field.
+                                        Keys in the BinaryData field are not currently propagated to container env vars.
                                       type: string
                                     name:
                                       default: ""
@@ -6099,6 +6278,30 @@ spec:
                             AIMModelSource describes a model artifact that must be downloaded for inference.
                             Discovery extracts these from the container's configuration to enable caching and validation.
                           properties:
+                            downloadFilter:
+                              description: |-
+                                DownloadFilter declares which files of this source to download, overriding the
+                                runtime config filter and the hf:// subdirectory-exclude default.
+                                An empty object downloads every file.
+                              properties:
+                                exclude:
+                                  description: |-
+                                    Exclude specifies glob patterns for files to skip.
+                                    Files matching any exclude pattern are removed after include filtering.
+                                    Patterns use fnmatch syntax (e.g., ["*/*", "*.bin"]).
+                                  items:
+                                    type: string
+                                  type: array
+                                include:
+                                  description: |-
+                                    Include specifies glob patterns for files to download.
+                                    Only files matching at least one pattern are considered.
+                                    If empty, all files pass the include check.
+                                    Patterns use fnmatch syntax (e.g., ["*.safetensors", "config.json"]).
+                                  items:
+                                    type: string
+                                  type: array
+                              type: object
                             env:
                               description: |-
                                 Env specifies per-source credential overrides.
@@ -6128,7 +6331,9 @@ spec:
                                         description: Selects a key of a ConfigMap.
                                         properties:
                                           key:
-                                            description: The key to select.
+                                            description: |-
+                                              The key to select from the ConfigMap's Data field.
+                                              Keys in the BinaryData field are not currently propagated to container env vars.
                                             type: string
                                           name:
                                             default: ""
@@ -6758,7 +6963,9 @@ spec:
                                   description: Selects a key of a ConfigMap.
                                   properties:
                                     key:
-                                      description: The key to select.
+                                      description: |-
+                                        The key to select from the ConfigMap's Data field.
+                                        Keys in the BinaryData field are not currently propagated to container env vars.
                                       type: string
                                     name:
                                       default: ""
@@ -6927,6 +7134,30 @@ spec:
                             AIMModelSource describes a model artifact that must be downloaded for inference.
                             Discovery extracts these from the container's configuration to enable caching and validation.
                           properties:
+                            downloadFilter:
+                              description: |-
+                                DownloadFilter declares which files of this source to download, overriding the
+                                runtime config filter and the hf:// subdirectory-exclude default.
+                                An empty object downloads every file.
+                              properties:
+                                exclude:
+                                  description: |-
+                                    Exclude specifies glob patterns for files to skip.
+                                    Files matching any exclude pattern are removed after include filtering.
+                                    Patterns use fnmatch syntax (e.g., ["*/*", "*.bin"]).
+                                  items:
+                                    type: string
+                                  type: array
+                                include:
+                                  description: |-
+                                    Include specifies glob patterns for files to download.
+                                    Only files matching at least one pattern are considered.
+                                    If empty, all files pass the include check.
+                                    Patterns use fnmatch syntax (e.g., ["*.safetensors", "config.json"]).
+                                  items:
+                                    type: string
+                                  type: array
+                              type: object
                             env:
                               description: |-
                                 Env specifies per-source credential overrides.
@@ -6956,7 +7187,9 @@ spec:
                                         description: Selects a key of a ConfigMap.
                                         properties:
                                           key:
-                                            description: The key to select.
+                                            description: |-
+                                              The key to select from the ConfigMap's Data field.
+                                              Keys in the BinaryData field are not currently propagated to container env vars.
                                             type: string
                                           name:
                                             default: ""
@@ -7285,7 +7518,9 @@ spec:
                               description: Selects a key of a ConfigMap.
                               properties:
                                 key:
-                                  description: The key to select.
+                                  description: |-
+                                    The key to select from the ConfigMap's Data field.
+                                    Keys in the BinaryData field are not currently propagated to container env vars.
                                   type: string
                                 name:
                                   default: ""
@@ -7680,31 +7915,30 @@ spec:
                     description: |-
                       BaseImageRef is the value of the AIM_BASE_IMAGE_REF environment variable
                       baked into the image's OCI config at build time. For AIM model images this
-                      records the base image (e.g. "ghcr.io/silogen/aim-base:0.8.5") that the
-                      model image was built from.
+                      records the base image (e.g. "docker.io/amdenterpriseai/aim-base:0.8.
                     type: string
                   model:
-                    description: Model contains AMD Silogen model-specific metadata.
+                    description: Model contains AIM model-specific metadata.
                     properties:
                       canonicalName:
                         description: |-
                           CanonicalName is the canonical model identifier (e.g., mistralai/Mixtral-8x22B-Instruct-v0.1).
-                          Extracted from: org.amd.silogen.model.canonicalName
+                          Extracted from: com.amd.aim.model.canonicalName
                         type: string
                       descriptionFull:
                         description: |-
                           DescriptionFull is the full description.
-                          Extracted from: org.amd.silogen.description.full
+                          Extracted from: com.amd.aim.description.full
                         type: string
                       hfTokenRequired:
                         description: |-
                           HFTokenRequired indicates if a HuggingFace token is required.
-                          Extracted from: org.amd.silogen.hfToken.required
+                          Extracted from: com.amd.aim.hfToken.required
                         type: boolean
                       recommendedDeployments:
                         description: |-
                           RecommendedDeployments contains recommended deployment configurations.
-                          Extracted from: org.amd.silogen.model.recommendedDeployments (parsed from JSON array)
+                          Extracted from: com.amd.aim.model.recommendedDeployments (parsed from JSON array)
                         items:
                           description: RecommendedDeployment describes a recommended
                             deployment configuration for a model.
@@ -7740,36 +7974,36 @@ spec:
                       releaseNotes:
                         description: |-
                           ReleaseNotes contains release notes for this version.
-                          Extracted from: org.amd.silogen.release.notes
+                          Extracted from: com.amd.aim.release.notes
                         type: string
                       source:
                         description: |-
                           Source is the URL where the model can be found.
-                          Extracted from: org.amd.silogen.model.source
+                          Extracted from: com.amd.aim.model.source
                         type: string
                       tags:
                         description: |-
                           Tags are descriptive tags (e.g., ["text-generation", "chat", "instruction"]).
-                          Extracted from: org.amd.silogen.model.tags (comma-separated)
+                          Extracted from: com.amd.aim.model.tags (comma-separated)
                         items:
                           type: string
                         type: array
                       title:
                         description: |-
-                          Title is the Silogen-specific title for the model.
-                          Extracted from: org.amd.silogen.title
+                          Title is the AIM-specific title for the model.
+                          Extracted from: com.amd.aim.title
                         type: string
                       variants:
                         description: |-
                           Variants lists model variants.
-                          Extracted from: org.amd.silogen.model.variants (comma-separated)
+                          Extracted from: com.amd.aim.model.variants (comma-separated)
                         items:
                           type: string
                         type: array
                       versions:
                         description: |-
                           Versions lists available versions.
-                          Extracted from: org.amd.silogen.model.versions (comma-separated)
+                          Extracted from: com.amd.aim.model.versions (comma-separated)
                         items:
                           type: string
                         type: array
@@ -7836,6 +8070,12 @@ spec:
                       This preserves all labels from the image, including those not mapped to structured fields.
                     type: object
                 type: object
+              imageMetadataVersion:
+                description: |-
+                  ImageMetadataVersion identifies the extraction contract used to populate
+                  ImageMetadata.
+                format: int32
+                type: integer
               kind:
                 description: |-
                   Kind classifies the v1alpha2 onboarding flow that produced this

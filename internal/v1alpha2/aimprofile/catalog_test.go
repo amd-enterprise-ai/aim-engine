@@ -23,6 +23,8 @@
 package aimprofile
 
 import (
+	"reflect"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -236,6 +238,156 @@ env_vars: {}
 	}
 }
 
+func TestParseProfileYAMLIntoCatalogItem_DeclaredDownloadFilter(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		modelID     string
+		declaration string
+		wantSources []aimv1alpha1.AIMModelSource
+	}{
+		{
+			name:        "absent declaration keeps the default source",
+			modelID:     "org/model",
+			wantSources: []aimv1alpha1.AIMModelSource{{ModelID: "org/model", SourceURI: "hf://org/model"}},
+		},
+		{
+			name:        "null declaration is no declaration",
+			modelID:     "org/model",
+			declaration: "download_filter: null\n",
+			wantSources: []aimv1alpha1.AIMModelSource{{ModelID: "org/model", SourceURI: "hf://org/model"}},
+		},
+		{
+			name:        "empty object requests the complete repository",
+			modelID:     "org/model",
+			declaration: "download_filter: {}\n",
+			wantSources: []aimv1alpha1.AIMModelSource{{
+				ModelID: "org/model", SourceURI: "hf://org/model", DownloadFilter: &aimv1alpha1.AIMDownloadFilter{},
+			}},
+		},
+		{
+			name:    "include and exclude globs are carried",
+			modelID: "org/model",
+			declaration: `download_filter:
+  include: ["*.safetensors", "transformer/*"]
+  exclude: ["*.bin"]
+`,
+			wantSources: []aimv1alpha1.AIMModelSource{{
+				ModelID:   "org/model",
+				SourceURI: "hf://org/model",
+				DownloadFilter: &aimv1alpha1.AIMDownloadFilter{
+					Include: []string{"*.safetensors", "transformer/*"},
+					Exclude: []string{"*.bin"},
+				},
+			}},
+		},
+		{
+			name:        "a declaration without model_id has no source to attach to",
+			declaration: "download_filter: {}\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := "aim_id: org/model\n"
+			if tc.modelID != "" {
+				raw += "model_id: " + tc.modelID + "\n"
+			}
+			raw += `metadata:
+  engine: vllm
+  metric: latency
+  precision: fp16
+  type: optimized
+engine_args: {}
+env_vars: {}
+` + tc.declaration
+			item, err := parseProfileYAMLIntoCatalogItem(
+				[]byte(raw),
+				"org/model/vllm-mi300x-fp16-tp1-latency.yaml",
+				"org/model",
+				"registry.example/aim-model:test",
+				"registry.example/aim-base:test",
+				"test",
+			)
+			if err != nil {
+				t.Fatalf("parseProfileYAMLIntoCatalogItem: %v", err)
+			}
+			if !reflect.DeepEqual(item.Spec.ModelSources, tc.wantSources) {
+				t.Errorf("ModelSources = %#v, want %#v", item.Spec.ModelSources, tc.wantSources)
+			}
+			if _, ok := item.YAMLContract.Extensions().TopLevel["download_filter"]; ok {
+				t.Errorf("download_filter must not be projected to the runtime profile: %s", item.YAMLContract.Encode())
+			}
+		})
+	}
+}
+
+func TestParseProfileYAMLIntoCatalogItem_MinHostMemory(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name        string
+		declaration string
+		want        string
+		wantErr     bool
+	}{
+		{name: "absent leaves the floor unset"},
+		{name: "GiB value becomes a quantity", declaration: "  min_host_memory_gi: 256\n", want: "256Gi"},
+		{name: "numeric string is accepted", declaration: "  min_host_memory_gi: \"256\"\n", want: "256Gi"},
+		{name: "whole-number float is accepted", declaration: "  min_host_memory_gi: 256.0\n", want: "256Gi"},
+		{name: "zero fails the parse", declaration: "  min_host_memory_gi: 0\n", wantErr: true},
+		{name: "fractional value fails the parse", declaration: "  min_host_memory_gi: 1.5\n", wantErr: true},
+		{name: "non-numeric value fails the parse", declaration: "  min_host_memory_gi: lots\n", wantErr: true},
+		{name: "list value fails the parse", declaration: "  min_host_memory_gi: [256]\n", wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			raw := []byte(`aim_id: org/model
+model_id: org/model
+metadata:
+  engine: vllm
+  metric: latency
+  precision: fp16
+  type: optimized
+` + tc.declaration + `engine_args: {}
+env_vars: {}
+`)
+			item, err := parseProfileYAMLIntoCatalogItem(
+				raw,
+				"org/model/vllm-mi300x-fp16-tp1-latency.yaml",
+				"org/model",
+				"registry.example/aim-model:test",
+				"registry.example/aim-base:test",
+				"test",
+			)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(err.Error(), "min_host_memory_gi") {
+					t.Fatalf("parseProfileYAMLIntoCatalogItem error = %v, want one naming min_host_memory_gi", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("parseProfileYAMLIntoCatalogItem: %v", err)
+			}
+			got := ""
+			if item.Spec.MinHostMemory != nil {
+				got = item.Spec.MinHostMemory.String()
+			}
+			if got != tc.want {
+				t.Errorf("MinHostMemory = %q, want %q", got, tc.want)
+			}
+			_, opaque := item.YAMLContract.Extensions().Metadata["min_host_memory_gi"]
+			if declared := tc.declaration != ""; opaque != declared {
+				t.Errorf("min_host_memory_gi opaque extension = %v, want %v: %s", opaque, declared, item.YAMLContract.Encode())
+			}
+		})
+	}
+}
+
 // TestParseDiscoveryCatalog_BoundProfilesWinOverGeneral pins the precedence
 // rule that resolves the v1alpha2-profile-via-model-cpu-live oscillation:
 // when an image leaks `general/<x>.yaml` from a base layer alongside a
@@ -280,7 +432,7 @@ env_vars: {}
 			FlattenProfilePath("general/vllm-cpu-bf16-tp1-latency.yaml"):         generalYAML,
 			DiscoveryCacheMetadataKey: `{
   "aimId": "Qwen/Qwen3-0.6B",
-  "sourceImage": "ghcr.io/silogen/aim-cpu-qwen-qwen3-0-6b:0.12.0-rc16",
+  "sourceImage": "ghcr.io/amdenterpriseai/aim-cpu-qwen-qwen3-0-6b:0.12.0-rc16",
   "discoveryCommandVersion": "v1"
 }`,
 		},
@@ -376,7 +528,7 @@ env_vars: {}
 			FlattenProfilePath("general/vllm-cpu-bf16-tp1-latency.yaml"): generalYAML,
 			DiscoveryCacheMetadataKey: `{
   "aimId": "Qwen/Qwen3-0.6B",
-  "sourceImage": "ghcr.io/silogen/aim-cpu-qwen-qwen3-0-6b:0.12.0-rc16",
+  "sourceImage": "ghcr.io/amdenterpriseai/aim-cpu-qwen-qwen3-0-6b:0.12.0-rc16",
   "discoveryCommandVersion": "v1"
 }`,
 		},
@@ -414,7 +566,7 @@ func TestParseDiscoveryCatalog_BaseImageGeneralYamlsAreBaseProfiles(t *testing.T
 		Data: map[string]string{
 			FlattenProfilePath("general/vllm-mi300x-bf16-tp1-latency.yaml"): generalYAML,
 			DiscoveryCacheMetadataKey: `{
-  "sourceImage": "ghcr.io/silogen/aim-base-vllm:0.1.0",
+  "sourceImage": "ghcr.io/amdenterpriseai/aim-base-vllm:0.1.0",
   "discoveryCommandVersion": "v1"
 }`,
 		},
@@ -470,7 +622,7 @@ metadata:
 		Data: map[string]string{
 			FlattenProfilePath("general/vllm-mi300x-bf16-tp1-latency.yaml"): yaml,
 			DiscoveryCacheMetadataKey: `{
-  "sourceImage": "ghcr.io/silogen/aim-base-vllm:0.1.0",
+  "sourceImage": "ghcr.io/amdenterpriseai/aim-base-vllm:0.1.0",
   "discoveryCommandVersion": "v1"
 }`,
 		},

@@ -22,8 +22,6 @@
 
 package v1alpha1
 
-import "strings"
-
 // RecommendedDeployment describes a recommended deployment configuration for a model.
 type RecommendedDeployment struct {
 	// GPUModel is the GPU model name (e.g., MI300X, MI325X).
@@ -56,32 +54,9 @@ type RecommendedDeployment struct {
 	Description string `json:"description,omitempty"`
 }
 
-// IsGPUDeployment reports whether this recommended deployment targets a GPU
-// accelerator (the only kind v1alpha1 AIMServiceTemplates can deploy).
-//
-// Returns false when the OCI label encodes a CPU profile via gpuModel="CPU"
-// (case-insensitive). Such entries are surfaced verbatim in
-// status.imageMetadata.model.recommendedDeployments for transparency, but
-// the v1alpha1 template builder skips them: the legacy GPU-availability
-// check has no notion of CPU "GPU models" and would mark the resulting
-// AIMServiceTemplate NotAvailable. CPU profiles are produced as
-// AIMProfiles by the v1alpha2 native discovery pipeline.
-func (d *RecommendedDeployment) IsGPUDeployment() bool {
-	if d == nil {
-		return false
-	}
-	// An empty gpuModel with a non-zero gpuCount is "any GPU is fine"
-	// (the GPU readiness check accepts the first available model). That
-	// is still a GPU deployment, so only an explicit "CPU" string disqualifies.
-	if strings.EqualFold(strings.TrimSpace(d.GPUModel), "CPU") {
-		return false
-	}
-	return true
-}
-
 // ImageMetadata contains metadata extracted from or provided for a container image.
 type ImageMetadata struct {
-	// Model contains AMD Silogen model-specific metadata.
+	// Model contains AIM model-specific metadata.
 	// +optional
 	Model *ModelMetadata `json:"model,omitempty"`
 
@@ -96,7 +71,7 @@ type ImageMetadata struct {
 
 	// BaseImageRef is the value of the AIM_BASE_IMAGE_REF environment variable
 	// baked into the image's OCI config at build time. For AIM model images this
-	// records the base image (e.g. "ghcr.io/silogen/aim-base:0.8.5") that the
+	// records the base image (e.g. "docker.io/amdenterpriseai/aim-base:0.8.5") that the
 	// model image was built from. Used by the AIMModel controller to resolve
 	// the deployment image for fine-tuned models whose spec.image is omitted
 	// (versionPolicy=latest or any).
@@ -104,55 +79,56 @@ type ImageMetadata struct {
 	BaseImageRef string `json:"baseImageRef,omitempty"`
 }
 
-// ModelMetadata contains AMD Silogen model-specific metadata extracted from image labels.
+// ModelMetadata contains AIM model-specific metadata extracted from image labels.
+// Each field falls back to the legacy org.amd.silogen. label with the same suffix.
 type ModelMetadata struct {
 	// CanonicalName is the canonical model identifier (e.g., mistralai/Mixtral-8x22B-Instruct-v0.1).
-	// Extracted from: org.amd.silogen.model.canonicalName
+	// Extracted from: com.amd.aim.model.canonicalName
 	// +optional
 	CanonicalName string `json:"canonicalName,omitempty"`
 
 	// Source is the URL where the model can be found.
-	// Extracted from: org.amd.silogen.model.source
+	// Extracted from: com.amd.aim.model.source
 	// +optional
 	Source string `json:"source,omitempty"`
 
 	// Tags are descriptive tags (e.g., ["text-generation", "chat", "instruction"]).
-	// Extracted from: org.amd.silogen.model.tags (comma-separated)
+	// Extracted from: com.amd.aim.model.tags (comma-separated)
 	// +optional
 	Tags []string `json:"tags,omitempty"`
 
 	// Versions lists available versions.
-	// Extracted from: org.amd.silogen.model.versions (comma-separated)
+	// Extracted from: com.amd.aim.model.versions (comma-separated)
 	// +optional
 	Versions []string `json:"versions,omitempty"`
 
 	// Variants lists model variants.
-	// Extracted from: org.amd.silogen.model.variants (comma-separated)
+	// Extracted from: com.amd.aim.model.variants (comma-separated)
 	// +optional
 	Variants []string `json:"variants,omitempty"`
 
 	// HFTokenRequired indicates if a HuggingFace token is required.
-	// Extracted from: org.amd.silogen.hfToken.required
+	// Extracted from: com.amd.aim.hfToken.required
 	// +optional
 	HFTokenRequired bool `json:"hfTokenRequired,omitempty"`
 
-	// Title is the Silogen-specific title for the model.
-	// Extracted from: org.amd.silogen.title
+	// Title is the AIM-specific title for the model.
+	// Extracted from: com.amd.aim.title
 	// +optional
 	Title string `json:"title,omitempty"`
 
 	// DescriptionFull is the full description.
-	// Extracted from: org.amd.silogen.description.full
+	// Extracted from: com.amd.aim.description.full
 	// +optional
 	DescriptionFull string `json:"descriptionFull,omitempty"`
 
 	// ReleaseNotes contains release notes for this version.
-	// Extracted from: org.amd.silogen.release.notes
+	// Extracted from: com.amd.aim.release.notes
 	// +optional
 	ReleaseNotes string `json:"releaseNotes,omitempty"`
 
 	// RecommendedDeployments contains recommended deployment configurations.
-	// Extracted from: org.amd.silogen.model.recommendedDeployments (parsed from JSON array)
+	// Extracted from: com.amd.aim.model.recommendedDeployments (parsed from JSON array)
 	// +optional
 	RecommendedDeployments []RecommendedDeployment `json:"recommendedDeployments,omitempty"`
 }

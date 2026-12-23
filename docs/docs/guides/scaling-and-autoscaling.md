@@ -5,7 +5,7 @@ AIM Engine supports static replica scaling and KEDA-based autoscaling with OpenT
 :::{admonition} v1alpha2
 :class: note
 
-Examples on this page use `aim.eai.amd.com/v1alpha2`. The `spec.replicas`, `spec.minReplicas`, `spec.maxReplicas`, and `spec.autoScaling` fields are identical across versions — only the resolution shape differs (`spec.profile` and `spec.model` instead of `spec.template`). For the legacy template-shaped service, see [Legacy AIMService](../legacy/aimservice-v1alpha1.md).
+Examples on this page use `aim.eai.amd.com/v1alpha2`.
 :::
 ## Static Scaling
 
@@ -16,28 +16,12 @@ apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMService
 metadata:
   name: qwen-chat
-  annotations:
-    # Migration window: spec.model.image alone routes to the legacy
-    # template pipeline by default. The annotation opts in to the
-    # v1alpha2 profile pipeline, which auto-creates a dedicated AIMModel
-    # for this image. See admin/upgrading.md#migration-window.
-    aim.eai.amd.com/reconciler-pipeline: profile
 spec:
   model:
     image: amdenterpriseai/aim-qwen-qwen3-32b:0.8.5
   replicas: 3
 ```
 
-:::{admonition} Migration window
-:class: note
-
-Until v1alpha1 is removed, the
-`aim.eai.amd.com/reconciler-pipeline: profile` annotation is required on
-model-only services using either `spec.model.image` or `spec.model.name`.
-To skip the annotation, reference an existing AIMProfile with
-`spec.profile.name`, or include a `spec.profile.selector`. See
-[Migration window](../admin/upgrading.md#migration-window).
-:::
 ## Autoscaling with KEDA
 
 For demand-based scaling, use `minReplicas` and `maxReplicas` instead of `replicas`. AIM Engine stamps the InferenceService with `autoscalerClass=external` and creates a controller-owned KEDA `ScaledObject` that manages scaling. At least one scaling trigger is required: a custom metric (`autoScaling.metrics`) or scale-from-zero (`minReplicas: 0`, which supplies a gateway activation trigger). Configuring `minReplicas`/`maxReplicas` with `minReplicas >= 1` and no metric is rejected with `ConfigValid=False` (reason `AutoscalingRequiresMetrics`).
@@ -56,6 +40,13 @@ Install KEDA and the OpenTelemetry integration:
 See [Optional Envoy Gateway scale-from-zero](../admin/envoy-gateway-scale-from-zero.md)
 for provider, Gateway policy, and collector configuration.
 
+AIM Engine checks at startup whether the cluster serves the OpenTelemetry
+Operator's `OpenTelemetryCollector` API. If you install the OpenTelemetry
+Operator after AIM Engine, restart AIM Engine. Without the API, a service whose
+collector AIM Engine creates is `Failed` with `ConfigValid=False`, and its
+`OpenTelemetryCollectorReady` condition has the reason
+[`OpenTelemetryCollectorUnavailable`](../reference/conditions.md#opentelemetrycollectorready).
+
 ### Basic Autoscaling
 
 `minReplicas`/`maxReplicas` define the scaling bounds; a metric tells KEDA when
@@ -67,8 +58,6 @@ apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMService
 metadata:
   name: qwen-chat
-  annotations:
-    aim.eai.amd.com/reconciler-pipeline: profile
 spec:
   model:
     image: amdenterpriseai/aim-qwen-qwen3-32b:0.8.5
@@ -92,8 +81,10 @@ spec:
 AIM Engine automatically:
 
 1. Stamps the InferenceService with `autoscalerClass=external` so KServe writes no autoscaler of its own
-2. Injects an OpenTelemetry sidecar for metrics collection
+2. Gets an `OpenTelemetryCollector` (`{isvc-name}-predictor`) for the predictor, which the OpenTelemetry Operator injects as a sidecar, `otc-container`, into the predictor pods. The sidecar scrapes the vLLM metrics of its pod and sends the metrics named in `metricNames` to keda-otel-add-on. By default KServe creates the collector from the `opentelemetryCollector` settings of its `inferenceservice-config`. With [`podMetricsCollector.provider: AIMEngine`](../concepts/runtime-config.md#pod-metrics-collector) in the service or its runtime config, AIM Engine creates it: the sidecar scrapes every `5s`, requests `200m` CPU and `512Mi` memory, is limited to `1` CPU and `2Gi` memory, runs without privilege escalation and drops all capabilities. AIM Engine then creates a new InferenceService only once its collector exists. For namespaces that enforce the Pod Security Standard `restricted`, see [Restricted Pod Security](restricted-pod-security.md#autoscaling-sidecar)
 3. Creates a controller-owned KEDA `ScaledObject` targeting the predictor `Deployment`; KEDA in turn manages the HPA (`keda-hpa-{isvc-name}-predictor`, based on the derived InferenceService name)
+
+When you remove `minReplicas`, `maxReplicas` and `autoScaling` from the service, AIM Engine deletes the `ScaledObject` and the collector it created, removes the `HPAReady` condition, and the predictor runs `replicas` pods (default 1).
 
 ### Scale to Zero
 
@@ -122,8 +113,6 @@ apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMService
 metadata:
   name: qwen-chat
-  annotations:
-    aim.eai.amd.com/reconciler-pipeline: profile
 spec:
   model:
     image: amdenterpriseai/aim-qwen-qwen3-32b:0.8.5
@@ -178,7 +167,7 @@ Provide the activation query through the default RuntimeConfig to apply it to
 all AIMServices that do not select another `runtimeConfigName`:
 
 ```yaml
-apiVersion: aim.eai.amd.com/v1alpha1
+apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMClusterRuntimeConfig
 metadata:
   name: default
@@ -210,8 +199,6 @@ apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMService
 metadata:
   name: qwen-chat
-  annotations:
-    aim.eai.amd.com/reconciler-pipeline: profile
 spec:
   model:
     image: amdenterpriseai/aim-qwen-qwen3-32b:0.8.5
@@ -246,9 +233,9 @@ Common vLLM metrics for scaling decisions:
 | Field | Description |
 |-------|-------------|
 | `backend` | Metrics backend (`opentelemetry`) |
-| `serverAddress` | KEDA OTel scaler address (default: `keda-otel-scaler.keda.svc:4317`) |
-| `metricNames` | Metric names to query |
-| `query` | Query expression |
+| `serverAddress` | gRPC address of the KEDA OTel scaler that the `ScaledObject` trigger queries (default: Helm value `scaleFromZero.scalerAddress`, `keda-otel-scaler.keda.svc:4318`). The sidecar sends the metrics to `scaleFromZero.receiverEndpoint` (`keda-otel-scaler.keda.svc:4317`) instead |
+| `metricNames` | Metric names that the sidecar forwards to keda-otel-add-on. List every metric that `query` reads: the sidecar forwards no other metric. The first name is the query when `query` is not set |
+| `query` | Query that the KEDA OTel scaler runs. A bare metric name is scoped to the pods of the service. A metric that sets `query` without `metricNames` receives no data, and the service reports `PodMetricsForwarded=False` with reason `QueryMetricsNotListed` |
 | `operationOverTime` | Aggregation: `last_one`, `avg`, `max`, `min`, `rate`, `count` |
 
 ### Target Types

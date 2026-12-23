@@ -5,7 +5,7 @@
 :::{admonition} v1alpha2
 :class: note
 
-This page documents the `aim.eai.amd.com/v1alpha2` API. For the v1alpha1 `spec.template` shape see [Legacy AIMService](../legacy/aimservice-v1alpha1.md).
+This page documents the `aim.eai.amd.com/v1alpha2` API.
 :::
 ## Lifecycle
 
@@ -30,10 +30,10 @@ A v1alpha2 `AIMService` reaches a deployable `AIMProfile` through one of five sh
 | Shape | Spec | Use case |
 |---|---|---|
 | [**By name**](#by-name) | `spec.profile.name` | You know exactly which profile to deploy |
-| [**By model**](#by-model) | `spec.model.name` + migration annotation | You know the model; let the controller pick the best deployable profile |
+| [**By model**](#by-model) | `spec.model.name` | You know the model; let the controller pick the best deployable profile |
 | [**Model + selector**](#model--selector) | `spec.model.name` + `spec.profile.selector` | Narrow a model's profile pool by precision / accelerator / engine |
 | [**Global selector**](#global-selector) | `spec.profile.selector` (no `spec.model`) | Reach profiles via labels — `aimId` or `modelRef` required |
-| [**By image**](#by-image) | `spec.model.image` + `aim.eai.amd.com/reconciler-pipeline: profile` annotation | One-shot deploy straight from a container image; the controller looks up or auto-creates an `AIMModel` for that image |
+| [**By image**](#by-image) | `spec.model.image` | One-shot deploy straight from a container image; the controller looks up or auto-creates an `AIMModel` for that image |
 
 In all shapes except explicit profile name, the controller applies the shared deterministic [profile ranking](../guides/deploying-services.md#ranking) and resolves to a single profile. The resolved profile is recorded in `status.resolvedProfile` (name, scope, kind, uid).
 
@@ -65,10 +65,6 @@ spec:
 ```
 
 `spec.model.name` is shorthand for `spec.profile.selector.modelRef.name` plus the implicit `role=Deployable` filter. The candidate pool is every deployable profile owned by that AIMModel (or AIMClusterModel of the same name). Ranking selects the best.
-
-During the v1alpha1 → v1alpha2 migration window, a model-only shape must also
-set `aim.eai.amd.com/reconciler-pipeline: profile`. Adding any
-`spec.profile.*` selector selects the profile pipeline by spec shape.
 
 ### Model + selector
 
@@ -104,7 +100,7 @@ The CRD requires at least one of `selector.aimId` or `selector.modelRef.name` so
 
 ### By image
 
-For one-shot deploys when you only have an AIM container image. Requires the migration-window annotation to opt into the v1alpha2 profile pipeline (the legacy v1alpha1 template pipeline is the default for image-only services until v1alpha1 is removed — see [Migration window](../admin/upgrading.md#migration-window)).
+For one-shot deploys when you only have an AIM container image.
 
 ```yaml
 apiVersion: aim.eai.amd.com/v1alpha2
@@ -112,8 +108,6 @@ kind: AIMService
 metadata:
   name: qwen-chat
   namespace: ml-team
-  annotations:
-    aim.eai.amd.com/reconciler-pipeline: profile
 spec:
   model:
     image: amdenterpriseai/aim-qwen-qwen3-32b:0.8.5
@@ -148,7 +142,7 @@ A natural rebind happens when the existing binding is no longer usable:
 | Trigger | Mechanism |
 |---|---|
 | Bound profile deleted | The `Get` for `status.resolvedProfile` returns NotFound → re-rank against remaining candidates. |
-| Bound profile no longer matches the current selector | The user narrowed `spec.profile.selector` (or `spec.model.name` changed) and the bound profile no longer passes the filter → re-rank with the new intent. |
+| Bound profile no longer matches the current selector | The user narrowed `spec.profile.selector` (or [changed the model](#change-a-services-model)) and the bound profile no longer passes the filter → re-rank with the new intent. |
 | Bound profile drops below the `minimumType` floor | The bound profile's `type` is now below the selector's `minimumType` (e.g. retyped to `unoptimized` while the floor is `optimized`) → re-rank. |
 | Transient infrastructure error fetching the bound profile | Re-rank rather than risk serving a stale binding through an outage. |
 
@@ -177,9 +171,25 @@ Leaving the annotation in place is safe — the ranker is deterministic and `Pro
 
 Stickiness is a default-on protection, not a guarantee. The strongest guarantee is `spec.profile.name`: by name there's no ranking at all, so the binding is fixed for the lifetime of the spec.
 
+### Change a service's model
+
+`spec.model` can't be edited in place. To move a service to another AIMModel, remove `spec.model` and set `spec.profile.name` to one of the new AIMModel's AIMProfiles in one update. To select by model again, add `spec.model.name` back and remove `spec.profile` in a second update:
+
+```bash
+kubectl get aimprofile -n <namespace> -l aim.eai.amd.com/source-model=<new-model>
+kubectl patch aimservice <service> -n <namespace> --type merge \
+  -p '{"spec":{"model":null,"profile":{"name":"<AIMProfile of the new model>"}}}'
+kubectl patch aimservice <service> -n <namespace> --type merge \
+  -p '{"spec":{"model":{"name":"<new-model>"},"profile":null}}'
+```
+
+The first update rolls the service's InferenceService onto the new AIMProfile in place. The second keeps that binding, because the AIMProfile belongs to the new model. A service that already uses `spec.profile.name` changes model by pointing it at another AIMProfile. When both `spec.profile.name` and `spec.model` are set, `spec.profile.name` wins and `spec.model` is ignored.
+
+Once the predictor rollout finishes, the controller deletes the Dedicated AIMProfileCache and the overlay AIMProfile the service used for the old AIMProfile. Shared AIMProfileCaches stay; they belong to their AIMProfile. For a service with `servingAPI: LLMInferenceService`, the controller waits until the `LLMInferenceService` is Ready, a ready workload pod serves the new AIMProfile, and no workload pod still uses the old one.
+
 ## Profile overlays
 
-Sometimes you want to tweak a published profile for one service without forking it. `spec.profileOverrides` creates a service-owned **overlay AIMProfile** derived from `spec.profile.name`:
+Sometimes you want to tweak a published profile for one service without forking it. `spec.profileOverrides` creates a service-owned **overlay AIMProfile** derived from the profile that `spec.profile` resolves:
 
 ```yaml
 spec:
@@ -199,14 +209,24 @@ What happens:
 1. The controller materialises an `AIMProfile` named `<seed>-<service>-overlay-<hash>` in the service's namespace.
 2. The overlay carries `profile-role: deployable`, `profile-origin: derived`, and an annotation pointing back at the service.
 3. Downstream (cache, ConfigMap, KServe wiring) keys off the overlay — so the override participates in cache-key computation, not just runtime env wiring.
-4. The overlay is owner-referenced by the service and garbage-collected on service deletion.
+4. The overlay is owner-referenced by the service and garbage-collected on service deletion, or once the service has rolled out on another AIMProfile.
 
 The override field set mirrors [`ProfileOverrides`](profilesets.md#overrides)
 used by AIMProfileSet derivation — the same internal primitive applies both.
 Feature overrides are additive and can explicitly assert capabilities such as
 `adapters` when a legacy or custom profile omits the corresponding metadata.
 
-`spec.profileOverrides` requires `spec.profile.name`; it can't be combined with a selector-based resolution shape.
+When `profileOverrides.modelSources` replaces the seed's weights, the seed must
+identify its clean AIM runtime. Discovered profiles receive this from
+`AIM_BASE_IMAGE_REF`; hand-authored deployable profiles set
+`spec.baseImageRef`, which supplies the aim-base name and tag; the registry and
+org come from the selected RuntimeConfig's `baseImageRegistry`, or from the
+seed's `spec.image`. If it is absent, the service reports
+`BaseImageUnresolved`, retains any existing inference resources, and does not
+guess from the seed image's registry or tag. Configuration-only overlays do
+not require the field.
+
+`spec.profileOverrides` requires `spec.profile` (`name` or `selector`). The API server refuses it on a service without `spec.profile`, for example the by-model and by-image shapes.
 
 ## Caching
 
@@ -215,7 +235,7 @@ When the resolved profile has `spec.caching.enabled: true` (namespace-scoped pro
 | Mode | Behavior |
 |---|---|
 | `Shared` (default) | The cache PVC is shared across services using the same profile. Reused indefinitely; outlives any single service. |
-| `Dedicated` | Each service gets its own cache PVC, garbage-collected with the service. |
+| `Dedicated` | Each service gets its own cache PVC, deleted with the service or once the service has rolled out on another AIMProfile. |
 
 ```yaml
 spec:
@@ -236,6 +256,8 @@ See [Model Caching](caching.md) for the full hierarchy (AIMProfileCache → AIMA
 | `imagePullSecrets` | Service-level secrets, merged with the profile's. |
 | `serviceAccountName` | Pod service account for the inference workload. |
 | `priorityClassName` | Pod priority class. |
+| `tolerations` | Pod tolerations for the inference workload and its adapter staging Jobs. Replaces the runtime config's list as a whole; `[]` removes it. See [Tolerations](runtime-config.md#tolerations). |
+| `podSecurityContext` / `securityContext` | Pod security context and inference container security context. Each one replaces the runtime config's value as a whole, also when it is `{}`. See [Security contexts](runtime-config.md#security-contexts). |
 
 For example, a one-GPU service can override CPU and memory while inheriting the
 profile's accelerator request and limit:
@@ -250,6 +272,68 @@ spec:
       cpu: "16"
       memory: 128Gi
 ```
+
+## Serving API
+
+`spec.servingAPI` selects the KServe API that serves the service:
+
+| Value | Served by |
+|---|---|
+| `InferenceService` (default) | A KServe `InferenceService` that references the profile's projected `ServingRuntime`. |
+| `LLMInferenceService` | A KServe `LLMInferenceService` that references the profile's projected `LLMInferenceServiceConfig` through `spec.baseRefs`. |
+
+The field is immutable, so a service never moves to a different API. `status.servingAPI` reports the API that serves the service.
+
+```yaml
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMService
+metadata:
+  name: qwen-chat
+spec:
+  profile:
+    name: qwen3-32b-mi300x
+  servingAPI: LLMInferenceService
+```
+
+`LLMInferenceService` requires:
+
+- `spec.profile`, because only the profile pipeline serves it;
+- the KServe LLMInferenceService controller and its CRDs, installed before AIM Engine starts (see [KServe Configuration](../admin/kserve-configuration.md#llminferenceservice-support));
+- a profile whose first model source has a URI scheme (for example `hf://`).
+
+Caching, replicas, autoscaling (including scale-to-zero), resource overrides, routing, LoRA adapters (`spec.adapters`, `adapterMode: dynamic`), pull secrets, the service account, priority class, and additional CA bundles behave as they do for an `InferenceService`. Adapters are staged onto the adapter disk and mounted into the `main` container exactly as for an `InferenceService`; KServe's own `spec.model.lora` download path is not used.
+
+AIM Engine keeps owning the `HTTPRoute` and the KEDA `ScaledObject`. It does not use the `LLMInferenceService` `spec.router` field (KServe-managed Gateway, `HTTPRoute`, scheduler and `InferencePool`) or the `spec.scaling` field (Workload Variant Autoscaler). See [KServe Configuration](../admin/kserve-configuration.md#llminferenceservice-support) for how the two models differ.
+
+### Additional LLMInferenceServiceConfigs
+
+`spec.llmInferenceService.baseRefs` merges additional `LLMInferenceServiceConfig`s into the workload, for example shared vLLM arguments, sidecars, or scheduling constraints maintained by a platform team:
+
+```yaml
+spec:
+  profile:
+    name: qwen3-32b-mi300x
+  servingAPI: LLMInferenceService
+  llmInferenceService:
+    baseRefs:
+      - name: team-vllm-args
+      - name: team-scheduling
+```
+
+KServe merges, in order: its built-in templates, the profile's projected config, the listed configs in list order, and finally the fields AIM Engine sets on the `LLMInferenceService` (model, replicas, env, tolerations, security contexts, pull secrets, service account, priority class, cache, CA trust and adapter mounts, the workload pod labels, and resources when `spec.resources` is set). The env, tolerations and security contexts come from the AIMService and its runtime config, as for an InferenceService; see [Runtime Configuration](runtime-config.md#tolerations). Later entries win, and maps such as resource lists merge per key while lists such as node selector terms are replaced. Each name resolves in the service's namespace first, then in KServe's system namespace, matching KServe's own lookup. Editing a referenced config rolls the workload.
+
+Referenced configs must not set fields AIM Engine owns or cannot serve: `spec.router`, `spec.replicas`, `spec.scaling`, `spec.prefill`, `spec.worker`, `spec.model.lora`, or `spec.tracing`. KServe implements `spec.tracing` by adding vLLM tracing arguments, which the AIM entrypoint rejects. Support for the endpoint picker (`spec.router.scheduler`), prefill/decode disaggregation (`spec.prefill`), and multi-node workers (`spec.worker`) is planned for a future release (see [Routing and autoscaling](../admin/kserve-configuration.md#routing-and-autoscaling)). A missing or conflicting config sets `LLMInferenceServiceBaseRefsReady=False` and `ConfigValid=False`, and AIM Engine does not create or update the `LLMInferenceService` until it is fixed. The list holds at most 16 unique names and the `aim-` prefix is reserved for configs AIM Engine projects.
+
+Any other field may override the profile, and the outcome is the config author's responsibility. AIM Engine reports overrides of the profile's contract on the informational `ProfileContractIntact` condition, which never affects `Ready`:
+
+| Override | Why it is reported |
+|---|---|
+| `spec.parallelism`, `spec.kvCacheOffloading` | KServe applies these through its own vLLM launch script, which the profile's launch replaces, so they have no effect |
+| `main` container `image`, `command`, `args` | Replaces the profile's engine and launch, so the profile's settings may no longer apply |
+| `main` container `amd.com/gpu` / `nvidia.com/gpu` requests or limits that differ from the profile | The profile's engine settings (for example tensor parallelism) assume its accelerator count. Not reported when `spec.resources` is set, because the service's resources then win |
+| `spec.template.affinity.nodeAffinity` that differs from the profile | Replaces the profile's node selector terms, which pin the accelerator model |
+
+`ProfileContractIntact=False` (reason `ProfileContractOverridden`) lists each config and the fields it overrides, and emits a Warning event when it changes. `True` (reason `NoProfileOverrides`) confirms that the configs leave the contract alone.
 
 ## Routing
 
@@ -273,7 +357,7 @@ The controller creates an `HTTPRoute` that attaches to the referenced Gateway. T
 
 | Status | Meaning |
 |---|---|
-| `Pending` | Resolving the profile or waiting on upstream dependencies |
+| `Pending` | Resolving the profile, waiting on upstream dependencies, or waiting for a node that can run it |
 | `Starting` | Profile resolved; creating cache and InferenceService |
 | `Running` | InferenceService is ready and serving traffic |
 | `Degraded` | Partially functional — typically routing or cache issues with a healthy inference path |
@@ -284,8 +368,9 @@ The controller creates an `HTTPRoute` that attaches to the referenced Gateway. T
 | Field | Description |
 |---|---|
 | `resolvedProfile` | The profile that was resolved (`name`, `scope`, `kind`, `uid`). The single source of truth for which profile is backing this service. |
+| `servingAPI` | The KServe API serving the service (`InferenceService` or `LLMInferenceService`), recorded once and kept |
 | `resolvedRuntimeConfig` | The runtime config (if any) that contributed defaults |
-| `cache` | Cache state — `profileCacheRef` (v1alpha2 profile pipeline) or `templateCacheRef` (v1alpha1 template pipeline), `retryAttempts` |
+| `cache` | Cache state — `profileCacheRef`, `retryAttempts` |
 | `runtime` | Replica counts when autoscaling is active (`currentReplicas`, `desiredReplicas`, `minReplicas`, `maxReplicas`) |
 | `routing` | Observed routing including the rendered HTTP path |
 | `conditions` | Per-component conditions — see below |
@@ -299,9 +384,15 @@ The v1alpha2 service reports these component conditions:
 | `ProfileReady` | Profile resolution (`ProfileResolved`, `ProfileNotFound`, `BaseProfile`) |
 | `ProfileCacheReady` | `AIMProfileCache` artifact downloads |
 | `InferenceServiceReady` | KServe `InferenceService` readiness |
+| `LLMInferenceServiceReady` | KServe `LLMInferenceService` readiness and the workload Deployment rollout (replaces `InferenceServiceReady` when `servingAPI` is `LLMInferenceService`) |
+| `LLMInferenceServiceBaseRefsReady` | Resolution of `spec.llmInferenceService.baseRefs` (`LLMInferenceServiceConfigsResolved`, `LLMInferenceServiceConfigNotFound`, `LLMInferenceServiceConfigConflict`); only when the field is set |
+| `ServingAPIReady` | Reported `False` (`ServingAPIUnsupported`, together with `ConfigValid=False`) when the requested serving API cannot be served, for example without the LLMInferenceService CRDs |
+| `LLMInferenceServiceAutoscalingReady` | Reported `False` (`OpenTelemetryCollectorUnavailable`, together with `ConfigValid=False`) when an autoscaled LLMInferenceService-served service runs on a cluster without the OpenTelemetryCollector CRD |
 | `HTTPRouteReady` | Gateway API route acceptance (only when routing is enabled) |
 | `HPAReady` | KEDA-managed autoscaler health (only when autoscaling is enabled) |
 | `Ready` | Aggregate of all above |
+
+Two informational conditions are not part of `Ready`: `ActivationMetricAvailable` (scale-from-zero activation signal) and `ProfileContractIntact` (see [Additional LLMInferenceServiceConfigs](#additional-llminferenceserviceconfigs)).
 
 When `ProfileReady=False` (profile not found, or resolved to a base profile), the controller **suppresses** the downstream `InferenceServiceReady` / `HTTPRouteReady` entries — those resources aren't being created until the profile resolves, so reporting them as "Creating" would be misleading.
 
@@ -309,16 +400,23 @@ See [Conditions Reference](../reference/conditions.md) for the full reason catal
 
 ## Validation
 
-CEL admission rules reject a handful of v1alpha1-isms outright:
+CEL admission rules reject these spec shapes:
 
 | Rejected on v1alpha2 | Use instead |
 |---|---|
 | `spec.template` (any value) | `spec.profile` (or `spec.model`) |
 | `spec.overrides` | `spec.profileOverrides` |
+| `spec.model.custom` | An `AIMModel` referenced with `spec.model.name` |
 | Neither `spec.model` nor `spec.profile` | Set at least one |
-| `spec.profileOverrides` without `spec.profile.name` | Provide `spec.profile.name` |
+| `spec.profileOverrides` without `spec.profile` | Set `spec.profile` (`name` or `selector`) |
 | `spec.profile.selector.role: base` | Omit `role` or set `deployable` |
 | `spec.profile.selector` without `aimId`, `modelRef`, or paired `spec.model` | Add one of those anchor fields |
+| Changing `spec.servingAPI` after creation | Create a new service |
+| `spec.servingAPI: LLMInferenceService` without `spec.profile` | Set `spec.profile` |
+| `spec.llmInferenceService` without `spec.servingAPI: LLMInferenceService` | Set `spec.servingAPI: LLMInferenceService` or drop the field |
+| `spec.llmInferenceService.baseRefs` with duplicate names, empty names, or the `aim-` prefix | Use unique, non-reserved names |
+
+The `spec.template`, `spec.overrides` and `spec.model.custom` rules reject the field on create and on updates that add it. An existing service that already has the field stays updatable and reports it in a [`TemplateFieldsIgnored`](../reference/conditions.md#templatefieldsignored) warning.
 
 See [Resource lifecycle → validation](resource-lifecycle.md#validation) for the canonical list of validation rules across all v1alpha2 CRDs.
 
@@ -345,8 +443,6 @@ kind: AIMService
 metadata:
   name: qwen-chat
   namespace: ml-team
-  annotations:
-    aim.eai.amd.com/reconciler-pipeline: profile
 spec:
   model:
     name: qwen-qwen3-32b

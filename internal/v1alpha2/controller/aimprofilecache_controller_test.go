@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
@@ -44,9 +45,9 @@ import (
 )
 
 // newProfileCacheTestReconciler mirrors the production wiring, including the
-// status.artifacts index the artifact watch resolves through. Without WithIndex a
-// MatchingFields List errors instead of matching, so the index path has to be
-// registered here for the tests below to mean anything.
+// status.artifacts and runtime config indexes the watches resolve through. Without
+// WithIndex a MatchingFields List errors instead of matching, so the index paths have
+// to be registered here for the tests below to mean anything.
 func newProfileCacheTestReconciler(t *testing.T, objs ...client.Object) *AIMProfileCacheReconciler {
 	t.Helper()
 	scheme := runtimeProjectionScheme(t)
@@ -55,6 +56,7 @@ func newProfileCacheTestReconciler(t *testing.T, objs ...client.Object) *AIMProf
 			WithScheme(scheme).
 			WithObjects(objs...).
 			WithIndex(&aimv1alpha2.AIMProfileCache{}, aimv1alpha2.ProfileCacheArtifactNameIndexKey, indexProfileCacheArtifactNames).
+			WithIndex(&aimv1alpha2.AIMProfileCache{}, profileCacheRuntimeConfigIndexKey, indexProfileCacheRuntimeConfigName).
 			Build(),
 		Scheme: scheme,
 	}
@@ -98,6 +100,31 @@ func ownedByProfileCache(pc *aimv1alpha2.AIMProfileCache) metav1.OwnerReference 
 		Kind:       "AIMProfileCache",
 		Name:       pc.Name,
 		UID:        pc.UID,
+	}
+}
+
+func TestProfileChangePredicate(t *testing.T) {
+	profile := func(generation int64, status constants.AIMStatus) *aimv1alpha2.AIMProfile {
+		return &aimv1alpha2.AIMProfile{
+			ObjectMeta: metav1.ObjectMeta{Name: "p", Namespace: testNamespace, Generation: generation},
+			Status:     aimv1alpha2.AIMProfileStatus{Status: status},
+		}
+	}
+	tests := []struct {
+		name     string
+		old, new *aimv1alpha2.AIMProfile
+		want     bool
+	}{
+		{"spec edit on a Ready profile", profile(1, constants.AIMStatusReady), profile(2, constants.AIMStatusReady), true},
+		{"readiness change", profile(1, constants.AIMStatusPending), profile(1, constants.AIMStatusReady), true},
+		{"status-only update keeping readiness", profile(1, constants.AIMStatusReady), profile(1, constants.AIMStatusReady), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := profileChangePredicate().Update(event.UpdateEvent{ObjectOld: tt.old, ObjectNew: tt.new}); got != tt.want {
+				t.Fatalf("Update() = %v, want %v", got, tt.want)
+			}
+		})
 	}
 }
 
@@ -152,6 +179,29 @@ func TestProfileCacheReconcileWritesObservedGenerationWhenAddingFinalizer(t *tes
 			got.Generation,
 		)
 	}
+}
+
+// A cache that names no runtime config merges the default one, and a namespaced
+// config only reaches caches in its namespace.
+func TestFindProfileCachesForRuntimeConfig(t *testing.T) {
+	named := makeSharedProfileCache("cache-named")
+	named.Spec.Name = "team-config"
+	unnamed := makeSharedProfileCache("cache-unnamed")
+	elsewhere := makeProfileCache("cache-elsewhere", "other", "p", aimv1alpha1.AIMResolutionScopeNamespace)
+	elsewhere.Spec.Name = "team-config"
+
+	r := newProfileCacheTestReconciler(t, named, unnamed, elsewhere)
+	config := func(name string) *aimv1alpha1.AIMRuntimeConfig {
+		return &aimv1alpha1.AIMRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: testNamespace}}
+	}
+
+	assertRequestKeys(t, r.findProfileCachesForRuntimeConfig(context.Background(), config("team-config")),
+		[]string{testNamespace + "/" + named.Name})
+	assertRequestKeys(t, r.findProfileCachesForRuntimeConfig(context.Background(), config("default")),
+		[]string{testNamespace + "/" + unnamed.Name})
+	assertRequestKeys(t, r.findProfileCachesForClusterRuntimeConfig(context.Background(),
+		&aimv1alpha1.AIMClusterRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "team-config"}}),
+		[]string{testNamespace + "/" + named.Name, "other/" + elsewhere.Name})
 }
 
 // The candidate scan cannot compare source URIs without resolving each cache's profile,
@@ -324,9 +374,9 @@ func TestFindProfileCachesForArtifact_SkipsStorageClassMismatch(t *testing.T) {
 		[]string{testNamespace + "/" + matching.Name, testNamespace + "/" + unset.Name})
 }
 
-// A cache that needs an adapter disk cannot adopt a diskless artifact, so it must not be
-// woken for one - PlanResources would only re-plan a disk-bearing artifact of its own.
-func TestFindProfileCachesForArtifact_SkipsDisklessArtifactForAdapterCache(t *testing.T) {
+// A cache carrying the deprecated requiresAdapterDisk flag adopts a diskless artifact
+// like any other cache, so it must be woken for one.
+func TestFindProfileCachesForArtifact_WakesAdapterCacheForDisklessArtifact(t *testing.T) {
 	adapterCache := makeSharedProfileCache("cache-lora")
 	adapterCache.Spec.RequiresAdapterDisk = true
 	plainCache := makeSharedProfileCache("cache-plain")
@@ -336,14 +386,6 @@ func TestFindProfileCachesForArtifact_SkipsDisklessArtifactForAdapterCache(t *te
 	r := newProfileCacheTestReconciler(t, adapterCache, plainCache, diskless)
 
 	assertRequestKeys(t, r.findProfileCachesForArtifact(context.Background(), diskless),
-		[]string{testNamespace + "/" + plainCache.Name})
-
-	withDisk := makeWatchedArtifact("artifact-with-disk")
-	withDisk.Spec.AdapterDisk = &aimv1alpha1.AIMAdapterDisk{}
-
-	r = newProfileCacheTestReconciler(t, adapterCache, plainCache, withDisk)
-
-	assertRequestKeys(t, r.findProfileCachesForArtifact(context.Background(), withDisk),
 		[]string{testNamespace + "/" + adapterCache.Name, testNamespace + "/" + plainCache.Name})
 }
 

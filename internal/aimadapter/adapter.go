@@ -20,17 +20,15 @@
 // OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 // SOFTWARE.
 
-// Package aimadapter implements the pipeline-agnostic LoRA adapter staging
-// engine shared by the v1alpha1 (template) and v1alpha2 (profile) AIMService
-// pipelines.
+// Package aimadapter implements the LoRA adapter staging engine of the
+// profile-based AIMService pipeline.
 //
-// Both pipelines resolve a single base-model AIMArtifact and its shared,
-// ReadWriteMany "adapter disk" PVC; only that resolution differs between
-// them. Once a pipeline has fetched the per-adapter artifacts, the parent
-// model artifact, and any existing staging Jobs (see Fetch / Dependencies),
-// every downstream concern — validation, per-adapter disk-side state, staging
-// Job construction, the read-only subtree mount, status mirroring, and the
-// aggregate component health — is identical and lives here.
+// The pipeline resolves a single base-model AIMArtifact and its shared,
+// ReadWriteMany "adapter disk" PVC. Once it has fetched the per-adapter
+// artifacts, the parent model artifact, and any existing staging Jobs (see
+// Fetch / Dependencies), every downstream concern — validation, per-adapter
+// disk-side state, staging Job construction, the read-only subtree mount,
+// status mirroring, and the aggregate component health — lives here.
 package aimadapter
 
 import (
@@ -46,11 +44,16 @@ import (
 	servingv1beta1 "github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
+	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
+	servicepolicy "github.com/amd-enterprise-ai/aim-engine/internal/aimservice"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/trust"
@@ -97,13 +100,31 @@ type Dependencies struct {
 	AdapterRuntimeConfigs map[string]controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]
 	StagingJobs           map[string]controllerutils.FetchResult[*batchv1.Job]
 	ParentArtifact        *controllerutils.FetchResult[*aimv1alpha1.AIMArtifact]
+	// PublishedParentUID is the UID the cache published for ParentArtifact. A
+	// fetched parent with another UID was recreated under the same name and is
+	// not the artifact the cache resolved.
+	PublishedParentUID    types.UID
 	SubtreeSyncJob        controllerutils.FetchResult[*batchv1.Job]
 	AdapterDiskPVC        string
 	AdapterDiskPVCUID     string
+	AdapterDiskPVCPending bool
+	// RecordedAdapterDiskGone reports whether the adapter disk PVC recorded on
+	// the service status is deleted, being deleted, or recreated under another
+	// UID. Only checked while the resolved PVC differs from the recorded one.
+	RecordedAdapterDiskGone bool
+	// RecordedStagingJobs are the staging Jobs on the recorded adapter disk PVC,
+	// fetched only while the resolved PVC replaces a recorded one that still
+	// exists, so a held move keeps staging onto the disk the service mounts.
+	RecordedStagingJobs map[string]controllerutils.FetchResult[*batchv1.Job]
+	// RemovedStagingJobs are the staging Jobs, on the resolved and the recorded
+	// adapter disk PVC, of adapters status still records but spec no longer
+	// declares. Plan deletes them: the subtree sync prunes a removed adapter's
+	// files, so a Job left behind would report a re-added adapter Downloaded.
+	RemovedStagingJobs []controllerutils.FetchResult[*batchv1.Job]
 
 	// ProfileSupportsAdapters reports whether the resolved profile advertises the
-	// LoRA feature. nil means unknown / not gated (e.g. the v1alpha1 pipeline has
-	// no features field); Compose only rejects when this is explicitly false.
+	// LoRA feature. nil means unknown / not gated; Compose only rejects when
+	// this is explicitly false.
 	ProfileSupportsAdapters *bool
 
 	// ParentResolutionErr is a terminal base-model resolution error (e.g. the
@@ -131,6 +152,19 @@ type State struct {
 	// ready predictor replicas. It is report-only and never gates staging or
 	// InferenceService readiness.
 	Runtime RuntimeObservation
+	// ParentName is the resolved base model artifact, empty until it resolves.
+	ParentName string
+	// ParentRequestsAdapterDisk reports whether the parent sets spec.adapterDisk.
+	ParentRequestsAdapterDisk bool
+	// ParentBlocker is the parent's DependenciesReachable=False message, such as a
+	// quota rejecting its adapter disk PVC; empty otherwise.
+	ParentBlocker string
+	// AdapterDiskPVCPending reports whether the adapter disk PVC is unbound.
+	AdapterDiskPVCPending bool
+	// AwaitingParentAdapterDisk reports whether the resolved parent has no adapter
+	// disk PVC yet while the service keeps using a recorded PVC this parent did
+	// not create, such as a previous base model AIMArtifact's.
+	AwaitingParentAdapterDisk bool
 	// MaxRank is the AIM_ADAPTER_MAX_RANK value resolved for the serving
 	// workload. Dynamic mode uses service/runtime configuration; static mode
 	// infers the value from the declared adapter artifacts.
@@ -148,6 +182,19 @@ type State struct {
 	// has completed successfully this cycle (drives both SubtreeReady and the
 	// status write).
 	CurrentSyncSucceeded bool
+	// BindingSwitchable reports whether the resolved PVC may be recorded on
+	// status and mounted. When it replaces a recorded disk that still exists,
+	// every adapter Downloaded on the recorded disk must be Downloaded on it
+	// first, so the InferenceService never stops serving an adapter it loads.
+	BindingSwitchable bool
+	// RecordedAdapters observes the declared adapters on the recorded adapter
+	// disk PVC while the resolved PVC replaces it; nil otherwise.
+	RecordedAdapters []Observation
+	// HeldAdapterDiskPVC and HeldAdapterDiskPVCUID identify the recorded PVC the
+	// InferenceService keeps mounting while the move to AdapterDiskPVC is not yet
+	// switchable; empty otherwise.
+	HeldAdapterDiskPVC    string
+	HeldAdapterDiskPVCUID string
 
 	// SubtreeReady is true once the per-service subtree directory exists on the
 	// adapter disk (a subtree-sync Job has succeeded). Sticky once recorded on
@@ -175,7 +222,7 @@ type State struct {
 // AIMArtifact name (adapterPathTemplate is deferred; resolveAdapterPath freezes
 // AdapterPath to the artifact name), so the keep-list is derived from the
 // reference names alone — stable regardless of artifact-fetch progress.
-func keepAdapterPaths(service *aimv1alpha1.AIMService) []string {
+func keepAdapterPaths(service *aimv1alpha2.AIMService) []string {
 	paths := make([]string, 0, len(service.Spec.Adapters))
 	for i := range service.Spec.Adapters {
 		paths = append(paths, service.Spec.Adapters[i].Name)
@@ -190,7 +237,7 @@ func keepAdapterPaths(service *aimv1alpha1.AIMService) []string {
 // fresh subtree synchronization. The empty set still hashes to a stable,
 // non-empty value so a synced empty subtree remains distinguishable from a
 // never-synced service.
-func desiredAdapterKey(service *aimv1alpha1.AIMService, adapterDiskPVC, adapterDiskPVCUID string) string {
+func desiredAdapterKey(service *aimv1alpha2.AIMService, adapterDiskPVC, adapterDiskPVCUID string) string {
 	paths := keepAdapterPaths(service)
 	// NUL separates fields unambiguously because Kubernetes names cannot contain it.
 	sum := sha256.Sum256([]byte(adapterDiskPVC + "\x00" + adapterDiskPVCUID + "\x00" + strings.Join(paths, ",")))
@@ -199,7 +246,7 @@ func desiredAdapterKey(service *aimv1alpha1.AIMService, adapterDiskPVC, adapterD
 
 // ServiceSubtreeID returns the per-service subtree directory name on the shared
 // adapter disk. The AIMService UID guarantees isolation across delete/recreate.
-func ServiceSubtreeID(service *aimv1alpha1.AIMService) string {
+func ServiceSubtreeID(service *aimv1alpha2.AIMService) string {
 	return string(service.UID)
 }
 
@@ -211,22 +258,28 @@ func ServiceSubtreeID(service *aimv1alpha1.AIMService) string {
 // status as well as the spec is what lets a removal — including dropping the last
 // adapter in dynamic mode — drive its prune to completion instead of stranding
 // bytes on the shared disk.
-func IsActive(service *aimv1alpha1.AIMService) bool {
+func IsActive(service *aimv1alpha2.AIMService) bool {
 	return service.Spec.AdaptersEnabled() || len(service.Status.Adapters) > 0
 }
 
+// ParentRef identifies the base model artifact a cache published in its
+// status.artifacts.
+type ParentRef struct {
+	Name string
+	UID  types.UID
+}
+
 // Fetch loads the resolved parent model artifact, then each declared adapter and
-// the Jobs belonging to the current storage binding. parentName is resolved by
-// the caller from its pipeline-specific cache (profile cache for v1alpha2,
-// template cache for v1alpha1) and may be empty when the base model is not yet
-// resolvable. A transient resolution gap uses the PVC persisted on service
-// status so the controller continues observing the previous binding; a newly
-// resolved PVC selects a fresh generation of staging and subtree-sync Jobs.
+// the Jobs belonging to the current storage binding. parent is resolved by the
+// caller from the service's profile cache and is empty when the base model is
+// not yet resolvable. A transient resolution gap uses the PVC persisted on
+// service status so the controller continues observing the previous binding; a
+// newly resolved PVC selects a fresh generation of staging and subtree-sync Jobs.
 func Fetch(
 	ctx context.Context,
 	c client.Client,
-	service *aimv1alpha1.AIMService,
-	parentName string,
+	service *aimv1alpha2.AIMService,
+	parent ParentRef,
 ) Dependencies {
 	deps := Dependencies{
 		AdapterArtifacts:      make(map[string]controllerutils.FetchResult[*aimv1alpha1.AIMArtifact], len(service.Spec.Adapters)),
@@ -236,11 +289,12 @@ func Fetch(
 
 	adapterDiskPVC := service.Status.AdapterDiskPersistentVolumeClaim
 	adapterDiskPVCUID := service.Status.AdapterDiskPersistentVolumeClaimUID
-	if parentName != "" {
+	if parent.Name != "" {
 		pf := controllerutils.Fetch(ctx, c,
-			client.ObjectKey{Namespace: service.Namespace, Name: parentName},
+			client.ObjectKey{Namespace: service.Namespace, Name: parent.Name},
 			&aimv1alpha1.AIMArtifact{})
 		deps.ParentArtifact = &pf
+		deps.PublishedParentUID = parent.UID
 		if pf.OK() && pf.Value != nil && pf.Value.Status.AdapterPersistentVolumeClaim != "" {
 			adapterDiskPVC = pf.Value.Status.AdapterPersistentVolumeClaim
 			if adapterDiskPVC != service.Status.AdapterDiskPersistentVolumeClaim {
@@ -255,10 +309,17 @@ func Fetch(
 			&corev1.PersistentVolumeClaim{})
 		if pvcFetch.OK() && pvcFetch.Value != nil {
 			adapterDiskPVCUID = string(pvcFetch.Value.UID)
+			deps.AdapterDiskPVCPending = pvcFetch.Value.Status.Phase == corev1.ClaimPending
 		}
 	}
 	deps.AdapterDiskPVC = adapterDiskPVC
 	deps.AdapterDiskPVCUID = adapterDiskPVCUID
+	deps.RecordedAdapterDiskGone = recordedAdapterDiskGone(ctx, c, service, adapterDiskPVC)
+	recordedPVC := service.Status.AdapterDiskPersistentVolumeClaim
+	recordedPVCUID := service.Status.AdapterDiskPersistentVolumeClaimUID
+	if moveCanHold(service, adapterDiskPVC, deps.RecordedAdapterDiskGone) {
+		deps.RecordedStagingJobs = make(map[string]controllerutils.FetchResult[*batchv1.Job], len(service.Spec.Adapters))
+	}
 
 	for i := range service.Spec.Adapters {
 		ref := service.Spec.Adapters[i]
@@ -282,7 +343,17 @@ func Fetch(
 			client.ObjectKey{Namespace: service.Namespace, Name: jobName},
 			&batchv1.Job{})
 		deps.StagingJobs[ref.Name] = jf
+		if deps.RecordedStagingJobs != nil {
+			deps.RecordedStagingJobs[ref.Name] = controllerutils.Fetch(ctx, c,
+				client.ObjectKey{
+					Namespace: service.Namespace,
+					Name:      StagingJobName(service, ref.Name, recordedPVC, recordedPVCUID),
+				},
+				&batchv1.Job{})
+		}
 	}
+	deps.RemovedStagingJobs = fetchRemovedStagingJobs(ctx, c, service,
+		adapterDiskPVC, adapterDiskPVCUID, recordedPVC, recordedPVCUID)
 
 	deps.SubtreeSyncJob = controllerutils.Fetch(ctx, c,
 		client.ObjectKey{Namespace: service.Namespace, Name: SubtreeSyncJobName(service, adapterDiskPVC, adapterDiskPVCUID)},
@@ -291,9 +362,57 @@ func Fetch(
 	return deps
 }
 
+func fetchRemovedStagingJobs(
+	ctx context.Context,
+	c client.Client,
+	service *aimv1alpha2.AIMService,
+	adapterDiskPVC, adapterDiskPVCUID, recordedPVC, recordedPVCUID string,
+) []controllerutils.FetchResult[*batchv1.Job] {
+	declared := make(map[string]struct{}, len(service.Spec.Adapters))
+	for i := range service.Spec.Adapters {
+		declared[service.Spec.Adapters[i].Name] = struct{}{}
+	}
+	type binding struct{ pvc, uid string }
+	bindings := []binding{{adapterDiskPVC, adapterDiskPVCUID}}
+	if recordedPVC != adapterDiskPVC || recordedPVCUID != adapterDiskPVCUID {
+		bindings = append(bindings, binding{recordedPVC, recordedPVCUID})
+	}
+	var jobs []controllerutils.FetchResult[*batchv1.Job]
+	for i := range service.Status.Adapters {
+		name := service.Status.Adapters[i].Name
+		if _, ok := declared[name]; ok {
+			continue
+		}
+		for _, b := range bindings {
+			if b.pvc == "" || b.uid == "" {
+				continue
+			}
+			jobs = append(jobs, controllerutils.Fetch(ctx, c,
+				client.ObjectKey{Namespace: service.Namespace, Name: StagingJobName(service, name, b.pvc, b.uid)},
+				&batchv1.Job{}))
+		}
+	}
+	return jobs
+}
+
+func recordedAdapterDiskGone(ctx context.Context, c client.Client, service *aimv1alpha2.AIMService, resolvedPVC string) bool {
+	recorded := service.Status.AdapterDiskPersistentVolumeClaim
+	if recorded == "" || recorded == resolvedPVC {
+		return false
+	}
+	f := controllerutils.Fetch(ctx, c,
+		client.ObjectKey{Namespace: service.Namespace, Name: recorded},
+		&corev1.PersistentVolumeClaim{})
+	if f.IsNotFound() {
+		return true
+	}
+	return f.OK() && f.Value != nil &&
+		(f.Value.DeletionTimestamp != nil || string(f.Value.UID) != service.Status.AdapterDiskPersistentVolumeClaimUID)
+}
+
 // Compose validates the declared adapters against the resolved parent and
 // computes each adapter's disk-side state.
-func Compose(service *aimv1alpha1.AIMService, deps Dependencies) State {
+func Compose(service *aimv1alpha2.AIMService, deps Dependencies) State {
 	return ComposeWithRuntimeConfig(service, deps, nil, nil)
 }
 
@@ -303,7 +422,7 @@ func Compose(service *aimv1alpha1.AIMService, deps Dependencies) State {
 // the caller's RuntimeConfig component health owns reporting and retrying the
 // fetch error.
 func ComposeWithRuntimeConfig(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	deps Dependencies,
 	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
 	runtimeConfigFetchErr error,
@@ -314,6 +433,12 @@ func ComposeWithRuntimeConfig(
 	var parent *aimv1alpha1.AIMArtifact
 	if deps.ParentArtifact != nil && deps.ParentArtifact.OK() && deps.ParentArtifact.Value != nil {
 		parent = deps.ParentArtifact.Value
+		st.ParentName = parent.Name
+		st.ParentRequestsAdapterDisk = parent.Spec.AdapterDisk != nil
+		if cond := meta.FindStatusCondition(parent.Status.Conditions, controllerutils.ConditionTypeDependenciesReachable); cond != nil &&
+			cond.Status == metav1.ConditionFalse {
+			st.ParentBlocker = cond.Message
+		}
 		if parent.Spec.Type == aimv1alpha1.ArtifactTypeAdapter {
 			st.ConfigErr = fmt.Errorf("resolved parent artifact %s is not a model artifact", parent.Name)
 		}
@@ -330,6 +455,8 @@ func ComposeWithRuntimeConfig(
 		st.AdapterDiskPVCUID == "" {
 		st.AdapterDiskPVCUID = service.Status.AdapterDiskPersistentVolumeClaimUID
 	}
+	st.AdapterDiskPVCPending = deps.AdapterDiskPVCPending
+	st.AwaitingParentAdapterDisk = awaitingParentAdapterDisk(parent, st.AdapterDiskPVC)
 	st.StorageBindingChanged = st.AdapterDiskPVC != service.Status.AdapterDiskPersistentVolumeClaim ||
 		st.AdapterDiskPVCUID != service.Status.AdapterDiskPersistentVolumeClaimUID
 
@@ -371,7 +498,7 @@ func ComposeWithRuntimeConfig(
 		ref := service.Spec.Adapters[i]
 		specNames[ref.Name] = struct{}{}
 
-		ad, cfgErr := evalAdapter(ref, deps, parent)
+		ad, cfgErr := evalAdapter(ref, deps, parent, stagedOnCurrentBinding(service, st, ref.Name))
 		if cfgErr != nil {
 			st.ConfigErr = cfgErr
 		}
@@ -402,6 +529,8 @@ func ComposeWithRuntimeConfig(
 	downloaded, active := specStagingProgress(st.Adapters)
 	st.AllStaged = st.ConfigErr == nil && active > 0 && downloaded == active
 
+	resolveMoveHold(&st, service, deps, parent, specNames)
+
 	// MountReady ("mountable"): config valid + disk PVC resolved + subtree present.
 	st.MountReady = st.ConfigErr == nil && st.AdapterDiskPVC != "" &&
 		st.AdapterDiskPVCUID != "" && st.SubtreeReady
@@ -417,7 +546,7 @@ func ComposeWithRuntimeConfig(
 }
 
 func resolveValidatedMaxAdapterRank(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	adapters []Observation,
 	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
 	runtimeConfigFetchErr error,
@@ -437,7 +566,7 @@ func resolveValidatedMaxAdapterRank(
 	return maxRank, dynamicAdapterRankError(service, adapters, maxRank)
 }
 
-func profileAdapterSupportError(service *aimv1alpha1.AIMService, deps Dependencies) error {
+func profileAdapterSupportError(service *aimv1alpha2.AIMService, deps Dependencies) error {
 	if service.Spec.AdaptersEnabled() && deps.ProfileSupportsAdapters != nil && !*deps.ProfileSupportsAdapters {
 		return fmt.Errorf(
 			"resolved profile does not advertise LoRA adapter support; select an adapter-capable profile or set spec.profileOverrides.features: [\"adapters\"] on the AIMService")
@@ -446,7 +575,7 @@ func profileAdapterSupportError(service *aimv1alpha1.AIMService, deps Dependenci
 }
 
 func dynamicAdapterRankError(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	adapters []Observation,
 	maxRank int32,
 ) error {
@@ -469,7 +598,7 @@ func dynamicAdapterRankError(
 // conservative built-in default. Static services have an immutable adapter set
 // and round the largest resolved adapter rank up to a runtime-supported ceiling.
 func resolveMaxAdapterRank(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	adapters []Observation,
 	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
 ) (int32, error) {
@@ -541,7 +670,14 @@ func hasUnresolvedRank(adapters []Observation) bool {
 
 // evalAdapter resolves a single declared adapter against its artifact and the
 // resolved parent, returning the observation and any terminal config error.
-func evalAdapter(ref aimv1alpha1.AIMServiceAdapterReference, deps Dependencies, parent *aimv1alpha1.AIMArtifact) (Observation, error) {
+// staged reports that status records the adapter as Downloaded on the current
+// binding.
+func evalAdapter(
+	ref aimv1alpha1.AIMServiceAdapterReference,
+	deps Dependencies,
+	parent *aimv1alpha1.AIMArtifact,
+	staged bool,
+) (Observation, error) {
 	ad := Observation{
 		Name:  ref.Name,
 		Kind:  string(ref.Kind),
@@ -587,24 +723,32 @@ func evalAdapter(ref aimv1alpha1.AIMServiceAdapterReference, deps Dependencies, 
 	if ad.AdapterPath == "" {
 		ad.AdapterPath = artifact.Name
 	}
-	ad.State, ad.LastError = adapterDiskState(ref.Name, artifact, deps)
+	ad.State, ad.LastError = adapterDiskState(ref.Name, artifact, deps, staged)
 	return ad, cfgErr
 }
 
 // adapterDiskState derives an adapter's disk-side state: the artifact must be
 // Ready (lineage validated) before staging, then the staging Job drives
-// Downloading/Downloaded/Failed. Terminal Job failure details are returned for
-// status.adapters[].lastError.
+// Downloading/Downloaded/Failed. Once the finished Job is garbage-collected,
+// staged keeps a recorded Downloaded so the adapter is not staged again.
+// Terminal Job failure details are returned for status.adapters[].lastError.
 func adapterDiskState(
 	name string,
 	artifact *aimv1alpha1.AIMArtifact,
 	deps Dependencies,
+	staged bool,
 ) (aimv1alpha1.AIMAdapterState, string) {
 	if artifact.Status.Status != constants.AIMStatusReady {
 		return aimv1alpha1.AdapterStatePending, ""
 	}
 	jf, jok := deps.StagingJobs[name]
-	if !jok || !jf.OK() || jf.Value == nil {
+	deleting := jok && jf.OK() && jf.Value != nil && jf.Value.DeletionTimestamp != nil
+	if staged && (!jok || jf.IsNotFound() || deleting) {
+		return aimv1alpha1.AdapterStateDownloaded, ""
+	}
+	// A Job being deleted, by its TTL or because its adapter was removed, no
+	// longer describes the adapter's files.
+	if !jok || !jf.OK() || jf.Value == nil || deleting {
 		return aimv1alpha1.AdapterStatePending, ""
 	}
 	if utils.IsJobSucceeded(jf.Value) {
@@ -641,7 +785,7 @@ func stagingJobFailure(job *batchv1.Job) string {
 // but no longer declared in spec. They stay visible as Deleting (keeping the
 // engine working through a drop-to-zero removal) until the subtree-sync Job for
 // the reduced set has pruned their bytes (pruneConfirmed).
-func deletingAdapters(service *aimv1alpha1.AIMService, specNames map[string]struct{}, pruneConfirmed bool) []Observation {
+func deletingAdapters(service *aimv1alpha2.AIMService, specNames map[string]struct{}, pruneConfirmed bool) []Observation {
 	if pruneConfirmed {
 		return nil
 	}
@@ -666,6 +810,109 @@ func deletingAdapters(service *aimv1alpha1.AIMService, specNames map[string]stru
 func subtreeSyncSucceeded(deps Dependencies) bool {
 	j := deps.SubtreeSyncJob
 	return j.OK() && j.Value != nil && utils.IsJobSucceeded(j.Value)
+}
+
+// awaitingParentAdapterDisk reports whether the parent publishes no adapter disk
+// PVC while the service uses pvc, whose name differs from the adapter disk PVC
+// the parent would create.
+func awaitingParentAdapterDisk(parent *aimv1alpha1.AIMArtifact, pvc string) bool {
+	return parent != nil && parent.Status.AdapterPersistentVolumeClaim == "" &&
+		pvc != "" && pvc != aimartifact.GenerateAdapterPvcName(parent)
+}
+
+// stagedOnCurrentBinding reports whether status records the adapter as
+// Downloaded on the binding resolved this cycle.
+func stagedOnCurrentBinding(service *aimv1alpha2.AIMService, st State, name string) bool {
+	return !st.StorageBindingChanged && statusRecordsDownloaded(service, name)
+}
+
+// statusRecordsDownloaded reports whether status.adapters records the adapter as
+// Downloaded, or as Loaded, which also means its bytes are on disk. Status
+// describes the recorded adapter disk PVC, including while a move away from it
+// is held.
+func statusRecordsDownloaded(service *aimv1alpha2.AIMService, name string) bool {
+	for i := range service.Status.Adapters {
+		if service.Status.Adapters[i].Name == name {
+			state := service.Status.Adapters[i].State
+			return state == aimv1alpha1.AdapterStateDownloaded || state == aimv1alpha1.AdapterStateLoaded
+		}
+	}
+	return false
+}
+
+// moveCanHold reports whether resolvedPVC replaces a recorded adapter disk PVC
+// that still exists, so the service may keep mounting the recorded one.
+func moveCanHold(service *aimv1alpha2.AIMService, resolvedPVC string, recordedGone bool) bool {
+	recorded := service.Status.AdapterDiskPersistentVolumeClaim
+	return recorded != "" && recorded != resolvedPVC && !recordedGone
+}
+
+// recordedDiskAdapters observes the declared adapters on the recorded adapter
+// disk PVC. Adapters removed from spec stay Deleting there: the recorded disk is
+// not pruned, so they remain loadable until the move completes.
+func recordedDiskAdapters(
+	service *aimv1alpha2.AIMService,
+	deps Dependencies,
+	parent *aimv1alpha1.AIMArtifact,
+	specNames map[string]struct{},
+) []Observation {
+	recordedDeps := deps
+	recordedDeps.StagingJobs = deps.RecordedStagingJobs
+	adapters := make([]Observation, 0, len(service.Spec.Adapters))
+	for i := range service.Spec.Adapters {
+		ref := service.Spec.Adapters[i]
+		ad, _ := evalAdapter(ref, recordedDeps, parent, statusRecordsDownloaded(service, ref.Name))
+		adapters = append(adapters, ad)
+	}
+	return append(adapters, deletingAdapters(service, specNames, false)...)
+}
+
+// resolveMoveHold decides whether the resolved binding is switchable or the
+// recorded PVC stays mounted, observing the recorded disk while a move can hold.
+func resolveMoveHold(
+	st *State,
+	service *aimv1alpha2.AIMService,
+	deps Dependencies,
+	parent *aimv1alpha1.AIMArtifact,
+	specNames map[string]struct{},
+) {
+	if st.StorageBindingChanged && moveCanHold(service, st.AdapterDiskPVC, deps.RecordedAdapterDiskGone) {
+		st.RecordedAdapters = recordedDiskAdapters(service, deps, parent, specNames)
+	}
+	st.BindingSwitchable, st.HeldAdapterDiskPVC = switchableBinding(service, deps, *st)
+	if st.HeldAdapterDiskPVC != "" {
+		st.HeldAdapterDiskPVCUID = service.Status.AdapterDiskPersistentVolumeClaimUID
+	}
+}
+
+// switchableBinding reports whether the resolved binding may be recorded and
+// mounted, and otherwise the recorded PVC to keep mounting while a move to a
+// disk that still lacks adapters is held.
+func switchableBinding(service *aimv1alpha2.AIMService, deps Dependencies, st State) (bool, string) {
+	if !st.StorageBindingChanged || !moveCanHold(service, st.AdapterDiskPVC, deps.RecordedAdapterDiskGone) {
+		return st.CurrentSyncSucceeded, ""
+	}
+	if st.CurrentSyncSucceeded && servedAdaptersDownloaded(st.RecordedAdapters, st.Adapters) {
+		return true, ""
+	}
+	return false, service.Status.AdapterDiskPersistentVolumeClaim
+}
+
+// servedAdaptersDownloaded reports whether every declared adapter Downloaded on
+// the recorded disk is also Downloaded on the new one. Adapters the service
+// cannot load from the recorded disk don't hold a move, so a move only waits for
+// what it would otherwise stop serving.
+func servedAdaptersDownloaded(recorded, current []Observation) bool {
+	downloaded := make(map[string]bool, len(current))
+	for _, ad := range current {
+		downloaded[ad.Name] = ad.State == aimv1alpha1.AdapterStateDownloaded
+	}
+	for _, ad := range recorded {
+		if ad.State == aimv1alpha1.AdapterStateDownloaded && !downloaded[ad.Name] {
+			return false
+		}
+	}
+	return true
 }
 
 // specStagingProgress counts Downloaded vs. total active (non-Deleting) adapters.
@@ -716,7 +963,26 @@ func Health(st State, numAdapters int) controllerutils.ComponentHealth {
 	if st.AdapterDiskPVC == "" || st.AdapterDiskPVCUID == "" {
 		health.State = constants.AIMStatusProgressing
 		health.Reason = ReasonParentLacksDisk
-		health.Message = "Base model artifact has no resolvable adapter disk yet"
+		health.Message = parentLacksDiskMessage(st)
+		return health
+	}
+
+	// The held disk keeps serving while the new one is provisioned and staged.
+	if st.HeldAdapterDiskPVC != "" {
+		health.State = constants.AIMStatusReady
+		health.Reason = ReasonStaging
+		health.Message = fmt.Sprintf("Moving to adapter disk PVC %s once its adapters are staged (%d/%d); "+
+			"serving adapters from PVC %s until then", st.AdapterDiskPVC, countDownloaded(st.Adapters), numAdapters,
+			st.HeldAdapterDiskPVC)
+		if failed := failedAdapterNames(st.Adapters); len(failed) > 0 {
+			health.Message += fmt.Sprintf("; staging failed on PVC %s for %s", st.AdapterDiskPVC, strings.Join(failed, ", "))
+		}
+		if st.AdapterDiskPVCPending {
+			health.Message += fmt.Sprintf("; waiting for PVC %s to bind; %s", st.AdapterDiskPVC, pendingAdapterDiskHint)
+			if st.ParentBlocker != "" {
+				health.Message += fmt.Sprintf("; AIMArtifact %s: %s", st.ParentName, st.ParentBlocker)
+			}
+		}
 		return health
 	}
 
@@ -724,13 +990,24 @@ func Health(st State, numAdapters int) controllerutils.ComponentHealth {
 		health.State = constants.AIMStatusProgressing
 		health.Reason = ReasonSubtreeProvisioning
 		health.Message = "Provisioning the service adapter subtree"
+		if st.AdapterDiskPVCPending {
+			health.Message = fmt.Sprintf("Waiting for adapter disk PVC %s to bind; %s", st.AdapterDiskPVC, pendingAdapterDiskHint)
+		}
 		return health
 	}
 
 	// Subtree is mountable. Report Ready regardless of download progress so the
 	// base model can serve; surface staging progress in the message only.
 	health.State = constants.AIMStatusReady
-	if numAdapters == 0 {
+	if st.AwaitingParentAdapterDisk {
+		health.Reason = ReasonStaging
+		progress := "no adapters declared"
+		if numAdapters > 0 {
+			progress = fmt.Sprintf("%d/%d adapter(s) staged", countDownloaded(st.Adapters), numAdapters)
+		}
+		health.Message = fmt.Sprintf("Keeping previous adapter disk PVC %s mounted (%s). %s",
+			st.AdapterDiskPVC, progress, parentLacksDiskMessage(st))
+	} else if numAdapters == 0 {
 		health.Reason = ReasonStaged
 		health.Message = "Adapter subtree ready; no adapters declared"
 	} else if st.AllStaged {
@@ -742,6 +1019,35 @@ func Health(st State, numAdapters int) controllerutils.ComponentHealth {
 			countDownloaded(st.Adapters), numAdapters)
 	}
 	return health
+}
+
+const pendingAdapterDiskHint = "if it stays Pending, check that its storage class supports ReadWriteMany " +
+	"(see the PVC's events)"
+
+func parentLacksDiskMessage(st State) string {
+	var msg string
+	switch {
+	case st.ParentName == "":
+		return "Waiting for the base model AIMArtifact to resolve"
+	case !st.ParentRequestsAdapterDisk:
+		msg = fmt.Sprintf("Waiting for base model AIMArtifact %s to get spec.adapterDisk", st.ParentName)
+	default:
+		msg = fmt.Sprintf("Waiting for base model AIMArtifact %s to create its adapter disk PVC", st.ParentName)
+	}
+	if st.ParentBlocker != "" {
+		msg += fmt.Sprintf("; AIMArtifact %s: %s", st.ParentName, st.ParentBlocker)
+	}
+	return msg
+}
+
+func failedAdapterNames(adapters []Observation) []string {
+	var names []string
+	for _, ad := range adapters {
+		if ad.State == aimv1alpha1.AdapterStateFailed {
+			names = append(names, ad.Name)
+		}
+	}
+	return names
 }
 
 func countDownloaded(adapters []Observation) int {
@@ -758,15 +1064,22 @@ func countDownloaded(adapters []Observation) int {
 // subtree exists (a fast mkdir Job, so the ISVC can mount it before downloads
 // finish) and applies a staging Job for each ready-but-not-yet-Downloaded
 // adapter. Staging runs asynchronously; the aim-runtime hot-loads each adapter
-// as it lands. ISVC gating is the caller's concern (gate on State.Ready).
+// as it lands. It also deletes the staging Jobs of removed adapters. ISVC gating
+// is the caller's concern (gate on State.Ready).
 func Plan(
 	planResult *controllerutils.PlanResult,
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	deps Dependencies,
 	st State,
 	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
 	additionalCABundleAvailable ...bool,
 ) {
+	for _, jf := range deps.RemovedStagingJobs {
+		if jobPresent(jf) && jf.Value.DeletionTimestamp == nil {
+			planResult.Delete(jf.Value)
+		}
+	}
+
 	if st.ConfigErr != nil || st.AdapterDiskPVC == "" || st.AdapterDiskPVCUID == "" {
 		return
 	}
@@ -792,8 +1105,29 @@ func Plan(
 	includeAdditionalCABundle := len(additionalCABundleAvailable) > 0 && additionalCABundleAvailable[0]
 
 	// Stage adapters independently of the subtree gate (the staging Job creates
-	// the subtree itself if needed before promoting).
-	for _, ad := range st.Adapters {
+	// the subtree itself if needed before promoting). While a move is held, also
+	// stage onto the mounted disk, so an adapter added meanwhile is served there.
+	planStaging(planResult, service, deps, st.Adapters, deps.StagingJobs,
+		st.AdapterDiskPVC, st.AdapterDiskPVCUID, runtimeConfig, includeAdditionalCABundle)
+	if st.HeldAdapterDiskPVC != "" {
+		planStaging(planResult, service, deps, st.RecordedAdapters, deps.RecordedStagingJobs,
+			st.HeldAdapterDiskPVC, st.HeldAdapterDiskPVCUID, runtimeConfig, includeAdditionalCABundle)
+	}
+}
+
+// planStaging applies a staging Job onto adapterDiskPVC for each adapter that is
+// ready to stage there and has no Job yet.
+func planStaging(
+	planResult *controllerutils.PlanResult,
+	service *aimv1alpha2.AIMService,
+	deps Dependencies,
+	adapters []Observation,
+	stagingJobs map[string]controllerutils.FetchResult[*batchv1.Job],
+	adapterDiskPVC, adapterDiskPVCUID string,
+	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
+	includeAdditionalCABundle bool,
+) {
+	for _, ad := range adapters {
 		if ad.State == aimv1alpha1.AdapterStateDownloaded ||
 			ad.State == aimv1alpha1.AdapterStateFailed ||
 			ad.State == aimv1alpha1.AdapterStateDeleting {
@@ -808,7 +1142,7 @@ func Plan(
 
 		// One active staging Job per (service, adapter). If a Job already exists
 		// (running or finished), leave it; convergence happens on the next event.
-		if jf, jok := deps.StagingJobs[ad.Name]; jok && jobPresent(jf) {
+		if jf, jok := stagingJobs[ad.Name]; jok && jobPresent(jf) {
 			continue
 		}
 
@@ -826,13 +1160,51 @@ func Plan(
 		planResult.Apply(BuildStagingJob(
 			service,
 			af.Value,
-			st.AdapterDiskPVC,
-			st.AdapterDiskPVCUID,
+			adapterDiskPVC,
+			adapterDiskPVCUID,
 			ad,
 			stagingRuntimeConfig,
 			includeAdditionalCABundle,
 		))
 	}
+}
+
+// PlanParentAdapterDisk adds spec.adapterDisk to the resolved base model artifact
+// when the service needs the adapter disk and the artifact has none, typically
+// one first cached for services without adapters. Only that field is applied,
+// under its own field manager, so the cache controller applying the rest of the
+// artifact never removes it, and services mounting the artifact's model PVC are
+// not affected. Size and class stay empty for the AIMArtifact reconciler to
+// resolve from AIMRuntimeConfig.Storage. The artifact is patched only when its
+// UID is the one the cache published, and the apply carries that UID, so it
+// never creates the artifact or lands on one recreated under the same name.
+func PlanParentAdapterDisk(
+	planResult *controllerutils.PlanResult,
+	service *aimv1alpha2.AIMService,
+	deps Dependencies,
+	st State,
+) {
+	if !service.Spec.AdaptersEnabled() || st.ConfigErr != nil ||
+		deps.ParentArtifact == nil || !deps.ParentArtifact.OK() || deps.ParentArtifact.Value == nil {
+		return
+	}
+	parent := deps.ParentArtifact.Value
+	if parent.Spec.AdapterDisk != nil || parent.DeletionTimestamp != nil || parent.UID != deps.PublishedParentUID {
+		return
+	}
+
+	patch := &unstructured.Unstructured{Object: map[string]any{
+		"spec": map[string]any{"adapterDisk": map[string]any{}},
+	}}
+	patch.SetGroupVersionKind(aimv1alpha1.GroupVersion.WithKind("AIMArtifact"))
+	patch.SetNamespace(parent.Namespace)
+	patch.SetName(parent.Name)
+	patch.SetUID(parent.UID)
+	planResult.ApplyFields(patch, constants.FieldManagerSuffixAdapterDisk, &controllerutils.FieldApplyEvent{
+		Target:  parent,
+		Reason:  constants.ReasonAdapterDiskRequested,
+		Message: fmt.Sprintf("AIMService %s serves LoRA adapters; added spec.adapterDisk", service.Name),
+	})
 }
 
 func runtimeConfigForAdapterStaging(
@@ -848,7 +1220,9 @@ func runtimeConfigForAdapterStaging(
 
 	var adapterS3 *aimv1alpha1.S3ConnectionConfig
 	if adapterConfig != nil {
-		result.Env = utils.MergeEnvVars(result.Env, adapterConfig.Env)
+		result.Caching = &aimv1alpha1.AIMRuntimeConfigCachingConfig{
+			Env: utils.MergeEnvVars(aimruntimeconfig.CachingEnv(result), aimruntimeconfig.CachingEnv(adapterConfig)),
+		}
 		if adapterConfig.Artifact != nil {
 			adapterS3 = adapterConfig.Artifact.S3
 		}
@@ -867,7 +1241,7 @@ func jobPresent(jf controllerutils.FetchResult[*batchv1.Job]) bool {
 // SubtreeSyncJobName returns the name of the per-service subtree-sync Job. The
 // name encodes the declared adapter set and adapter-disk PVC so either an
 // adapter edit or a storage-binding change yields a fresh Job.
-func SubtreeSyncJobName(service *aimv1alpha1.AIMService, adapterDiskPVC, adapterDiskPVCUID string) string {
+func SubtreeSyncJobName(service *aimv1alpha2.AIMService, adapterDiskPVC, adapterDiskPVCUID string) string {
 	name, _ := utils.GenerateDerivedName(
 		[]string{service.Name, "subtree-sync"},
 		utils.WithHashSource(string(service.UID), desiredAdapterKey(service, adapterDiskPVC, adapterDiskPVCUID)),
@@ -883,7 +1257,7 @@ func SubtreeSyncJobName(service *aimv1alpha1.AIMService, adapterDiskPVC, adapter
 // downloader image; it may be nil, in which case the image falls back to the
 // runtime config / default.
 func BuildSubtreeSyncJob(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	parent *aimv1alpha1.AIMArtifact,
 	adapterDiskPVC string,
 	adapterDiskPVCUID string,
@@ -896,9 +1270,7 @@ func BuildSubtreeSyncJob(
 		{Name: "SERVICE_ID", Value: ServiceSubtreeID(service)},
 		{Name: "KEEP_ADAPTER_PATHS", Value: strings.Join(keepAdapterPaths(service), ",")},
 	}
-	if runtimeConfig != nil {
-		env = utils.MergeEnvVars(env, runtimeConfig.Env)
-	}
+	env = utils.MergeEnvVars(env, aimruntimeconfig.CachingEnv(runtimeConfig))
 
 	serviceLabelValue, _ := utils.SanitizeLabelValue(service.Name)
 	labels := map[string]string{
@@ -924,18 +1296,21 @@ func BuildSubtreeSyncJob(
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{
 					RestartPolicy:    corev1.RestartPolicyNever,
+					Tolerations:      servicepolicy.InferenceTolerations(service, runtimeConfig),
 					ImagePullSecrets: service.Spec.ImagePullSecrets,
 					SecurityContext: &corev1.PodSecurityContext{
-						RunAsUser:    ptr.To(int64(1000)),
-						RunAsGroup:   ptr.To(int64(1000)),
-						RunAsNonRoot: ptr.To(true),
-						FSGroup:      ptr.To(int64(1000)),
+						RunAsUser:      ptr.To(int64(1000)),
+						RunAsGroup:     ptr.To(int64(1000)),
+						RunAsNonRoot:   ptr.To(true),
+						FSGroup:        ptr.To(int64(1000)),
+						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 					},
 					Containers: []corev1.Container{
 						{
 							Name:            "adapter-subtree-sync",
 							Image:           image,
 							ImagePullPolicy: aimartifact.PullPolicyForImage(image),
+							SecurityContext: utils.RestrictedContainerSecurityContext(),
 							Command:         []string{"/adapter-subtree-sync.sh"},
 							Env:             env,
 							VolumeMounts: []corev1.VolumeMount{
@@ -964,7 +1339,7 @@ func BuildSubtreeSyncJob(
 
 // StagingJobName returns the deterministic staging Job name for a
 // (service, adapter, adapter-disk PVC) binding.
-func StagingJobName(service *aimv1alpha1.AIMService, adapterName, adapterDiskPVC, adapterDiskPVCUID string) string {
+func StagingJobName(service *aimv1alpha2.AIMService, adapterName, adapterDiskPVC, adapterDiskPVCUID string) string {
 	name, _ := utils.GenerateDerivedName(
 		[]string{service.Name, adapterName, "stage"},
 		utils.WithHashSource(string(service.UID), adapterDiskPVC, adapterDiskPVCUID),
@@ -975,7 +1350,7 @@ func StagingJobName(service *aimv1alpha1.AIMService, adapterName, adapterDiskPVC
 // BuildStagingJob constructs the Job that downloads and atomically promotes a
 // single adapter into the service's subtree on the shared adapter disk.
 func BuildStagingJob(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	artifact *aimv1alpha1.AIMArtifact,
 	adapterDiskPVC string,
 	adapterDiskPVCUID string,
@@ -1005,10 +1380,7 @@ func BuildStagingJob(
 		{Name: "TMPDIR", Value: "/tmp/"},
 		{Name: "HF_HOME", Value: "/tmp/.hf"},
 	}
-	var runtimeEnv []corev1.EnvVar
-	if runtimeConfig != nil {
-		runtimeEnv = runtimeConfig.Env
-	}
+	runtimeCachingEnv := aimruntimeconfig.CachingEnv(runtimeConfig)
 	var s3Volumes []corev1.Volume
 	var s3VolumeMounts []corev1.VolumeMount
 	if strings.HasPrefix(ad.SourceURI, "s3://") {
@@ -1019,14 +1391,14 @@ func BuildStagingJob(
 		settings := aimartifact.ResolveS3PodSettings(
 			connection,
 			env,
-			runtimeEnv,
+			runtimeCachingEnv,
 			artifact.Spec.Env,
 		)
 		env = settings.Env
 		s3Volumes = settings.Volumes
 		s3VolumeMounts = settings.VolumeMounts
 	} else {
-		env = utils.MergeEnvVars(env, runtimeEnv)
+		env = utils.MergeEnvVars(env, runtimeCachingEnv)
 		// Adapter artifact env (auth tokens, AIM_DEBUG_* simulation switches) wins.
 		env = utils.MergeEnvVars(env, artifact.Spec.Env)
 	}
@@ -1055,18 +1427,21 @@ func BuildStagingJob(
 				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{
 					RestartPolicy:    corev1.RestartPolicyNever,
+					Tolerations:      servicepolicy.InferenceTolerations(service, runtimeConfig),
 					ImagePullSecrets: service.Spec.ImagePullSecrets,
 					SecurityContext: &corev1.PodSecurityContext{
-						RunAsUser:    ptr.To(int64(1000)),
-						RunAsGroup:   ptr.To(int64(1000)),
-						RunAsNonRoot: ptr.To(true),
-						FSGroup:      ptr.To(int64(1000)),
+						RunAsUser:      ptr.To(int64(1000)),
+						RunAsGroup:     ptr.To(int64(1000)),
+						RunAsNonRoot:   ptr.To(true),
+						FSGroup:        ptr.To(int64(1000)),
+						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 					},
 					Containers: []corev1.Container{
 						{
 							Name:            "adapter-stage",
 							Image:           image,
 							ImagePullPolicy: aimartifact.PullPolicyForImage(image),
+							SecurityContext: utils.RestrictedContainerSecurityContext(),
 							Command:         []string{"/adapter-stage.sh"},
 							Args:            []string{ad.SourceURI},
 							Env:             env,
@@ -1105,16 +1480,32 @@ func BuildStagingJob(
 // the adapter container-contract env vars on the container.
 func AddVolumeMount(
 	isvc *servingv1beta1.InferenceService,
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	adapterDiskPVC string,
 	maxRank int32,
 ) {
 	container := predictorInferenceContainer(isvc)
+	if container == nil {
+		return
+	}
+	AddToPod(&isvc.Spec.Predictor.Volumes, container, service, adapterDiskPVC, maxRank)
+}
+
+// AddToPod is AddVolumeMount for an arbitrary serving pod: it appends the
+// adapter-disk volume to volumes and mounts the service subtree into
+// container with the adapter container-contract env vars.
+func AddToPod(
+	volumes *[]corev1.Volume,
+	container *corev1.Container,
+	service *aimv1alpha2.AIMService,
+	adapterDiskPVC string,
+	maxRank int32,
+) {
 	if adapterDiskPVC == "" || container == nil {
 		return
 	}
 
-	isvc.Spec.Predictor.Volumes = append(isvc.Spec.Predictor.Volumes, corev1.Volume{
+	*volumes = append(*volumes, corev1.Volume{
 		Name: constants.VolumeAdapterDisk,
 		VolumeSource: corev1.VolumeSource{
 			PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
@@ -1159,15 +1550,10 @@ func AddVolumeMount(
 }
 
 // predictorInferenceContainer returns the inference container the adapter
-// wiring should target. The v1alpha1 template pipeline inlines an explicit
-// kserve-container in Predictor.Containers; the v1alpha2 profile pipeline
-// references a runtime and overlays the container via Predictor.Model, so the
-// container fields live on the embedded ModelSpec container. Returns nil when
-// neither is present.
+// wiring should target. The profile pipeline references a runtime and overlays
+// the container via Predictor.Model, so the container fields live on the
+// embedded ModelSpec container. Returns nil when there is no model spec.
 func predictorInferenceContainer(isvc *servingv1beta1.InferenceService) *corev1.Container {
-	if len(isvc.Spec.Predictor.Containers) > 0 {
-		return &isvc.Spec.Predictor.Containers[0]
-	}
 	if isvc.Spec.Predictor.Model != nil {
 		return &isvc.Spec.Predictor.Model.Container
 	}
@@ -1181,22 +1567,33 @@ func DynamicModeAllowed(nsLabels map[string]string) bool {
 	return nsLabels[constants.LabelAdapterDynamicAllowed] != "false"
 }
 
+// MountedAdapterDiskPVC returns the adapter disk PVC to mount on the
+// InferenceService: the recorded one while a move is held, else the resolved one.
+func (st State) MountedAdapterDiskPVC() string {
+	if st.HeldAdapterDiskPVC != "" {
+		return st.HeldAdapterDiskPVC
+	}
+	return st.AdapterDiskPVC
+}
+
 // PreserveExistingMount reports whether an existing InferenceService must keep
 // its current adapter mount this cycle. This is true while the PVC identity is
-// unresolved and while a replacement storage generation has not yet completed
-// its subtree synchronization. Callers skip re-applying the ISVC so it never
-// switches to a PVC before its subPath exists.
-func PreserveExistingMount(service *aimv1alpha1.AIMService, st State) bool {
+// unresolved and while a replacement storage generation is not switchable and
+// no recorded disk can be mounted instead. Callers skip re-applying the ISVC so
+// it never switches to a PVC before its subPath exists.
+func PreserveExistingMount(service *aimv1alpha2.AIMService, st State) bool {
 	return service.Spec.AdaptersEnabled() &&
 		(st.AdapterDiskPVC == "" ||
 			st.AdapterDiskPVCUID == "" ||
-			(st.StorageBindingChanged && !st.CurrentSyncSucceeded))
+			(st.StorageBindingChanged && !st.BindingSwitchable && st.HeldAdapterDiskPVC == ""))
 }
 
-// DecorateStatus mirrors disk-side adapter state onto the AIMService and folds
-// in a complete runtime observation when one is available. Incomplete runtime
-// observations preserve the last confirmed load state rather than turning a
-// transient timeout into a false unload.
+// DecorateStatus mirrors the disk-side adapter state onto the AIMService and
+// folds in a complete runtime observation when one is available. Incomplete
+// runtime observations preserve the last confirmed load state rather than
+// turning a transient timeout into a false unload. While a move is held,
+// status.adapters describes the mounted disk; the move's progress is reported
+// by Health.
 func DecorateStatus(status *aimv1alpha1.AIMServiceStatus, st State) {
 	now := metav1.Now()
 	previous := make(map[string]aimv1alpha1.AIMServiceAdapterStatus, len(status.Adapters))
@@ -1204,8 +1601,12 @@ func DecorateStatus(status *aimv1alpha1.AIMServiceStatus, st State) {
 		previous[adapter.Name] = adapter
 	}
 
-	adapters := make([]aimv1alpha1.AIMServiceAdapterStatus, 0, len(st.Adapters))
-	for _, ad := range st.Adapters {
+	observed := st.Adapters
+	if st.HeldAdapterDiskPVC != "" {
+		observed = st.RecordedAdapters
+	}
+	adapters := make([]aimv1alpha1.AIMServiceAdapterStatus, 0, len(observed))
+	for _, ad := range observed {
 		old, hadOld := previous[ad.Name]
 		item := aimv1alpha1.AIMServiceAdapterStatus{
 			Name:         ad.Name,
@@ -1257,10 +1658,10 @@ func DecorateStatus(status *aimv1alpha1.AIMServiceStatus, st State) {
 		status.AdapterMaxRank = st.MaxRank
 	}
 
-	// Record the declared set and concrete PVC generation once its subtree-sync
-	// Job succeeds. Until then status continues to describe the mountable
-	// generation currently used by an existing InferenceService.
-	if st.CurrentSyncSucceeded {
+	// Record the declared set and concrete PVC generation once it is switchable.
+	// Until then status continues to describe the mountable generation currently
+	// used by an existing InferenceService.
+	if st.BindingSwitchable {
 		status.AdapterSubtreeSyncKey = st.DesiredKey
 		status.AdapterDiskPersistentVolumeClaim = st.AdapterDiskPVC
 		status.AdapterDiskPersistentVolumeClaimUID = st.AdapterDiskPVCUID

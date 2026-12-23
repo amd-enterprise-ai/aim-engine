@@ -166,14 +166,131 @@ type AIMServiceRuntimeConfig struct {
 	// +optional
 	ScaleFromZero *AIMScaleFromZeroConfig `json:"scaleFromZero,omitempty"`
 
-	// Env specifies environment variables for inference containers.
-	// When set on AIMService, these take highest precedence in the merge hierarchy.
-	// When set on RuntimeConfig, these provide namespace/cluster-level defaults.
-	// Merge order (highest to lowest): Service.Env > Template.Env > RuntimeConfig.Env > Profile.Env
+	// PodMetricsCollector configures the metrics collector sidecar of services
+	// that autoscale on spec.autoScaling.metrics. An AIMService's value
+	// overrides the runtime config's, and a namespace config's overrides the
+	// cluster's.
+	// +optional
+	PodMetricsCollector *AIMPodMetricsCollectorConfig `json:"podMetricsCollector,omitempty"`
+
+	// AcceleratorAllocation selects how inference pods request GPUs: as
+	// device-plugin resources such as amd.com/gpu, or through Dynamic Resource
+	// Allocation (DRA). Services served as an LLMInferenceService use the
+	// device plugin.
+	// +optional
+	AcceleratorAllocation *AIMAcceleratorAllocationConfig `json:"acceleratorAllocation,omitempty"`
+
+	// Tolerations for inference pods. Runtime config lists also apply to the
+	// model download and discovery Jobs. An AIMService's list replaces the
+	// runtime config's, a namespace config's replaces the cluster's, and an
+	// empty list removes the inherited one.
+	// +optional
+	// +listType=atomic
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
+
+	// PodSecurityContext for inference pods. An AIMService's value replaces
+	// the runtime config's, and a namespace config's replaces the cluster's.
+	// A set value, also {}, replaces the inherited one as a whole.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!has(self.sysctls) || size(self.sysctls) == 0",message="podSecurityContext.sysctls must be empty; AIM Engine refuses all sysctls, also those that Pod Security baseline allows"
+	// +kubebuilder:validation:XValidation:rule="!has(self.seccompProfile) || self.seccompProfile.type in ['RuntimeDefault', 'Localhost']",message="podSecurityContext.seccompProfile.type must be RuntimeDefault or Localhost; AIM Engine refuses settings that Pod Security baseline forbids"
+	// +kubebuilder:validation:XValidation:rule="!has(self.appArmorProfile) || self.appArmorProfile.type in ['RuntimeDefault', 'Localhost']",message="podSecurityContext.appArmorProfile.type must be RuntimeDefault or Localhost; AIM Engine refuses settings that Pod Security baseline forbids"
+	// +kubebuilder:validation:XValidation:rule="!has(self.windowsOptions) || !has(self.windowsOptions.hostProcess) || !self.windowsOptions.hostProcess",message="podSecurityContext.windowsOptions.hostProcess must not be true; AIM Engine refuses settings that Pod Security baseline forbids"
+	// +kubebuilder:validation:XValidation:rule="!has(self.seLinuxOptions) || !has(self.seLinuxOptions.type) || self.seLinuxOptions.type in ['', 'container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t']",message="podSecurityContext.seLinuxOptions.type must be empty, container_t, container_init_t, container_kvm_t or container_engine_t; AIM Engine refuses settings that Pod Security baseline forbids"
+	// +kubebuilder:validation:XValidation:rule="!has(self.seLinuxOptions) || ((!has(self.seLinuxOptions.user) || self.seLinuxOptions.user == '') && (!has(self.seLinuxOptions.role) || self.seLinuxOptions.role == ''))",message="podSecurityContext.seLinuxOptions.user and role must be empty; AIM Engine refuses settings that Pod Security baseline forbids"
+	PodSecurityContext *corev1.PodSecurityContext `json:"podSecurityContext,omitempty"`
+
+	// SecurityContext for the inference container. An AIMService's value
+	// replaces the runtime config's, and a namespace config's replaces the
+	// cluster's. A set value, also {}, replaces the inherited one as a whole.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!has(self.privileged) || !self.privileged",message="securityContext.privileged must not be true; AIM Engine refuses settings that Pod Security baseline forbids"
+	// +kubebuilder:validation:XValidation:rule="!has(self.capabilities) || !has(self.capabilities.add) || size(self.capabilities.add) == 0",message="securityContext.capabilities.add must be empty; AIM Engine refuses all added capabilities, also those that Pod Security baseline allows"
+	// +kubebuilder:validation:XValidation:rule="!has(self.procMount) || self.procMount == 'Default'",message="securityContext.procMount must be Default; AIM Engine refuses settings that Pod Security baseline forbids"
+	// +kubebuilder:validation:XValidation:rule="!has(self.seccompProfile) || self.seccompProfile.type in ['RuntimeDefault', 'Localhost']",message="securityContext.seccompProfile.type must be RuntimeDefault or Localhost; AIM Engine refuses settings that Pod Security baseline forbids"
+	// +kubebuilder:validation:XValidation:rule="!has(self.appArmorProfile) || self.appArmorProfile.type in ['RuntimeDefault', 'Localhost']",message="securityContext.appArmorProfile.type must be RuntimeDefault or Localhost; AIM Engine refuses settings that Pod Security baseline forbids"
+	// +kubebuilder:validation:XValidation:rule="!has(self.windowsOptions) || !has(self.windowsOptions.hostProcess) || !self.windowsOptions.hostProcess",message="securityContext.windowsOptions.hostProcess must not be true; AIM Engine refuses settings that Pod Security baseline forbids"
+	// +kubebuilder:validation:XValidation:rule="!has(self.seLinuxOptions) || !has(self.seLinuxOptions.type) || self.seLinuxOptions.type in ['', 'container_t', 'container_init_t', 'container_kvm_t', 'container_engine_t']",message="securityContext.seLinuxOptions.type must be empty, container_t, container_init_t, container_kvm_t or container_engine_t; AIM Engine refuses settings that Pod Security baseline forbids"
+	// +kubebuilder:validation:XValidation:rule="!has(self.seLinuxOptions) || ((!has(self.seLinuxOptions.user) || self.seLinuxOptions.user == '') && (!has(self.seLinuxOptions.role) || self.seLinuxOptions.role == ''))",message="securityContext.seLinuxOptions.user and role must be empty; AIM Engine refuses settings that Pod Security baseline forbids"
+	SecurityContext *corev1.SecurityContext `json:"securityContext,omitempty"`
+
+	// Env specifies environment variables for inference containers. On an
+	// AIMService they apply to that service; on a runtime config they set
+	// namespace or cluster defaults. Download Jobs don't read this field. Merge
+	// order (highest to lowest): AIMService spec.env > AIMProfile containerEnv
+	// > AIMRuntimeConfig spec.env > AIMClusterRuntimeConfig spec.env. They
+	// don't override the operator-owned variables, and the AIM runtime applies
+	// the AIMProfile engineEnv over all of them. For download Jobs, use
+	// spec.caching.env.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
 	Env []corev1.EnvVar `json:"env,omitempty"`
+}
+
+// AIMPodMetricsCollectorProvider selects who creates the OpenTelemetryCollector
+// of an autoscaled InferenceService predictor.
+// +kubebuilder:validation:Enum=KServe;AIMEngine
+type AIMPodMetricsCollectorProvider string
+
+const (
+	// AIMPodMetricsCollectorProviderKServe leaves the collector to KServe,
+	// which creates it from the opentelemetryCollector settings of its
+	// inferenceservice-config. The sidecar has no container security context.
+	AIMPodMetricsCollectorProviderKServe AIMPodMetricsCollectorProvider = "KServe"
+
+	// AIMPodMetricsCollectorProviderAIMEngine makes AIM Engine create the
+	// collector, with a sidecar that passes the Pod Security Standard
+	// restricted.
+	AIMPodMetricsCollectorProviderAIMEngine AIMPodMetricsCollectorProvider = "AIMEngine"
+)
+
+// AIMPodMetricsCollectorConfig configures the OpenTelemetry collector sidecar
+// that sends the pod metrics of spec.autoScaling.metrics to KEDA.
+type AIMPodMetricsCollectorConfig struct {
+	// Provider selects who creates the OpenTelemetryCollector of an autoscaled
+	// InferenceService predictor. KServe (the default) creates it from the
+	// opentelemetryCollector settings of its inferenceservice-config, and the
+	// sidecar has no container security context. AIMEngine creates it with a
+	// sidecar that drops all capabilities and disallows privilege escalation,
+	// so the predictor pods pass the Pod Security Standard restricted; this
+	// requires the OpenTelemetry Operator. Changing the provider of a running
+	// service hands the collector over without restarting its pods.
+	// LLMInferenceService-served services always use AIMEngine.
+	// +optional
+	Provider AIMPodMetricsCollectorProvider `json:"provider,omitempty"`
+}
+
+// AcceleratorAllocationMode is how inference pods request GPUs.
+// +kubebuilder:validation:Enum=Auto;DRA;DevicePlugin
+type AcceleratorAllocationMode string
+
+const (
+	// AcceleratorAllocationAuto uses the device plugin when a device-plugin
+	// node has the profile's GPUs, and DRA when only nodes with the AMD GPU
+	// DRA driver have them. A service that already runs keeps its mode while
+	// that mode has nodes, for two minutes after it has none, and while its
+	// pods hold GPUs through it. Services that request amd.com/gpu in
+	// spec.resources use the device plugin. Auto
+	// decides per profile: profile selection doesn't prefer profiles with
+	// device-plugin nodes.
+	AcceleratorAllocationAuto AcceleratorAllocationMode = "Auto"
+	// AcceleratorAllocationDRA requests GPUs through ResourceClaims for the
+	// AMD GPU DRA driver. Experimental. Only services with an AMD GPU profile
+	// that sets an accelerator vendor, model or count, served as an
+	// InferenceService and not requesting amd.com/gpu in spec.resources,
+	// support it; from a runtime config, other services use the device plugin.
+	AcceleratorAllocationDRA AcceleratorAllocationMode = "DRA"
+	// AcceleratorAllocationDevicePlugin requests GPUs as device-plugin
+	// resources such as amd.com/gpu.
+	AcceleratorAllocationDevicePlugin AcceleratorAllocationMode = "DevicePlugin"
+)
+
+// AIMAcceleratorAllocationConfig selects how inference pods request GPUs.
+type AIMAcceleratorAllocationConfig struct {
+	// Mode is Auto (the default), DRA or DevicePlugin.
+	// +optional
+	Mode AcceleratorAllocationMode `json:"mode,omitempty"`
 }
 
 type AIMModelConfig struct {
@@ -317,11 +434,22 @@ type AIMArtifactConfig struct {
 	// +optional
 	ModelDownloadImage string `json:"modelDownloadImage,omitempty"`
 
+	// DownloadJobResources replaces the CPU and memory of the model download
+	// container (default: requests 500m CPU and 1Gi memory, no limits).
+	// A namespace LimitRange adds its default limit for each
+	// limit that is not set, and the API server refuses the Pod when such a
+	// limit is lower than a request. A memory limit also covers the page cache
+	// of the downloaded files: when the download is faster than the storage
+	// writes the data, the container can reach the limit and be OOMKilled, so
+	// size the limit, or the node's writeback settings, for your storage.
+	// +optional
+	DownloadJobResources *corev1.ResourceRequirements `json:"downloadJobResources,omitempty"`
+
 	// S3 configures typed connection settings for AIMArtifacts whose sourceUri
-	// uses the s3:// scheme. RuntimeConfig env remains available for
-	// administrator-owned infrastructure settings, while artifact-level env is
-	// restricted to bounded downloader tuning. Typed fields take final
-	// precedence.
+	// uses the s3:// scheme. Typed fields take final precedence, and
+	// artifact-level env is restricted to bounded downloader tuning.
+	// Administrator-owned infrastructure settings, such as proxies, go in the
+	// runtime config spec.caching.env.
 	// +optional
 	S3 *S3ConnectionConfig `json:"s3,omitempty"`
 }
@@ -363,6 +491,15 @@ type AIMRuntimeConfigCommon struct {
 	// +optional
 	AdditionalCABundleRef *AdditionalCABundleReference `json:"additionalCABundleRef,omitempty"`
 
+	// BaseImageRegistry is the registry and org that host aim-base, such as
+	// registry.example.com/amdenterpriseai. Models whose weights are replaced
+	// deploy aim-base from here. When unset, they use the model image's
+	// registry and org.
+	// +optional
+	// +kubebuilder:validation:MaxLength=512
+	// +kubebuilder:validation:Pattern=`^[^[:space:]@/:]+(?::[0-9]+)?(?:/[^[:space:]@/:]+)*$`
+	BaseImageRegistry string `json:"baseImageRegistry,omitempty"`
+
 	// Model controls model creation and discovery defaults.
 	// This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services.
 	// +optional
@@ -372,6 +509,12 @@ type AIMRuntimeConfigCommon struct {
 	// This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services.
 	// +optional
 	Artifact *AIMArtifactConfig `json:"artifact,omitempty"`
+
+	// Caching configures the download Jobs that fill model and adapter caches.
+	// This field only applies to RuntimeConfig/ClusterRuntimeConfig; an
+	// AIMService uses its own spec.caching.
+	// +optional
+	Caching *AIMRuntimeConfigCachingConfig `json:"caching,omitempty"`
 
 	// DEPRECATED: The embedded Hugging Face-to-S3 artifact cache has been
 	// removed. This field is retained temporarily for API compatibility and is
@@ -405,6 +548,24 @@ type AIMRuntimeConfigCommon struct {
 	// +kubebuilder:validation:Deprecated
 	// +kubebuilder:validation:DeprecatedMessage="Use Storage.PVCHeadroomPercent instead. This field will be removed in a future version."
 	PVCHeadroomPercent *int32 `json:"pvcHeadroomPercent,omitempty"`
+}
+
+// AIMRuntimeConfigCachingConfig configures the download Jobs of a runtime
+// config. The name matches the AIMService spec.caching.env and the AIMProfile
+// caching.env: on every kind, caching.env reaches download Jobs only.
+type AIMRuntimeConfigCachingConfig struct {
+	// Env specifies environment variables for download Jobs only: model
+	// download, size check, adapter download and adapter subtree sync. They
+	// don't reach inference containers. The AIMRuntimeConfig value wins over
+	// the AIMClusterRuntimeConfig value for the same name. The AIMArtifact
+	// spec.env, built from the model source env, the AIMService
+	// spec.caching.env and the AIMProfile caching.env, wins over both. The CA
+	// trust env and, with a typed S3 connection, the S3 env that the operator
+	// sets win over all of them.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	Env []corev1.EnvVar `json:"env,omitempty"`
 }
 
 type AIMRuntimeConfigLabelPropagationSpec struct {

@@ -17,19 +17,33 @@ Package v1alpha1 contains API Schema definitions for the aim v1alpha1 API group.
 - [AIMClusterModelSourceList](#aimclustermodelsourcelist)
 - [AIMClusterRuntimeConfig](#aimclusterruntimeconfig)
 - [AIMClusterRuntimeConfigList](#aimclusterruntimeconfiglist)
-- [AIMClusterServiceTemplate](#aimclusterservicetemplate)
-- [AIMClusterServiceTemplateList](#aimclusterservicetemplatelist)
 - [AIMModel](#aimmodel)
 - [AIMModelList](#aimmodellist)
 - [AIMRuntimeConfig](#aimruntimeconfig)
 - [AIMRuntimeConfigList](#aimruntimeconfiglist)
 - [AIMService](#aimservice)
 - [AIMServiceList](#aimservicelist)
-- [AIMServiceTemplate](#aimservicetemplate)
-- [AIMServiceTemplateList](#aimservicetemplatelist)
-- [AIMTemplateCache](#aimtemplatecache)
-- [AIMTemplateCacheList](#aimtemplatecachelist)
 
+
+
+#### AIMAcceleratorAllocationConfig
+
+
+
+AIMAcceleratorAllocationConfig selects how inference pods request GPUs.
+
+
+
+_Appears in:_
+- [AIMClusterRuntimeConfigSpec](#aimclusterruntimeconfigspec)
+- [AIMRuntimeConfigCommon](#aimruntimeconfigcommon)
+- [AIMRuntimeConfigSpec](#aimruntimeconfigspec)
+- [AIMServiceRuntimeConfig](#aimserviceruntimeconfig)
+- [AIMServiceSpec](#aimservicespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `mode` _[AcceleratorAllocationMode](#acceleratorallocationmode)_ | Mode is Auto (the default), DRA or DevicePlugin. |  | Enum: [Auto DRA DevicePlugin] <br />Optional: \{\} |
 
 
 #### AIMAdapterDisk
@@ -46,7 +60,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `size` _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api)_ | Size is the requested size of the adapter disk PVC. Defaults to 50Gi when unset (a cascade default may override it). |  | Optional: \{\} |
-| `storageClassName` _string_ | StorageClassName specifies the storage class for the adapter disk. When empty, the cluster default storage class is used. The access mode is fixed at ReadWriteMany by the controller. |  | Optional: \{\} |
+| `storageClassName` _string_ | StorageClassName specifies the storage class for the adapter disk. When empty, the runtime config's storage.adapterDiskStorageClassName is used, then storage.defaultStorageClassName, then the cluster default. The access mode is fixed at ReadWriteMany by the controller. |  | Optional: \{\} |
 
 
 #### AIMAdapterMode
@@ -95,10 +109,7 @@ _Appears in:_
 
 _Underlying type:_ _string_
 
-AIMAdapterState is the lifecycle state of an adapter within a service. The
-controller tracks staging and removal directly and derives Loaded from each
-ready replica's /v1/models response. LoadRejected remains reserved for an
-explicit engine rejection signal.
+AIMAdapterState is the lifecycle state of an adapter within a service. The controller tracks staging and removal directly and derives Loaded from each ready replica's /v1/models response. LoadRejected remains reserved for an explicit engine rejection signal.
 
 _Validation:_
 - Enum: [Pending Downloading Downloaded Failed Deleting Loaded LoadRejected]
@@ -154,7 +165,8 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `defaultRetentionPriority` _integer_ | DefaultRetentionPriority sets the default retention priority for AIMArtifacts that do not specify one in their spec. When set, artifacts without an explicit retentionPriority become eligible for automatic eviction at this priority level. Lower values are evicted first. If not set, artifacts without an explicit retentionPriority are never automatically evicted. |  | Minimum: 0 <br />Optional: \{\} |
 | `modelDownloadImage` _string_ | ModelDownloadImage specifies the default container image for artifact download and size-check jobs. Applies when an AIMArtifact does not set spec.modelDownloadImage. When neither is set, the operator falls back to its build-time default (matching the release version). Direct S3 artifacts using typed S3 configuration always use the build-time image so administrator-managed credentials are not exposed to arbitrary images. |  | Optional: \{\} |
-| `s3` _[S3ConnectionConfig](#s3connectionconfig)_ | S3 configures typed connection settings for AIMArtifacts whose sourceUri uses the s3:// scheme. RuntimeConfig env remains available for administrator-owned infrastructure settings, while artifact-level env is restricted to bounded downloader tuning. Typed fields take final precedence. |  | Optional: \{\} |
+| `downloadJobResources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcerequirements-v1-core)_ | DownloadJobResources replaces the CPU and memory of the model download container (default: requests 500m CPU and 1Gi memory, no limits). A namespace LimitRange adds its default limit for each limit that is not set, and the API server refuses the Pod when such a limit is lower than a request. A memory limit also covers the page cache of the downloaded files: when the download is faster than the storage writes the data, the container can reach the limit and be OOMKilled, so size the limit, or the node's writeback settings, for your storage. |  | Optional: \{\} |
+| `s3` _[S3ConnectionConfig](#s3connectionconfig)_ | S3 configures typed connection settings for AIMArtifacts whose sourceUri uses the s3:// scheme. Typed fields take final precedence, and artifact-level env is restricted to bounded downloader tuning. Administrator-owned infrastructure settings, such as proxies, go in the runtime config spec.caching.env. |  | Optional: \{\} |
 
 
 #### AIMArtifactList
@@ -215,9 +227,9 @@ _Appears in:_
 | `modelId` _string_ | ModelID is the canonical identifier in \{org\}/\{name\} format. Determines the cache download path: /workspace/cache/\{modelId\} For HuggingFace sources, this is typically derived from the URI (e.g., "meta-llama/Llama-3-8B"). For S3 sources, this must be explicitly provided (e.g., "my-team/fine-tuned-llama"). When not specified, derived from SourceURI for HuggingFace sources. |  | Pattern: `^[a-zA-Z0-9_-]+/[a-zA-Z0-9._-]+$` <br />Optional: \{\} |
 | `storageClassName` _string_ | StorageClassName specifies the storage class for the cache volume. When not specified, uses the cluster default storage class. |  | Optional: \{\} |
 | `size` _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api)_ | Size specifies the size of the cache volume |  | Optional: \{\} |
-| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env lists environment variables used when downloading the artifact. For a typed S3 connection, artifact-level env is restricted to bounded downloader tuning; configure proxy, transport, trust, and credential providers through the administrator-owned RuntimeConfig. |  | Optional: \{\} |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env lists environment variables used when downloading the artifact. For a typed S3 connection, artifact-level env is restricted to bounded downloader tuning; configure proxy, transport, trust, and credential providers in the administrator-owned runtime config spec.caching.env. |  | Optional: \{\} |
 | `modelDownloadImage` _string_ | ModelDownloadImage specifies the container image used to download and initialize the artifact. Direct S3 artifacts using typed S3 configuration always use the controller's built-in image so administrator-managed credentials and trust settings are not exposed to an arbitrary image. When not specified, the controller uses its built-in default. |  | Optional: \{\} |
-| `downloadFilter` _[AIMDownloadFilter](#aimdownloadfilter)_ | DownloadFilter controls which files are included or excluded when downloading from HuggingFace. Overrides any filter set in the runtime config's storage.downloadFilter. When neither is set, subdirectory files are excluded by default (equivalent to exclude: ["*/*"]). To download all files including subdirectories, set this to an empty object: downloadFilter: \{\}. This field is immutable — to change the filter, recreate the artifact. |  | Optional: \{\} |
+| `downloadFilter` _[AIMDownloadFilter](#aimdownloadfilter)_ | DownloadFilter controls which files are included or excluded when downloading from HuggingFace. Overrides any filter set in the runtime config's storage.downloadFilter. When neither is set, subdirectory files are excluded by default (equivalent to exclude: ["*/*"]). To download all files including subdirectories, set this to an empty object: downloadFilter: \{\}. This field is immutable, including adding or removing it — to change the filter, recreate the artifact. |  | Optional: \{\} |
 | `imagePullSecrets` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core) array_ | ImagePullSecrets references secrets for pulling AIM container images. |  | Optional: \{\} |
 | `retentionPriority` _integer_ | RetentionPriority marks this artifact as eligible for automatic eviction when storage quota is exceeded. Lower values are evicted first. Artifacts without this field are only evictable if a defaultRetentionPriority is configured in the runtime config. Use the aim.eai.amd.com/eviction-protected annotation to exempt an artifact from eviction entirely. |  | Minimum: 0 <br />Optional: \{\} |
 | `runtimeConfigName` _string_ | Name is the name of the runtime config to use for this resource. If a runtime config with this name exists both as a namespace and a cluster runtime config, the values are merged together, the namespace config taking priority over the cluster config when there are conflicts. If this field is empty or set to `default`, the namespace / cluster runtime config with the name `default` is used, if it exists. |  | Optional: \{\} |
@@ -429,10 +441,10 @@ _Appears in:_
 | `registry` _string_ | Registry to sync from (e.g., docker.io, ghcr.io, gcr.io). Defaults to docker.io if not specified. | docker.io | Optional: \{\} |
 | `imagePullSecrets` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core) array_ | ImagePullSecrets contains references to secrets for authenticating to private registries. Secrets must exist in the operator namespace (typically aim-system). Used for both registry catalog listing and image metadata extraction. |  | Optional: \{\} |
 | `filters` _[ModelSourceFilter](#modelsourcefilter) array_ | Filters define which images to discover and sync. Each filter specifies an image selector with optional version constraints and exclusions. Multiple filters are combined with OR logic (any match includes the image). Use this field for advanced matching options. For simple explicit image lists, use Images instead. |  | MaxItems: 100 <br />MinItems: 1 <br />Optional: \{\} |
-| `images` _string array_ | Images defines a simple explicit list of images to discover and sync. Use this for straightforward static declarations without per-filter options. Supported image formats:<br />- Repository with tag: "amdenterpriseai/aim-qwen-qwen3-32b:0.8.4"<br />- Repository without tag: "amdenterpriseai/aim-qwen-qwen3-32b" (uses Versions if set)<br />- Full URI with tag: "ghcr.io/silogen/aim-llama:1.0.0"<br />Must not be set together with Filters. |  | MaxItems: 100 <br />MinItems: 1 <br />Optional: \{\} |
+| `images` _string array_ | Images defines a simple explicit list of images to discover and sync. Use this for straightforward static declarations without per-filter options. Supported image formats:<br />- Repository with tag: "amdenterpriseai/aim-qwen-qwen3-32b:0.8.4"<br />- Repository without tag: "amdenterpriseai/aim-qwen-qwen3-32b" (uses Versions if set)<br />- Full URI with tag: "docker.io/amdenterpriseai/aim-llama:1.0.0"<br />Must not be set together with Filters. |  | MaxItems: 100 <br />MinItems: 1 <br />Optional: \{\} |
 | `models` _[AIMClusterModelSourceModel](#aimclustermodelsourcemodel) array_ | Models declares canonical model identifiers to materialize as v1alpha2 AIMClusterModel resources. Models may be combined with either Filters or Images. Lifecycle differs from registry discovery in one respect. Discovered images are a snapshot of an external registry, so they are only ever appended. A declaration is desired state the user edits in this spec, so models this source owns are kept in sync with their declaration — editing aimId, source, or accelerator updates the existing model in place. Neither kind is ever deleted: removing a declaration leaves its AIMClusterModel behind for an operator to remove deliberately. |  | MaxItems: 100 <br />MinItems: 1 <br />Optional: \{\} |
 | `syncInterval` _[Duration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#duration-v1-meta)_ | SyncInterval defines how often to sync with the registry. Defaults to 1h. Minimum recommended interval is 15m to avoid rate limiting. Format: duration string (e.g., "30m", "1h", "2h30m"). | 1h | Optional: \{\} |
-| `versions` _string array_ | Versions specifies global semantic version constraints applied to all filters. Individual filters can override this with their own version constraints. Constraints use semver syntax: >=1.0.0, <2.0.0, ~1.2.0, ^1.0.0, etc. Non-semver tags (e.g., "latest", "dev") are silently skipped. Version ranges work on all registries (including ghcr.io, gcr.io) when combined with exact repository names (no wildcards). The controller uses the Tags List API to fetch all tags for the repository and filters them by the semver constraint. Example: registry=ghcr.io, filters=[\{image: "silogen/aim-llama"\}], versions=[">=1.0.0"] will fetch all tags from ghcr.io/silogen/aim-llama and include only those >=1.0.0. |  | Optional: \{\} |
+| `versions` _string array_ | Versions specifies global semantic version constraints applied to all filters. Individual filters can override this with their own version constraints. Constraints use semver syntax: >=1.0.0, <2.0.0, ~1.2.0, ^1.0.0, etc. Non-semver tags (e.g., "latest", "dev") are silently skipped. Version ranges work on all registries (including ghcr.io, gcr.io) when combined with exact repository names (no wildcards). The controller uses the Tags List API to fetch all tags for the repository and filters them by the semver constraint. Example: registry=docker.io, filters=[\{image: "amdenterpriseai/aim-llama"\}], versions=[">=1.0.0"] will fetch all tags from docker.io/amdenterpriseai/aim-llama and include only those >=1.0.0. |  | Optional: \{\} |
 | `maxModels` _integer_ | MaxModels is the maximum number of AIMClusterModel resources to create from this source. Once this limit is reached, no new models will be created, even if more matching images are discovered. Existing models are never deleted. This prevents runaway model creation from overly broad filters. | 100 | Maximum: 10000 <br />Minimum: 1 <br />Optional: \{\} |
 
 
@@ -517,89 +529,22 @@ _Appears in:_
 | `storage` _[AIMStorageConfig](#aimstorageconfig)_ | Storage configures storage defaults for this service's PVCs and caches. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
-| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for inference containers. When set on AIMService, these take highest precedence in the merge hierarchy. When set on RuntimeConfig, these provide namespace/cluster-level defaults. Merge order (highest to lowest): Service.Env > Template.Env > RuntimeConfig.Env > Profile.Env |  | Optional: \{\} |
+| `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
+| `acceleratorAllocation` _[AIMAcceleratorAllocationConfig](#aimacceleratorallocationconfig)_ | AcceleratorAllocation selects how inference pods request GPUs: as device-plugin resources such as amd.com/gpu, or through Dynamic Resource Allocation (DRA). Services served as an LLMInferenceService use the device plugin. |  | Optional: \{\} |
+| `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
+| `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
+| `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for inference containers. On an AIMService they apply to that service; on a runtime config they set namespace or cluster defaults. Download Jobs don't read this field. Merge order (highest to lowest): AIMService spec.env > AIMProfile containerEnv > AIMRuntimeConfig spec.env > AIMClusterRuntimeConfig spec.env. They don't override the operator-owned variables, and the AIM runtime applies the AIMProfile engineEnv over all of them. For download Jobs, use spec.caching.env. |  | Optional: \{\} |
 | `additionalCABundleRef` _[AdditionalCABundleReference](#additionalcabundlereference)_ | AdditionalCABundleRef selects PEM CA certificates that AIM Engine adds to its standard public trust roots for outbound TLS from inference, artifact-download, size-check, and adapter-staging containers. The ConfigMap is resolved in each workload namespace. When configured on an AIMClusterRuntimeConfig, each consuming namespace needs a ConfigMap with the same name and key to receive the additional trust. AIM Engine checks the reference directly during reconciliation and omits the projection when the ConfigMap or key is absent. Certificate parsing occurs only in a workload init container. CA changes are consumed when workloads are recreated; the ConfigMap is not watched for rotation. |  | Optional: \{\} |
+| `baseImageRegistry` _string_ | BaseImageRegistry is the registry and org that host aim-base, such as registry.example.com/amdenterpriseai. Models whose weights are replaced deploy aim-base from here. When unset, they use the model image's registry and org. |  | MaxLength: 512 <br />Pattern: `^[^[:space:]@/:]+(?::[0-9]+)?(?:/[^[:space:]@/:]+)*$` <br />Optional: \{\} |
 | `model` _[AIMModelConfig](#aimmodelconfig)_ | Model controls model creation and discovery defaults. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
 | `artifact` _[AIMArtifactConfig](#aimartifactconfig)_ | Artifact controls artifact-level defaults such as eviction policy. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
+| `caching` _[AIMRuntimeConfigCachingConfig](#aimruntimeconfigcachingconfig)_ | Caching configures the download Jobs that fill model and adapter caches. This field only applies to RuntimeConfig/ClusterRuntimeConfig; an AIMService uses its own spec.caching. |  | Optional: \{\} |
 | `artifactCache` _[ArtifactCacheConfig](#artifactcacheconfig)_ | DEPRECATED: The embedded Hugging Face-to-S3 artifact cache has been removed. This field is retained temporarily for API compatibility and is no longer honored by the controller. Use direct s3:// model sources with Artifact.S3 connection settings instead. |  | Optional: \{\} |
 | `labelPropagation` _[AIMRuntimeConfigLabelPropagationSpec](#aimruntimeconfiglabelpropagationspec)_ | LabelPropagation controls how labels from parent AIM resources are propagated to child resources. When enabled, labels matching the specified patterns are automatically copied from parent resources (e.g., AIMService, AIMTemplateCache) to their child resources (e.g., Deployments, Services, PVCs). This is useful for propagating organizational metadata like cost centers, team identifiers, or compliance labels through the resource hierarchy. |  | Optional: \{\} |
 | `defaultStorageClassName` _string_ | DEPRECATED: Use Storage.DefaultStorageClassName instead. This field will be removed in a future version. For backward compatibility, if this field is set and Storage.DefaultStorageClassName is not set, the value will be automatically migrated. |  | Optional: \{\} |
 | `pvcHeadroomPercent` _integer_ | DEPRECATED: Use Storage.PVCHeadroomPercent instead. This field will be removed in a future version. For backward compatibility, if this field is set and Storage.PVCHeadroomPercent is not set, the value will be automatically migrated. |  | Optional: \{\} |
 | `artifactStorageQuota` _[AIMArtifactStorageQuota](#aimartifactstoragequota)_ | ArtifactStorageQuota configures storage limits for AIMArtifacts. These limits control how much total PVC storage artifacts may consume, both cluster-wide and per-namespace. |  | Optional: \{\} |
-
-
-#### AIMClusterServiceTemplate
-
-
-
-AIMClusterServiceTemplate is a cluster-scoped template that defines runtime profiles for AIM services.
-
-Cluster-scoped templates can be used by AIMServices in any namespace, making them ideal for platform-wide model configurations that should be shared across teams and projects. Unlike namespace-scoped AIMServiceTemplates, cluster templates do not support caching configuration and must be managed by cluster administrators, since caches themselves are namespace-scoped.
-
-When both cluster and namespace templates exist with the same name, the namespace-scoped template takes precedence for services in that namespace.
-
-
-
-_Appears in:_
-- [AIMClusterServiceTemplateList](#aimclusterservicetemplatelist)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `apiVersion` _string_ | `aim.eai.amd.com/v1alpha1` | | |
-| `kind` _string_ | `AIMClusterServiceTemplate` | | |
-| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
-| `spec` _[AIMClusterServiceTemplateSpec](#aimclusterservicetemplatespec)_ |  |  |  |
-| `status` _[AIMServiceTemplateStatus](#aimservicetemplatestatus)_ |  |  |  |
-
-
-#### AIMClusterServiceTemplateList
-
-
-
-AIMClusterServiceTemplateList contains a list of AIMClusterServiceTemplate.
-
-
-
-
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `apiVersion` _string_ | `aim.eai.amd.com/v1alpha1` | | |
-| `kind` _string_ | `AIMClusterServiceTemplateList` | | |
-| `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
-| `items` _[AIMClusterServiceTemplate](#aimclusterservicetemplate) array_ |  |  |  |
-
-
-#### AIMClusterServiceTemplateSpec
-
-
-
-AIMClusterServiceTemplateSpec defines the desired state of AIMClusterServiceTemplate (cluster-scoped).
-
-A cluster-scoped template that selects a runtime profile for a given AIM model.
-
-
-
-_Appears in:_
-- [AIMClusterServiceTemplate](#aimclusterservicetemplate)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `modelName` _string_ | ModelName is the model name. Matches `metadata.name` of an AIMModel or AIMClusterModel. Immutable. Example: `meta/llama-3-8b:1.1+20240915` |  | MinLength: 1 |
-| `metric` _[AIMMetric](#aimmetric)_ | Metric selects the optimization goal.<br />- `latency`: prioritize low end‑to‑end latency<br />- `throughput`: prioritize sustained requests/second |  | Enum: [latency throughput] <br />Optional: \{\} |
-| `precision` _[AIMPrecision](#aimprecision)_ | Precision selects the numeric precision used by the runtime. |  | Enum: [auto fp4 fp8 fp16 fp32 fp64 bf16 int4 int8] <br />Optional: \{\} |
-| `hardware` _[AIMHardwareRequirements](#aimhardwarerequirements)_ | Hardware specifies GPU and CPU requirements for each replica. For GPU models, defines the GPU count and model types required for deployment. For CPU-only models, defines CPU resource requirements. This field is immutable after creation. |  | Optional: \{\} |
-| `runtimeConfigName` _string_ | Name is the name of the runtime config to use for this resource. If a runtime config with this name exists both as a namespace and a cluster runtime config, the values are merged together, the namespace config taking priority over the cluster config when there are conflicts. If this field is empty or set to `default`, the namespace / cluster runtime config with the name `default` is used, if it exists. |  | Optional: \{\} |
-| `aimId` _string_ | AimId is the AIM product family identifier (e.g., "meta-llama/Llama-3-8B"). Required when customProfile is set; used to assemble the profile YAML aim_id field and to compute the custom profile ID for AIM_PROFILE_ID. |  | Optional: \{\} |
-| `modelId` _string_ | ModelId is the specific model identifier / HuggingFace URI (e.g., "Qwen/Qwen3-32B-FP8"). Required when customProfile is set; used for profile YAML model_id field and for weight pre-caching via the discovery job. |  | Optional: \{\} |
-| `customProfile` _[AIMCustomProfile](#aimcustomprofile)_ | CustomProfile defines inline custom profile data for the inference engine. When set, the controller assembles a profile YAML from this data and template metadata, creates a ConfigMap, and mounts it into discovery and inference containers. Requires aimId, modelId, hardware, metric, and precision to also be set. |  | Optional: \{\} |
-| `imagePullSecrets` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core) array_ | ImagePullSecrets lists secrets containing credentials for pulling container images. These secrets are used for:<br />- Discovery dry-run jobs that inspect the model container<br />- Pulling the image for inference services<br />The secrets are merged with any model or runtime config defaults. For namespace-scoped templates, secrets must exist in the same namespace. For cluster-scoped templates, secrets must exist in the operator namespace. |  | Optional: \{\} |
-| `serviceAccountName` _string_ | ServiceAccountName specifies the Kubernetes service account to use for workloads related to this template. This includes discovery dry-run jobs and inference services created from this template. If empty, the default service account for the namespace is used. |  | Optional: \{\} |
-| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcerequirements-v1-core)_ | Resources defines the default container resource requirements applied to services derived from this template. Service-specific values override the template defaults. |  | Optional: \{\} |
-| `modelSources` _[AIMModelSource](#aimmodelsource) array_ | ModelSources specifies the model sources required to run this template. When provided, the discovery dry-run will be skipped and these sources will be used directly. This allows users to explicitly declare model dependencies without requiring a discovery job. If omitted, a discovery job will be run to automatically determine the required model sources. |  | Optional: \{\} |
-| `profileId` _string_ | ProfileId is the specific AIM profile ID that this template should use. When set, the discovery job will be instructed to use this specific profile. |  | Optional: \{\} |
-| `type` _[AIMProfileType](#aimprofiletype)_ | Type indicates the optimization level of this template.<br />- optimized: Template has been tuned for performance<br />- preview: Template is experimental/pre-release<br />- general: General-purpose tuning between optimized and preview<br />- unoptimized: Default, no specific optimizations applied<br />When nil, the type is determined by discovery. When set, overrides discovery. |  | Enum: [optimized general preview unoptimized] <br />Optional: \{\} |
-| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for inference containers. These variables are passed to the inference runtime and can be used to configure runtime behavior, authentication, or other settings. |  | Optional: \{\} |
 
 
 #### AIMCpuRequirements
@@ -646,10 +591,7 @@ AIMCustomProfile defines inline custom profile data for user-provided inference 
 
 
 _Appears in:_
-- [AIMClusterServiceTemplateSpec](#aimclusterservicetemplatespec)
 - [AIMCustomTemplate](#aimcustomtemplate)
-- [AIMServiceTemplateSpec](#aimservicetemplatespec)
-- [AIMServiceTemplateSpecCommon](#aimservicetemplatespeccommon)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
@@ -678,29 +620,6 @@ _Appears in:_
 | `aimId` _string_ | AimId is the AIM product family identifier (e.g., "meta-llama/Llama-3-8B"). Required when customProfile is set. |  | Optional: \{\} |
 | `modelId` _string_ | ModelId is the specific model identifier / HuggingFace URI (e.g., "Qwen/Qwen3-32B-FP8"). Required when customProfile is set. |  | Optional: \{\} |
 | `customProfile` _[AIMCustomProfile](#aimcustomprofile)_ | CustomProfile defines inline custom profile data for the inference engine. When set, the resulting template will have a custom profile ConfigMap mounted. Requires aimId, modelId, hardware, profile.metric, and profile.precision. |  | Optional: \{\} |
-
-
-#### AIMDiscoveredProfile
-
-
-
-AIMDiscoveredProfile contains the cached discovery results for a template. This is the processed and validated version of AIMDiscoveryProfile that is stored in the template's status after successful discovery.
-
-The profile serves as a cache of runtime configuration, eliminating the need to re-run discovery for each service that uses this template. Services and caching mechanisms reference this cached profile for deployment parameters and model sources.
-
-See discovery.go for AIMDiscoveryProfile (the raw discovery output) and the relationship between these types.
-
-
-
-_Appears in:_
-- [AIMServiceTemplateStatus](#aimservicetemplatestatus)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `engine_args` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#json-v1-apiextensions-k8s-io)_ | EngineArgs contains runtime-specific engine configuration as a free-form JSON object. The structure depends on the inference engine being used (e.g., vLLM, TGI). These arguments are passed to the runtime container to configure model loading and inference. |  | Schemaless: \{\} |
-| `env_vars` _object (keys:string, values:string)_ | EnvVars contains environment variables required by the runtime for this profile. These may include engine-specific settings, optimization flags, or hardware configuration. |  | Optional: \{\} |
-| `metadata` _[AIMProfileMetadata](#aimprofilemetadata)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
-| `originalDiscoveryOutput` _[JSON](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#json-v1-apiextensions-k8s-io)_ | OriginalDiscoveryOutput contains the raw discovery job JSON output. This preserves the complete discovery result from the dry-run container, including all fields that may not be mapped to structured fields above. |  | Schemaless: \{\} <br />Optional: \{\} |
 
 
 
@@ -742,6 +661,7 @@ When no filter is configured (neither on the artifact nor in the runtime config)
 
 _Appears in:_
 - [AIMArtifactSpec](#aimartifactspec)
+- [AIMModelSource](#aimmodelsource)
 - [AIMStorageConfig](#aimstorageconfig)
 
 | Field | Description | Default | Validation |
@@ -778,20 +698,32 @@ AIMHardwareRequirements specifies compute resource requirements for custom model
 
 
 _Appears in:_
-- [AIMClusterServiceTemplateSpec](#aimclusterservicetemplatespec)
 - [AIMCustomModelSpec](#aimcustommodelspec)
 - [AIMCustomTemplate](#aimcustomtemplate)
 - [AIMRuntimeParameters](#aimruntimeparameters)
 - [AIMServiceModelCustom](#aimservicemodelcustom)
 - [AIMServiceOverrides](#aimserviceoverrides)
-- [AIMServiceTemplateSpec](#aimservicetemplatespec)
-- [AIMServiceTemplateSpecCommon](#aimservicetemplatespeccommon)
-- [AIMServiceTemplateStatus](#aimservicetemplatestatus)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `gpu` _[AIMGpuRequirements](#aimgpurequirements)_ | GPU specifies GPU requirements. If not set, no GPUs are requested (CPU-only model). |  | Optional: \{\} |
 | `cpu` _[AIMCpuRequirements](#aimcpurequirements)_ | CPU specifies CPU requirements. |  | Optional: \{\} |
+
+
+#### AIMLLMInferenceServiceConfigReference
+
+
+
+AIMLLMInferenceServiceConfigReference names a KServe LLMInferenceServiceConfig.
+
+
+
+_Appears in:_
+- [AIMServiceLLMInferenceServiceConfig](#aimservicellminferenceserviceconfig)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `name` _string_ | Name of the LLMInferenceServiceConfig. The aim- prefix is reserved for configs AIM Engine projects from profiles. |  | MaxLength: 253 <br />MinLength: 1 |
 
 
 #### AIMMetric
@@ -804,13 +736,9 @@ _Validation:_
 - Enum: [latency throughput]
 
 _Appears in:_
-- [AIMClusterServiceTemplateSpec](#aimclusterservicetemplatespec)
 - [AIMDiscoveryProfileMetadata](#aimdiscoveryprofilemetadata)
-- [AIMProfileMetadata](#aimprofilemetadata)
 - [AIMRuntimeParameters](#aimruntimeparameters)
 - [AIMServiceOverrides](#aimserviceoverrides)
-- [AIMServiceTemplateSpec](#aimservicetemplatespec)
-- [AIMServiceTemplateSpecCommon](#aimservicetemplatespeccommon)
 - [AIMTemplateProfile](#aimtemplateprofile)
 - [ProfileHardwareGroupEntry](#profilehardwaregroupentry)
 - [ProfileSelector](#profileselector)
@@ -1013,14 +941,9 @@ AIMModelSource describes a model artifact that must be downloaded for inference.
 
 
 _Appears in:_
-- [AIMClusterServiceTemplateSpec](#aimclusterservicetemplatespec)
 - [AIMModelSpec](#aimmodelspec)
 - [AIMServiceModelCustom](#aimservicemodelcustom)
 - [AIMServiceProfileOverrides](#aimserviceprofileoverrides)
-- [AIMServiceTemplateSpec](#aimservicetemplatespec)
-- [AIMServiceTemplateSpecCommon](#aimservicetemplatespeccommon)
-- [AIMServiceTemplateStatus](#aimservicetemplatestatus)
-- [AIMTemplateCacheSpec](#aimtemplatecachespec)
 - [ProfileOverrides](#profileoverrides)
 
 | Field | Description | Default | Validation |
@@ -1029,6 +952,7 @@ _Appears in:_
 | `sourceUri` _string_ | SourceURI is the location from which the model should be downloaded. Supported schemes:<br />- hf://org/model - Hugging Face Hub model<br />- s3://bucket/key - S3-compatible storage |  | Pattern: `^(hf\|s3)://[^ \t\r\n]+$` |
 | `size` _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api)_ | Size is the expected storage space required for this model artifact. Used for PVC sizing and capacity planning during cache creation. Optional - if not specified, the download job will discover the size automatically. Can be set explicitly to pre-allocate storage or override auto-discovery. |  | Optional: \{\} |
 | `precision` _[AIMPrecision](#aimprecision)_ | Precision describes the runtime precision this source is compatible with. Used to match model sources to profiles during custom weight onboarding. |  | Enum: [fp4 fp8 fp16 fp32 fp64 bf16 int4 int8] <br />Optional: \{\} |
+| `downloadFilter` _[AIMDownloadFilter](#aimdownloadfilter)_ | DownloadFilter declares which files of this source to download, overriding the runtime config filter and the hf:// subdirectory-exclude default. An empty object downloads every file. |  | Optional: \{\} |
 | `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies per-source credential overrides. These variables are used for authentication when downloading this specific source. Takes precedence over base-level env for the same variable name. |  | Optional: \{\} |
 
 
@@ -1128,6 +1052,7 @@ _Appears in:_
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#condition-v1-meta) array_ | Conditions represent the latest available observations of the model's state |  |  |
 | `resolvedRuntimeConfig` _[AIMResolvedReference](#aimresolvedreference)_ | ResolvedRuntimeConfig captures metadata about the runtime config that was resolved. |  | Optional: \{\} |
 | `imageMetadata` _[ImageMetadata](#imagemetadata)_ | ImageMetadata is the metadata extracted from an AIM image |  | Optional: \{\} |
+| `imageMetadataVersion` _integer_ | ImageMetadataVersion identifies the extraction contract used to populate ImageMetadata. Controllers use it to migrate cached metadata when new producer-owned fields are introduced without repeatedly inspecting images that legitimately omit those fields. |  | Optional: \{\} |
 | `sourceType` _[AIMModelSourceType](#aimmodelsourcetype)_ | SourceType indicates how this model's artifacts are sourced.<br />- "Image": Model discovered from container image labels<br />- "Custom": Model uses explicit spec.modelSources<br />Set by the controller based on whether spec.modelSources is populated. Note: only populated by the v1alpha1 controller; v1alpha2 consumers should read .status.kind instead, which distinguishes fine-tunes (Derived) from BYO base-image overlays (Custom). |  | Enum: [Image Custom] <br />Optional: \{\} |
 | `kind` _[AIMModelKind](#aimmodelkind)_ | Kind classifies the v1alpha2 onboarding flow that produced this model's profiles (Image / Generated / Derived / Custom). See AIMModelKind for the per-value semantics. Populated by the v1alpha2 controller from the spec shape; left empty by the v1alpha1 controller. |  | Enum: [Image Derived Custom Generated] <br />Optional: \{\} |
 | `profileGeneration` _[AIMModelProfileGenerationStatus](#aimmodelprofilegenerationstatus)_ | ProfileGeneration reports how a Generated model's profiles were resolved. Empty for every other kind. |  | Optional: \{\} |
@@ -1141,6 +1066,44 @@ _Appears in:_
 | `discovery` _[ModelDiscoveryState](#modeldiscoverystate)_ | Discovery tracks the state of the image-discovery Job used to populate the discovery cache. |  | Optional: \{\} |
 
 
+#### AIMPodMetricsCollectorConfig
+
+
+
+AIMPodMetricsCollectorConfig configures the OpenTelemetry collector sidecar that sends the pod metrics of spec.autoScaling.metrics to KEDA.
+
+
+
+_Appears in:_
+- [AIMClusterRuntimeConfigSpec](#aimclusterruntimeconfigspec)
+- [AIMRuntimeConfigCommon](#aimruntimeconfigcommon)
+- [AIMRuntimeConfigSpec](#aimruntimeconfigspec)
+- [AIMServiceRuntimeConfig](#aimserviceruntimeconfig)
+- [AIMServiceSpec](#aimservicespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `provider` _[AIMPodMetricsCollectorProvider](#aimpodmetricscollectorprovider)_ | Provider selects who creates the OpenTelemetryCollector of an autoscaled InferenceService predictor. KServe (the default) creates it from the opentelemetryCollector settings of its inferenceservice-config, and the sidecar has no container security context. AIMEngine creates it with a sidecar that drops all capabilities and disallows privilege escalation, so the predictor pods pass the Pod Security Standard restricted; this requires the OpenTelemetry Operator. Changing the provider of a running service hands the collector over without restarting its pods. LLMInferenceService-served services always use AIMEngine. |  | Enum: [KServe AIMEngine] <br />Optional: \{\} |
+
+
+#### AIMPodMetricsCollectorProvider
+
+_Underlying type:_ _string_
+
+AIMPodMetricsCollectorProvider selects who creates the OpenTelemetryCollector of an autoscaled InferenceService predictor.
+
+_Validation:_
+- Enum: [KServe AIMEngine]
+
+_Appears in:_
+- [AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)
+
+| Field | Description |
+| --- | --- |
+| `KServe` | AIMPodMetricsCollectorProviderKServe leaves the collector to KServe, which creates it from the opentelemetryCollector settings of its inferenceservice-config. The sidecar has no container security context. |
+| `AIMEngine` | AIMPodMetricsCollectorProviderAIMEngine makes AIM Engine create the collector, with a sidecar that passes the Pod Security Standard restricted. |
+
+
 #### AIMPrecision
 
 _Underlying type:_ _string_
@@ -1151,15 +1114,11 @@ _Validation:_
 - Enum: [auto fp4 fp8 fp16 fp32 fp64 bf16 int4 int8]
 
 _Appears in:_
-- [AIMClusterServiceTemplateSpec](#aimclusterservicetemplatespec)
 - [AIMDiscoveryProfileMetadata](#aimdiscoveryprofilemetadata)
 - [AIMModelSource](#aimmodelsource)
 - [AIMModelSourceLocation](#aimmodelsourcelocation)
-- [AIMProfileMetadata](#aimprofilemetadata)
 - [AIMRuntimeParameters](#aimruntimeparameters)
 - [AIMServiceOverrides](#aimserviceoverrides)
-- [AIMServiceTemplateSpec](#aimservicetemplatespec)
-- [AIMServiceTemplateSpecCommon](#aimservicetemplatespeccommon)
 - [AIMTemplateProfile](#aimtemplateprofile)
 - [ProfileHardwareGroupEntry](#profilehardwaregroupentry)
 - [ProfileSelector](#profileselector)
@@ -1274,29 +1233,6 @@ _Appears in:_
 | `serviceAccountName` _string_ | ServiceAccountName selects the serving workload service account. |  | Optional: \{\} |
 
 
-#### AIMProfileMetadata
-
-
-
-AIMProfileMetadata describes the characteristics of a cached deployment profile. This is identical to AIMDiscoveryProfileMetadata but exists in the template status namespace.
-
-
-
-_Appears in:_
-- [AIMDiscoveredProfile](#aimdiscoveredprofile)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `aimId` _string_ | AimID is the model-family identifier from the profile YAML's top-level `aim_id`. Used for cross-scope fine-tune template matching (AIMModel.spec.aimId -> template.spec.aimId). |  | Optional: \{\} |
-| `modelId` _string_ | ModelID is the per-profile model variant identifier from the profile YAML's top-level `model_id`. |  | Optional: \{\} |
-| `engine` _string_ | Engine identifies the inference engine used for this profile (e.g., "vllm", "tgi"). |  | Optional: \{\} |
-| `gpu` _string_ | GPU specifies the GPU model this profile is optimized for (e.g., "MI300X", "MI325X"). |  | Optional: \{\} |
-| `gpuCount` _integer_ | GPUCount indicates how many GPUs are required per replica for this profile. |  | Optional: \{\} |
-| `metric` _[AIMMetric](#aimmetric)_ | Metric indicates the optimization goal for this profile ("latency" or "throughput"). |  | Enum: [latency throughput] <br />Optional: \{\} |
-| `precision` _[AIMPrecision](#aimprecision)_ | Precision specifies the numeric precision used in this profile (e.g., "fp16", "fp8"). |  | Enum: [auto fp4 fp8 fp16 fp32 fp64 bf16 int4 int8] <br />Optional: \{\} |
-| `type` _[AIMProfileType](#aimprofiletype)_ | Type indicates the optimization level of this profile (optimized, preview, unoptimized). |  | Enum: [optimized general preview unoptimized] <br />Optional: \{\} |
-
-
 #### AIMProfileSetSpec
 
 
@@ -1339,14 +1275,10 @@ _Validation:_
 - Enum: [optimized general preview unoptimized]
 
 _Appears in:_
-- [AIMClusterServiceTemplateSpec](#aimclusterservicetemplatespec)
 - [AIMCustomModelSpec](#aimcustommodelspec)
 - [AIMCustomTemplate](#aimcustomtemplate)
 - [AIMDiscoveryProfileMetadata](#aimdiscoveryprofilemetadata)
 - [AIMProfileGenerationFallback](#aimprofilegenerationfallback)
-- [AIMProfileMetadata](#aimprofilemetadata)
-- [AIMServiceTemplateSpec](#aimservicetemplatespec)
-- [AIMServiceTemplateSpecCommon](#aimservicetemplatespeccommon)
 - [ProfileSelector](#profileselector)
 
 | Field | Description |
@@ -1401,25 +1333,6 @@ _Appears in:_
 | `Unknown` | AIMResolutionScopeUnknown denotes that the scope could not be determined. |
 
 
-#### AIMResolvedArtifact
-
-
-
-
-
-
-
-_Appears in:_
-- [AIMTemplateCacheStatus](#aimtemplatecachestatus)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `uid` _string_ | UID of the AIMArtifact resource |  |  |
-| `name` _string_ | Name of the AIMArtifact resource |  |  |
-| `model` _string_ | Model is the name of the model that is cached |  |  |
-| `status` _[AIMStatus](#aimstatus)_ | Status of the artifact |  |  |
-| `persistentVolumeClaim` _string_ | PersistentVolumeClaim name if available |  |  |
-| `mountPoint` _string_ | MountPoint is the mount point for the artifact |  |  |
 
 
 #### AIMResolvedReference
@@ -1435,8 +1348,6 @@ _Appears in:_
 - [AIMModelStatus](#aimmodelstatus)
 - [AIMServiceCacheStatus](#aimservicecachestatus)
 - [AIMServiceStatus](#aimservicestatus)
-- [AIMServiceTemplateStatus](#aimservicetemplatestatus)
-- [AIMTemplateCacheStatus](#aimtemplatecachestatus)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
@@ -1467,6 +1378,24 @@ _Appears in:_
 | `status` _[AIMRuntimeConfigStatus](#aimruntimeconfigstatus)_ |  |  |  |
 
 
+#### AIMRuntimeConfigCachingConfig
+
+
+
+AIMRuntimeConfigCachingConfig configures the download Jobs of a runtime config. The name matches the AIMService spec.caching.env and the AIMProfile caching.env: on every kind, caching.env reaches download Jobs only.
+
+
+
+_Appears in:_
+- [AIMClusterRuntimeConfigSpec](#aimclusterruntimeconfigspec)
+- [AIMRuntimeConfigCommon](#aimruntimeconfigcommon)
+- [AIMRuntimeConfigSpec](#aimruntimeconfigspec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for download Jobs only: model download, size check, adapter download and adapter subtree sync. They don't reach inference containers. The AIMRuntimeConfig value wins over the AIMClusterRuntimeConfig value for the same name. The AIMArtifact spec.env, built from the model source env, the AIMService spec.caching.env and the AIMProfile caching.env, wins over both. The CA trust env and, with a typed S3 connection, the S3 env that the operator sets win over all of them. |  | Optional: \{\} |
+
+
 #### AIMRuntimeConfigCommon
 
 
@@ -1485,10 +1414,17 @@ _Appears in:_
 | `storage` _[AIMStorageConfig](#aimstorageconfig)_ | Storage configures storage defaults for this service's PVCs and caches. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
-| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for inference containers. When set on AIMService, these take highest precedence in the merge hierarchy. When set on RuntimeConfig, these provide namespace/cluster-level defaults. Merge order (highest to lowest): Service.Env > Template.Env > RuntimeConfig.Env > Profile.Env |  | Optional: \{\} |
+| `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
+| `acceleratorAllocation` _[AIMAcceleratorAllocationConfig](#aimacceleratorallocationconfig)_ | AcceleratorAllocation selects how inference pods request GPUs: as device-plugin resources such as amd.com/gpu, or through Dynamic Resource Allocation (DRA). Services served as an LLMInferenceService use the device plugin. |  | Optional: \{\} |
+| `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
+| `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
+| `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for inference containers. On an AIMService they apply to that service; on a runtime config they set namespace or cluster defaults. Download Jobs don't read this field. Merge order (highest to lowest): AIMService spec.env > AIMProfile containerEnv > AIMRuntimeConfig spec.env > AIMClusterRuntimeConfig spec.env. They don't override the operator-owned variables, and the AIM runtime applies the AIMProfile engineEnv over all of them. For download Jobs, use spec.caching.env. |  | Optional: \{\} |
 | `additionalCABundleRef` _[AdditionalCABundleReference](#additionalcabundlereference)_ | AdditionalCABundleRef selects PEM CA certificates that AIM Engine adds to its standard public trust roots for outbound TLS from inference, artifact-download, size-check, and adapter-staging containers. The ConfigMap is resolved in each workload namespace. When configured on an AIMClusterRuntimeConfig, each consuming namespace needs a ConfigMap with the same name and key to receive the additional trust. AIM Engine checks the reference directly during reconciliation and omits the projection when the ConfigMap or key is absent. Certificate parsing occurs only in a workload init container. CA changes are consumed when workloads are recreated; the ConfigMap is not watched for rotation. |  | Optional: \{\} |
+| `baseImageRegistry` _string_ | BaseImageRegistry is the registry and org that host aim-base, such as registry.example.com/amdenterpriseai. Models whose weights are replaced deploy aim-base from here. When unset, they use the model image's registry and org. |  | MaxLength: 512 <br />Pattern: `^[^[:space:]@/:]+(?::[0-9]+)?(?:/[^[:space:]@/:]+)*$` <br />Optional: \{\} |
 | `model` _[AIMModelConfig](#aimmodelconfig)_ | Model controls model creation and discovery defaults. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
 | `artifact` _[AIMArtifactConfig](#aimartifactconfig)_ | Artifact controls artifact-level defaults such as eviction policy. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
+| `caching` _[AIMRuntimeConfigCachingConfig](#aimruntimeconfigcachingconfig)_ | Caching configures the download Jobs that fill model and adapter caches. This field only applies to RuntimeConfig/ClusterRuntimeConfig; an AIMService uses its own spec.caching. |  | Optional: \{\} |
 | `artifactCache` _[ArtifactCacheConfig](#artifactcacheconfig)_ | DEPRECATED: The embedded Hugging Face-to-S3 artifact cache has been removed. This field is retained temporarily for API compatibility and is no longer honored by the controller. Use direct s3:// model sources with Artifact.S3 connection settings instead. |  | Optional: \{\} |
 | `labelPropagation` _[AIMRuntimeConfigLabelPropagationSpec](#aimruntimeconfiglabelpropagationspec)_ | LabelPropagation controls how labels from parent AIM resources are propagated to child resources. When enabled, labels matching the specified patterns are automatically copied from parent resources (e.g., AIMService, AIMTemplateCache) to their child resources (e.g., Deployments, Services, PVCs). This is useful for propagating organizational metadata like cost centers, team identifiers, or compliance labels through the resource hierarchy. |  | Optional: \{\} |
 | `defaultStorageClassName` _string_ | DEPRECATED: Use Storage.DefaultStorageClassName instead. This field will be removed in a future version. For backward compatibility, if this field is set and Storage.DefaultStorageClassName is not set, the value will be automatically migrated. |  | Optional: \{\} |
@@ -1549,10 +1485,17 @@ _Appears in:_
 | `storage` _[AIMStorageConfig](#aimstorageconfig)_ | Storage configures storage defaults for this service's PVCs and caches. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
-| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for inference containers. When set on AIMService, these take highest precedence in the merge hierarchy. When set on RuntimeConfig, these provide namespace/cluster-level defaults. Merge order (highest to lowest): Service.Env > Template.Env > RuntimeConfig.Env > Profile.Env |  | Optional: \{\} |
+| `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
+| `acceleratorAllocation` _[AIMAcceleratorAllocationConfig](#aimacceleratorallocationconfig)_ | AcceleratorAllocation selects how inference pods request GPUs: as device-plugin resources such as amd.com/gpu, or through Dynamic Resource Allocation (DRA). Services served as an LLMInferenceService use the device plugin. |  | Optional: \{\} |
+| `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
+| `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
+| `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for inference containers. On an AIMService they apply to that service; on a runtime config they set namespace or cluster defaults. Download Jobs don't read this field. Merge order (highest to lowest): AIMService spec.env > AIMProfile containerEnv > AIMRuntimeConfig spec.env > AIMClusterRuntimeConfig spec.env. They don't override the operator-owned variables, and the AIM runtime applies the AIMProfile engineEnv over all of them. For download Jobs, use spec.caching.env. |  | Optional: \{\} |
 | `additionalCABundleRef` _[AdditionalCABundleReference](#additionalcabundlereference)_ | AdditionalCABundleRef selects PEM CA certificates that AIM Engine adds to its standard public trust roots for outbound TLS from inference, artifact-download, size-check, and adapter-staging containers. The ConfigMap is resolved in each workload namespace. When configured on an AIMClusterRuntimeConfig, each consuming namespace needs a ConfigMap with the same name and key to receive the additional trust. AIM Engine checks the reference directly during reconciliation and omits the projection when the ConfigMap or key is absent. Certificate parsing occurs only in a workload init container. CA changes are consumed when workloads are recreated; the ConfigMap is not watched for rotation. |  | Optional: \{\} |
+| `baseImageRegistry` _string_ | BaseImageRegistry is the registry and org that host aim-base, such as registry.example.com/amdenterpriseai. Models whose weights are replaced deploy aim-base from here. When unset, they use the model image's registry and org. |  | MaxLength: 512 <br />Pattern: `^[^[:space:]@/:]+(?::[0-9]+)?(?:/[^[:space:]@/:]+)*$` <br />Optional: \{\} |
 | `model` _[AIMModelConfig](#aimmodelconfig)_ | Model controls model creation and discovery defaults. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
 | `artifact` _[AIMArtifactConfig](#aimartifactconfig)_ | Artifact controls artifact-level defaults such as eviction policy. This field only applies to RuntimeConfig/ClusterRuntimeConfig and is not available for services. |  | Optional: \{\} |
+| `caching` _[AIMRuntimeConfigCachingConfig](#aimruntimeconfigcachingconfig)_ | Caching configures the download Jobs that fill model and adapter caches. This field only applies to RuntimeConfig/ClusterRuntimeConfig; an AIMService uses its own spec.caching. |  | Optional: \{\} |
 | `artifactCache` _[ArtifactCacheConfig](#artifactcacheconfig)_ | DEPRECATED: The embedded Hugging Face-to-S3 artifact cache has been removed. This field is retained temporarily for API compatibility and is no longer honored by the controller. Use direct s3:// model sources with Artifact.S3 connection settings instead. |  | Optional: \{\} |
 | `labelPropagation` _[AIMRuntimeConfigLabelPropagationSpec](#aimruntimeconfiglabelpropagationspec)_ | LabelPropagation controls how labels from parent AIM resources are propagated to child resources. When enabled, labels matching the specified patterns are automatically copied from parent resources (e.g., AIMService, AIMTemplateCache) to their child resources (e.g., Deployments, Services, PVCs). This is useful for propagating organizational metadata like cost centers, team identifiers, or compliance labels through the resource hierarchy. |  | Optional: \{\} |
 | `defaultStorageClassName` _string_ | DEPRECATED: Use Storage.DefaultStorageClassName instead. This field will be removed in a future version. For backward compatibility, if this field is set and Storage.DefaultStorageClassName is not set, the value will be automatically migrated. |  | Optional: \{\} |
@@ -1586,10 +1529,7 @@ AIMRuntimeParameters contains the runtime configuration parameters shared across
 
 
 _Appears in:_
-- [AIMClusterServiceTemplateSpec](#aimclusterservicetemplatespec)
 - [AIMServiceOverrides](#aimserviceoverrides)
-- [AIMServiceTemplateSpec](#aimservicetemplatespec)
-- [AIMServiceTemplateSpecCommon](#aimservicetemplatespeccommon)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
@@ -1776,7 +1716,23 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `mode` _[AIMCachingMode](#aimcachingmode)_ | Mode controls when to use caching. Canonical values:<br />- Shared (default): reuse/create shared cache assets<br />- Dedicated: create service-owned dedicated cache assets<br />Legacy values are accepted and normalized:<br />- Always -> Shared<br />- Auto -> Shared<br />- Never -> Dedicated | Shared | Enum: [Dedicated Shared Auto Always Never] <br />Optional: \{\} |
-| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env supplies credentials for model downloads (for example a HuggingFace token via secretKeyRef). Unlike the inference container env, these variables reach only the model-download Job, so download-only secrets are never injected into the serving container. They are also reachable for cluster-scoped and overlay profiles, where the profile's own caching.env does not exist. Merged over the profile's caching.env (service wins). |  | Optional: \{\} |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env supplies credentials for model downloads (for example a HuggingFace token via secretKeyRef). Unlike the inference container env, these variables reach only the model download Jobs, so download-only secrets are never injected into the serving container. Merged over the AIMProfile caching.env (service wins); with spec.profileOverrides the AIMProfile is the seed profile. A cluster-scoped profile has no caching.env, so this is its only per-service download env. |  | Optional: \{\} |
+
+
+#### AIMServiceLLMInferenceServiceConfig
+
+
+
+AIMServiceLLMInferenceServiceConfig configures the KServe LLMInferenceService that serves an AIMService.
+
+
+
+_Appears in:_
+- [AIMServiceSpec](#aimservicespec)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `baseRefs` _[AIMLLMInferenceServiceConfigReference](#aimllminferenceserviceconfigreference) array_ | BaseRefs lists additional KServe LLMInferenceServiceConfigs to merge into the LLMInferenceService after the resolved profile's projected config. Later entries override earlier ones, and they may override any profile field. Fields set on the AIMService or its runtime config (replicas, spec.resources, env, tolerations, security contexts, caching, pull secrets, service account, priority class, CA trust) still take precedence. Each name resolves in the service namespace first, then in the KServe namespace, as KServe resolves baseRefs. Names under the reserved aim- prefix are rejected. A config that sets spec.router, spec.replicas, spec.scaling, spec.prefill, spec.worker, or spec.model.lora conflicts with AIM Engine's routing, autoscaling, workload topology, or adapters and makes the service ConfigValid=False. Overrides of the profile's engine image, launch, accelerator count, or node affinity are reported by the informational ProfileContractIntact condition. |  | MaxItems: 16 <br />Optional: \{\} |
 
 
 #### AIMServiceList
@@ -1847,7 +1803,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `name` _string_ | Name references an existing AIMModel or AIMClusterModel by metadata.name. The controller looks for a namespace-scoped AIMModel first, then falls back to cluster-scoped AIMClusterModel. Example: `meta-llama-3-8b` |  | Optional: \{\} |
-| `image` _string_ | Image specifies a container image URI directly. The controller searches for an existing model with this image, or creates one if none exists. Auto-created models are namespace-scoped and can be reused by other services. Example: `ghcr.io/silogen/llama-3-8b:v1.2.0` |  | Optional: \{\} |
+| `image` _string_ | Image specifies a container image URI directly. The controller searches for an existing model with this image, or creates one if none exists. Auto-created models are namespace-scoped and can be reused by other services. Example: `docker.io/amdenterpriseai/llama-3-8b:v1.2.0` |  | Optional: \{\} |
 | `custom` _[AIMServiceModelCustom](#aimservicemodelcustom)_ | Custom specifies a custom model configuration with explicit base image, model sources, and hardware requirements. The controller will search for an existing matching AIMModel or auto-create one if not found. |  | Optional: \{\} |
 
 
@@ -1864,7 +1820,7 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `baseImage` _string_ | BaseImage is the container image URI for the AIM base image. This will be used as the image for the auto-created AIMModel. Example: `ghcr.io/silogen/aim-base:0.7.0` |  | Required: \{\} |
+| `baseImage` _string_ | BaseImage is the container image URI for the AIM base image. This will be used as the image for the auto-created AIMModel. Example: `docker.io/amdenterpriseai/aim-base:0.7.0` |  | Required: \{\} |
 | `modelSources` _[AIMModelSource](#aimmodelsource) array_ | ModelSources specifies the model sources to use. The controller will search for or create an AIMModel with these sources. The size field is optional - if not specified, it will be discovered by the download job. AIM runtime currently supports only one model source. |  | MaxItems: 1 <br />MinItems: 1 <br />Required: \{\} |
 | `hardware` _[AIMHardwareRequirements](#aimhardwarerequirements)_ | Hardware specifies the GPU and CPU requirements for this custom model. GPU is optional - if not set, no GPUs are requested (CPU-only model). |  | Required: \{\} |
 
@@ -1901,8 +1857,8 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `backend` _string_ | Backend defines the metrics backend to use. If not specified, defaults to "opentelemetry". | opentelemetry | Enum: [opentelemetry] <br />Optional: \{\} |
-| `serverAddress` _string_ | ServerAddress specifies the address of the metrics backend server. If not specified, defaults to "keda-otel-scaler.keda.svc:4317" for OpenTelemetry backend. |  | Optional: \{\} |
-| `metricNames` _string array_ | MetricNames specifies which metrics to collect from pods and send to ServerAddress. Example: ["vllm:num_requests_running"] |  | Optional: \{\} |
+| `serverAddress` _string_ | ServerAddress overrides the gRPC address (host:port) of the KEDA OpenTelemetry scaler that the ScaledObject trigger for this metric queries. If not specified, AIM Engine uses its configured scaler address, by default "keda-otel-scaler.keda.svc:4318". The collector sidecar sends the pod metrics to the scaler's receiver endpoint, which this field does not change. |  | Optional: \{\} |
+| `metricNames` _string array_ | MetricNames lists the scraped pod metrics that the collector sidecar forwards to the KEDA OpenTelemetry scaler. List every metric that the query reads: the sidecar forwards no other metric, so a metric with a query but no metricNames receives no data (PodMetricsForwarded=False). If query is not set, the first name is the query. Example: ["vllm:num_requests_running"] |  | Optional: \{\} |
 | `query` _string_ | Query specifies the query to run to retrieve metrics from the backend. The query syntax depends on the backend being used. Example: "vllm:num_requests_running" for OpenTelemetry. |  | Optional: \{\} |
 | `operationOverTime` _string_ | OperationOverTime specifies the operation to aggregate metrics over time. Valid values: "last_one", "avg", "max", "min", "rate", "count" Default: "last_one" |  | Optional: \{\} |
 
@@ -2007,7 +1963,12 @@ _Appears in:_
 | `storage` _[AIMStorageConfig](#aimstorageconfig)_ | Storage configures storage defaults for this service's PVCs and caches. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
-| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for inference containers. When set on AIMService, these take highest precedence in the merge hierarchy. When set on RuntimeConfig, these provide namespace/cluster-level defaults. Merge order (highest to lowest): Service.Env > Template.Env > RuntimeConfig.Env > Profile.Env |  | Optional: \{\} |
+| `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
+| `acceleratorAllocation` _[AIMAcceleratorAllocationConfig](#aimacceleratorallocationconfig)_ | AcceleratorAllocation selects how inference pods request GPUs: as device-plugin resources such as amd.com/gpu, or through Dynamic Resource Allocation (DRA). Services served as an LLMInferenceService use the device plugin. |  | Optional: \{\} |
+| `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
+| `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
+| `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for inference containers. On an AIMService they apply to that service; on a runtime config they set namespace or cluster defaults. Download Jobs don't read this field. Merge order (highest to lowest): AIMService spec.env > AIMProfile containerEnv > AIMRuntimeConfig spec.env > AIMClusterRuntimeConfig spec.env. They don't override the operator-owned variables, and the AIM runtime applies the AIMProfile engineEnv over all of them. For download Jobs, use spec.caching.env. |  | Optional: \{\} |
 
 
 #### AIMServiceRuntimeStatus
@@ -2047,10 +2008,12 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `model` _[AIMServiceModel](#aimservicemodel)_ | Model specifies which model to deploy using one of the available reference methods. Use `name` to reference an existing AIMModel/AIMClusterModel by name, or use `image` to specify a container image URI directly (which will auto-create a model if needed). Required for v1alpha1 (template path), not permitted for v1alpha2 (profile path). |  | Optional: \{\} |
+| `model` _[AIMServiceModel](#aimservicemodel)_ | Model specifies which model to deploy using one of the available reference methods. Use `name` to reference an existing AIMModel/AIMClusterModel by name, or use `image` to specify a container image URI directly (which will auto-create a model if needed). Required for v1alpha1 (template path). Model can't be edited in place; on v1alpha2, change it by removing Model and setting `spec.profile` in one update, then add Model back in a later update. `spec.profile.name` takes precedence over Model when both are set. |  | Optional: \{\} |
 | `template` _[AIMServiceTemplateConfig](#aimservicetemplateconfig)_ | Template contains template selection and configuration. Use Template.Name to specify an explicit template, or omit to auto-select. Mutually exclusive with Profile (v1alpha2). |  | Optional: \{\} |
 | `profile` _[AIMServiceProfileConfig](#aimserviceprofileconfig)_ | Profile contains profile selection configuration (v1alpha2 only). When set, the service uses a profile-based reconciliation path. Mutually exclusive with Template. |  | Optional: \{\} |
 | `profileOverrides` _[AIMServiceProfileOverrides](#aimserviceprofileoverrides)_ | ProfileOverrides allows overriding specific profile parameters for this service. Only valid when Profile is set. |  | Optional: \{\} |
+| `servingAPI` _[AIMServingAPI](#aimservingapi)_ | ServingAPI selects the KServe API that serves this service: InferenceService (the default) or LLMInferenceService. Immutable after creation. LLMInferenceService requires spec.profile and an operator running with LLMInferenceService support, which needs the KServe LLMInferenceService CRDs. | InferenceService | Enum: [InferenceService LLMInferenceService] <br />Optional: \{\} |
+| `llmInferenceService` _[AIMServiceLLMInferenceServiceConfig](#aimservicellminferenceserviceconfig)_ | LLMInferenceService configures the KServe LLMInferenceService that serves the service. Only valid with spec.servingAPI=LLMInferenceService. |  | Optional: \{\} |
 | `adapterMode` _[AIMAdapterMode](#aimadaptermode)_ | AdapterMode is the immutable adapter contract for the service, mapped directly to the AIM_ADAPTER_MODE container env. static (default) freezes spec.adapters and mounts the adapter disk only when adapters are declared; dynamic allows editing spec.adapters and mounts the disk even at zero adapters (so add/remove never restarts the pod). It is immutable after creation. | static | Enum: [static dynamic] <br />Optional: \{\} |
 | `adapters` _[AIMServiceAdapterReference](#aimserviceadapterreference) array_ | Adapters is the load-bearing list of LoRA adapters this service serves. The list may only be edited after creation when adapterMode is dynamic (static freezes it). Omitting the list serves no adapters. Supported on both the template (v1alpha1) and profile (v1alpha2) pipelines: the base model the adapters attach to is resolved from the service's template cache or profile cache respectively. In dynamic mode the list may be edited after creation: adding an adapter stages it into the service's subtree and the aim-runtime hot-loads it; removing one lets the runtime unload it (subtree cleanup is reclaimed out-of-band). The InferenceService is never modified for adapter changes — it mounts the whole per-service subtree read-only. Entries are pure references; (kind, name) pairs must be unique. Omitting the list serves no adapters. |  | MaxItems: 64 <br />Optional: \{\} |
 | `caching` _[AIMServiceCachingConfig](#aimservicecachingconfig)_ | Caching controls caching behavior for this service. When nil, defaults to Shared mode. |  | Optional: \{\} |
@@ -2064,7 +2027,12 @@ _Appears in:_
 | `storage` _[AIMStorageConfig](#aimstorageconfig)_ | Storage configures storage defaults for this service's PVCs and caches. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `routing` _[AIMRuntimeRoutingConfig](#aimruntimeroutingconfig)_ | Routing controls HTTP routing configuration for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
 | `scaleFromZero` _[AIMScaleFromZeroConfig](#aimscalefromzeroconfig)_ | ScaleFromZero configures the activation metric query for this service. When set, these values override namespace/cluster runtime config defaults. |  | Optional: \{\} |
-| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for inference containers. When set on AIMService, these take highest precedence in the merge hierarchy. When set on RuntimeConfig, these provide namespace/cluster-level defaults. Merge order (highest to lowest): Service.Env > Template.Env > RuntimeConfig.Env > Profile.Env |  | Optional: \{\} |
+| `podMetricsCollector` _[AIMPodMetricsCollectorConfig](#aimpodmetricscollectorconfig)_ | PodMetricsCollector configures the metrics collector sidecar of services that autoscale on spec.autoScaling.metrics. An AIMService's value overrides the runtime config's, and a namespace config's overrides the cluster's. |  | Optional: \{\} |
+| `acceleratorAllocation` _[AIMAcceleratorAllocationConfig](#aimacceleratorallocationconfig)_ | AcceleratorAllocation selects how inference pods request GPUs: as device-plugin resources such as amd.com/gpu, or through Dynamic Resource Allocation (DRA). Services served as an LLMInferenceService use the device plugin. |  | Optional: \{\} |
+| `tolerations` _[Toleration](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#toleration-v1-core) array_ | Tolerations for inference pods. Runtime config lists also apply to the model download and discovery Jobs. An AIMService's list replaces the runtime config's, a namespace config's replaces the cluster's, and an empty list removes the inherited one. |  | Optional: \{\} |
+| `podSecurityContext` _[PodSecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#podsecuritycontext-v1-core)_ | PodSecurityContext for inference pods. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
+| `securityContext` _[SecurityContext](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#securitycontext-v1-core)_ | SecurityContext for the inference container. An AIMService's value replaces the runtime config's, and a namespace config's replaces the cluster's. A set value, also \{\}, replaces the inherited one as a whole. |  | Optional: \{\} |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for inference containers. On an AIMService they apply to that service; on a runtime config they set namespace or cluster defaults. Download Jobs don't read this field. Merge order (highest to lowest): AIMService spec.env > AIMProfile containerEnv > AIMRuntimeConfig spec.env > AIMClusterRuntimeConfig spec.env. They don't override the operator-owned variables, and the AIM runtime applies the AIMProfile engineEnv over all of them. For download Jobs, use spec.caching.env. |  | Optional: \{\} |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcerequirements-v1-core)_ | Resources overrides the container resource requirements for this service. When specified, these values take precedence over the template and image defaults. |  | Optional: \{\} |
 | `overrides` _[AIMServiceOverrides](#aimserviceoverrides)_ | Overrides allows overriding specific template parameters for this service. When specified, these values take precedence over the template values. |  | Optional: \{\} |
 | `imagePullSecrets` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core) array_ | ImagePullSecrets references secrets for pulling AIM container images. |  | Optional: \{\} |
@@ -2087,6 +2055,7 @@ _Appears in:_
 | --- | --- | --- | --- |
 | `observedGeneration` _integer_ | ObservedGeneration is the most recent generation observed by the controller. |  |  |
 | `reconcilerPipeline` _string_ | ReconcilerPipeline records which pipeline owns pipeline-specific status. The controller persists this before dispatch so transitions can retire old resolved references and conditions before the new pipeline fetches state. |  | Enum: [template profile] <br />Optional: \{\} |
+| `servingAPI` _[AIMServingAPI](#aimservingapi)_ | ServingAPI is the KServe API that serves this service, as selected by spec.servingAPI. |  | Enum: [InferenceService LLMInferenceService] <br />Optional: \{\} |
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#condition-v1-meta) array_ | Conditions represent the latest observations of template state. |  |  |
 | `resolvedRuntimeConfig` _[AIMResolvedReference](#aimresolvedreference)_ | ResolvedRuntimeConfig captures metadata about the runtime config that was resolved. |  | Optional: \{\} |
 | `resolvedModel` _[AIMResolvedReference](#aimresolvedreference)_ | ResolvedModel captures metadata about the image that was resolved. |  | Optional: \{\} |
@@ -2094,6 +2063,7 @@ _Appears in:_
 | `routing` _[AIMServiceRoutingStatus](#aimserviceroutingstatus)_ | Routing surfaces information about the configured HTTP routing, when enabled. |  | Optional: \{\} |
 | `resolvedTemplate` _[AIMResolvedReference](#aimresolvedreference)_ | ResolvedTemplate captures metadata about the template that satisfied the reference. |  |  |
 | `resolvedProfile` _[AIMResolvedReference](#aimresolvedreference)_ | ResolvedProfile captures metadata about the profile that satisfied the reference. Set when the service uses a profile-based reconciliation path (v1alpha2). |  | Optional: \{\} |
+| `acceleratorAllocation` _[AcceleratorAllocationMode](#acceleratorallocationmode)_ | AcceleratorAllocation is the allocation mode decided for the service: DRA or DevicePlugin. Its inference pods use the mode once its InferenceService has rolled out with it; while no node has the mode, or during the rollout, pods of the previous mode can still run. Unset for services whose profile needs no GPUs. |  | Enum: [Auto DRA DevicePlugin] <br />Optional: \{\} |
 | `cache` _[AIMServiceCacheStatus](#aimservicecachestatus)_ | Cache captures cache-related status for this service. |  | Optional: \{\} |
 | `runtime` _[AIMServiceRuntimeStatus](#aimserviceruntimestatus)_ | Runtime captures runtime status including replica counts. |  | Optional: \{\} |
 | `adapters` _[AIMServiceAdapterStatus](#aimserviceadapterstatus) array_ | Adapters reports the per-adapter disk-side status for services that declare spec.adapters. One entry per declared adapter. Observation is best-effort/eventual; the disk state the controller wrote is authoritative. |  | Optional: \{\} |
@@ -2103,26 +2073,6 @@ _Appears in:_
 | `adapterDiskPersistentVolumeClaimUid` _string_ | AdapterDiskPersistentVolumeClaimUID is the Kubernetes UID of AdapterDiskPersistentVolumeClaim. A same-name PVC recreation receives a new UID, forcing the controller to provision and stage the service subtree on the replacement storage before switching the InferenceService mount. |  | Optional: \{\} |
 
 
-
-
-#### AIMServiceTemplate
-
-
-
-AIMServiceTemplate is the Schema for namespace-scoped AIM service templates.
-
-
-
-_Appears in:_
-- [AIMServiceTemplateList](#aimservicetemplatelist)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `apiVersion` _string_ | `aim.eai.amd.com/v1alpha1` | | |
-| `kind` _string_ | `AIMServiceTemplate` | | |
-| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
-| `spec` _[AIMServiceTemplateSpec](#aimservicetemplatespec)_ |  |  |  |
-| `status` _[AIMServiceTemplateStatus](#aimservicetemplatestatus)_ |  |  |  |
 
 
 #### AIMServiceTemplateConfig
@@ -2142,130 +2092,23 @@ _Appears in:_
 | `allowUnoptimized` _boolean_ | AllowUnoptimized, if true, will allow automatic selection of templates that resolve to an unoptimized profile. |  | Optional: \{\} |
 
 
-#### AIMServiceTemplateList
-
-
-
-AIMServiceTemplateList contains a list of AIMServiceTemplate.
-
-
-
-
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `apiVersion` _string_ | `aim.eai.amd.com/v1alpha1` | | |
-| `kind` _string_ | `AIMServiceTemplateList` | | |
-| `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
-| `items` _[AIMServiceTemplate](#aimservicetemplate) array_ |  |  |  |
-
-
-#### AIMServiceTemplateScope
+#### AIMServingAPI
 
 _Underlying type:_ _string_
 
-AIMServiceTemplateScope is retained for backwards compatibility with existing consumers.
+AIMServingAPI selects the KServe API that serves an AIMService.
 
 _Validation:_
-- Enum: [Namespace Cluster Unknown]
+- Enum: [InferenceService LLMInferenceService]
 
 _Appears in:_
-- [AIMTemplateCacheSpec](#aimtemplatecachespec)
+- [AIMServiceSpec](#aimservicespec)
+- [AIMServiceStatus](#aimservicestatus)
 
-
-
-#### AIMServiceTemplateSpec
-
-
-
-AIMServiceTemplateSpec defines the desired state of AIMServiceTemplate (namespace-scoped).
-
-A namespaced and versioned template that selects a runtime profile for a given AIM model (by canonical name). Templates are intentionally narrow: they describe runtime selection knobs for the AIM container and do not redefine the full Kubernetes deployment shape.
-
-
-
-_Appears in:_
-- [AIMServiceTemplate](#aimservicetemplate)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `modelName` _string_ | ModelName is the model name. Matches `metadata.name` of an AIMModel or AIMClusterModel. Immutable. Example: `meta/llama-3-8b:1.1+20240915` |  | MinLength: 1 |
-| `metric` _[AIMMetric](#aimmetric)_ | Metric selects the optimization goal.<br />- `latency`: prioritize low end‑to‑end latency<br />- `throughput`: prioritize sustained requests/second |  | Enum: [latency throughput] <br />Optional: \{\} |
-| `precision` _[AIMPrecision](#aimprecision)_ | Precision selects the numeric precision used by the runtime. |  | Enum: [auto fp4 fp8 fp16 fp32 fp64 bf16 int4 int8] <br />Optional: \{\} |
-| `hardware` _[AIMHardwareRequirements](#aimhardwarerequirements)_ | Hardware specifies GPU and CPU requirements for each replica. For GPU models, defines the GPU count and model types required for deployment. For CPU-only models, defines CPU resource requirements. This field is immutable after creation. |  | Optional: \{\} |
-| `runtimeConfigName` _string_ | Name is the name of the runtime config to use for this resource. If a runtime config with this name exists both as a namespace and a cluster runtime config, the values are merged together, the namespace config taking priority over the cluster config when there are conflicts. If this field is empty or set to `default`, the namespace / cluster runtime config with the name `default` is used, if it exists. |  | Optional: \{\} |
-| `aimId` _string_ | AimId is the AIM product family identifier (e.g., "meta-llama/Llama-3-8B"). Required when customProfile is set; used to assemble the profile YAML aim_id field and to compute the custom profile ID for AIM_PROFILE_ID. |  | Optional: \{\} |
-| `modelId` _string_ | ModelId is the specific model identifier / HuggingFace URI (e.g., "Qwen/Qwen3-32B-FP8"). Required when customProfile is set; used for profile YAML model_id field and for weight pre-caching via the discovery job. |  | Optional: \{\} |
-| `customProfile` _[AIMCustomProfile](#aimcustomprofile)_ | CustomProfile defines inline custom profile data for the inference engine. When set, the controller assembles a profile YAML from this data and template metadata, creates a ConfigMap, and mounts it into discovery and inference containers. Requires aimId, modelId, hardware, metric, and precision to also be set. |  | Optional: \{\} |
-| `imagePullSecrets` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core) array_ | ImagePullSecrets lists secrets containing credentials for pulling container images. These secrets are used for:<br />- Discovery dry-run jobs that inspect the model container<br />- Pulling the image for inference services<br />The secrets are merged with any model or runtime config defaults. For namespace-scoped templates, secrets must exist in the same namespace. For cluster-scoped templates, secrets must exist in the operator namespace. |  | Optional: \{\} |
-| `serviceAccountName` _string_ | ServiceAccountName specifies the Kubernetes service account to use for workloads related to this template. This includes discovery dry-run jobs and inference services created from this template. If empty, the default service account for the namespace is used. |  | Optional: \{\} |
-| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcerequirements-v1-core)_ | Resources defines the default container resource requirements applied to services derived from this template. Service-specific values override the template defaults. |  | Optional: \{\} |
-| `modelSources` _[AIMModelSource](#aimmodelsource) array_ | ModelSources specifies the model sources required to run this template. When provided, the discovery dry-run will be skipped and these sources will be used directly. This allows users to explicitly declare model dependencies without requiring a discovery job. If omitted, a discovery job will be run to automatically determine the required model sources. |  | Optional: \{\} |
-| `profileId` _string_ | ProfileId is the specific AIM profile ID that this template should use. When set, the discovery job will be instructed to use this specific profile. |  | Optional: \{\} |
-| `type` _[AIMProfileType](#aimprofiletype)_ | Type indicates the optimization level of this template.<br />- optimized: Template has been tuned for performance<br />- preview: Template is experimental/pre-release<br />- general: General-purpose tuning between optimized and preview<br />- unoptimized: Default, no specific optimizations applied<br />When nil, the type is determined by discovery. When set, overrides discovery. |  | Enum: [optimized general preview unoptimized] <br />Optional: \{\} |
-| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for inference containers. These variables are passed to the inference runtime and can be used to configure runtime behavior, authentication, or other settings. |  | Optional: \{\} |
-| `caching` _[AIMTemplateCachingConfig](#aimtemplatecachingconfig)_ | Caching configures model caching behavior for this namespace-scoped template. When enabled, models will be cached using the specified environment variables during download. |  | Optional: \{\} |
-
-
-#### AIMServiceTemplateSpecCommon
-
-
-
-
-
-
-
-_Appears in:_
-- [AIMClusterServiceTemplateSpec](#aimclusterservicetemplatespec)
-- [AIMServiceTemplateSpec](#aimservicetemplatespec)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `modelName` _string_ | ModelName is the model name. Matches `metadata.name` of an AIMModel or AIMClusterModel. Immutable. Example: `meta/llama-3-8b:1.1+20240915` |  | MinLength: 1 |
-| `metric` _[AIMMetric](#aimmetric)_ | Metric selects the optimization goal.<br />- `latency`: prioritize low end‑to‑end latency<br />- `throughput`: prioritize sustained requests/second |  | Enum: [latency throughput] <br />Optional: \{\} |
-| `precision` _[AIMPrecision](#aimprecision)_ | Precision selects the numeric precision used by the runtime. |  | Enum: [auto fp4 fp8 fp16 fp32 fp64 bf16 int4 int8] <br />Optional: \{\} |
-| `hardware` _[AIMHardwareRequirements](#aimhardwarerequirements)_ | Hardware specifies GPU and CPU requirements for each replica. For GPU models, defines the GPU count and model types required for deployment. For CPU-only models, defines CPU resource requirements. This field is immutable after creation. |  | Optional: \{\} |
-| `runtimeConfigName` _string_ | Name is the name of the runtime config to use for this resource. If a runtime config with this name exists both as a namespace and a cluster runtime config, the values are merged together, the namespace config taking priority over the cluster config when there are conflicts. If this field is empty or set to `default`, the namespace / cluster runtime config with the name `default` is used, if it exists. |  | Optional: \{\} |
-| `aimId` _string_ | AimId is the AIM product family identifier (e.g., "meta-llama/Llama-3-8B"). Required when customProfile is set; used to assemble the profile YAML aim_id field and to compute the custom profile ID for AIM_PROFILE_ID. |  | Optional: \{\} |
-| `modelId` _string_ | ModelId is the specific model identifier / HuggingFace URI (e.g., "Qwen/Qwen3-32B-FP8"). Required when customProfile is set; used for profile YAML model_id field and for weight pre-caching via the discovery job. |  | Optional: \{\} |
-| `customProfile` _[AIMCustomProfile](#aimcustomprofile)_ | CustomProfile defines inline custom profile data for the inference engine. When set, the controller assembles a profile YAML from this data and template metadata, creates a ConfigMap, and mounts it into discovery and inference containers. Requires aimId, modelId, hardware, metric, and precision to also be set. |  | Optional: \{\} |
-| `imagePullSecrets` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core) array_ | ImagePullSecrets lists secrets containing credentials for pulling container images. These secrets are used for:<br />- Discovery dry-run jobs that inspect the model container<br />- Pulling the image for inference services<br />The secrets are merged with any model or runtime config defaults. For namespace-scoped templates, secrets must exist in the same namespace. For cluster-scoped templates, secrets must exist in the operator namespace. |  | Optional: \{\} |
-| `serviceAccountName` _string_ | ServiceAccountName specifies the Kubernetes service account to use for workloads related to this template. This includes discovery dry-run jobs and inference services created from this template. If empty, the default service account for the namespace is used. |  | Optional: \{\} |
-| `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcerequirements-v1-core)_ | Resources defines the default container resource requirements applied to services derived from this template. Service-specific values override the template defaults. |  | Optional: \{\} |
-| `modelSources` _[AIMModelSource](#aimmodelsource) array_ | ModelSources specifies the model sources required to run this template. When provided, the discovery dry-run will be skipped and these sources will be used directly. This allows users to explicitly declare model dependencies without requiring a discovery job. If omitted, a discovery job will be run to automatically determine the required model sources. |  | Optional: \{\} |
-| `profileId` _string_ | ProfileId is the specific AIM profile ID that this template should use. When set, the discovery job will be instructed to use this specific profile. |  | Optional: \{\} |
-| `type` _[AIMProfileType](#aimprofiletype)_ | Type indicates the optimization level of this template.<br />- optimized: Template has been tuned for performance<br />- preview: Template is experimental/pre-release<br />- general: General-purpose tuning between optimized and preview<br />- unoptimized: Default, no specific optimizations applied<br />When nil, the type is determined by discovery. When set, overrides discovery. |  | Enum: [optimized general preview unoptimized] <br />Optional: \{\} |
-| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for inference containers. These variables are passed to the inference runtime and can be used to configure runtime behavior, authentication, or other settings. |  | Optional: \{\} |
-
-
-#### AIMServiceTemplateStatus
-
-
-
-AIMServiceTemplateStatus defines the observed state of AIMServiceTemplate.
-
-
-
-_Appears in:_
-- [AIMClusterServiceTemplate](#aimclusterservicetemplate)
-- [AIMServiceTemplate](#aimservicetemplate)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `observedGeneration` _integer_ | ObservedGeneration is the most recent generation observed by the controller. |  |  |
-| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#condition-v1-meta) array_ | Conditions represent the latest observations of template state. |  |  |
-| `resolvedRuntimeConfig` _[AIMResolvedReference](#aimresolvedreference)_ | ResolvedRuntimeConfig captures metadata about the runtime config that was resolved. |  | Optional: \{\} |
-| `resolvedModel` _[AIMResolvedReference](#aimresolvedreference)_ | ResolvedModel captures metadata about the image that was resolved. |  | Optional: \{\} |
-| `resolvedCache` _[AIMResolvedReference](#aimresolvedreference)_ | ResolvedCache captures metadata about which cache is used for this template |  | Optional: \{\} |
-| `resolvedHardware` _[AIMHardwareRequirements](#aimhardwarerequirements)_ | ResolvedHardware contains the resolved hardware requirements for this template. These values are computed from discovery results and spec defaults, and represent what will actually be used when creating InferenceServices. Resolution order: discovery output > spec values > defaults. |  | Optional: \{\} |
-| `resolvedNodeAffinity` _[NodeAffinity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#nodeaffinity-v1-core)_ | ResolvedNodeAffinity contains the computed node affinity rules for GPU scheduling. This is derived from GPU model and minVRAM requirements, merged with any user-specified affinity from the spec. The service controller uses this directly when creating InferenceServices. |  | Optional: \{\} |
-| `hardwareSummary` _string_ | HardwareSummary is a human-readable display string for the hardware requirements. Format: "\{count\} x \{model\}" for GPU (e.g., "2 x MI300X") or "CPU" for CPU-only. This is a computed field for display purposes only. |  | Optional: \{\} |
-| `status` _[AIMStatus](#aimstatus)_ | Status represents the current high‑level status of the template lifecycle. Values: `Pending`, `Progressing`, `Ready`, `Degraded`, `Failed`. | Pending | Enum: [Pending Progressing Ready Degraded Failed NotAvailable] |
-| `modelSources` _[AIMModelSource](#aimmodelsource) array_ | ModelSources list the models that this template requires to run. These are the models that will be cached, if this template is cached. |  |  |
-| `version` _string_ | Version is the AIM version extracted from the owning model's image tag (e.g., "0.8.5" from "aim-base:0.8.5"). Set during discovery. Used for version-based template matching with fine-tuned models. |  | Optional: \{\} |
-| `profile` _[AIMDiscoveredProfile](#aimdiscoveredprofile)_ | Profile contains the full discovery result profile as a free-form JSON object. This includes metadata, engine args, environment variables, and model details. |  |  |
-| `discoveryJob` _[AIMResolvedReference](#aimresolvedreference)_ | DiscoveryJob is a reference to the job that was run for discovery |  |  |
-| `discovery` _[DiscoveryState](#discoverystate)_ | Discovery contains state tracking for the discovery process, including retry attempts and backoff timing for the circuit breaker pattern. |  | Optional: \{\} |
+| Field | Description |
+| --- | --- |
+| `InferenceService` | ServingAPIInferenceService serves the service through a KServe InferenceService that references the profile's projected ServingRuntime. |
+| `LLMInferenceService` | ServingAPILLMInferenceService serves the service through a KServe LLMInferenceService that references the profile's projected LLMInferenceServiceConfig. |
 
 
 #### AIMStorageConfig
@@ -2290,126 +2133,6 @@ _Appears in:_
 | `downloadFilter` _[AIMDownloadFilter](#aimdownloadfilter)_ | DownloadFilter controls which files are included or excluded during artifact downloads. When set here, applies as the default for all artifacts using this runtime config. Individual artifacts can override this with their own downloadFilter. When no filter is configured at any level, subdirectory files are excluded by default. Set to an empty object (downloadFilter: \{\}) to explicitly allow all files. |  | Optional: \{\} |
 | `adapterDiskStorageClassName` _string_ | AdapterDiskStorageClassName is the storage class for the shared ReadWriteMany adapter disk. It must be RWX-capable (e.g. longhorn, NFS) and is resolved before the (typically RWO) DefaultStorageClassName. |  | Optional: \{\} |
 | `adapterDiskSize` _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api)_ | AdapterDiskSize is the cluster default size for the shared adapter disk PVC (built-in default when unset). An artifact's adapterDisk.size wins over it. |  | Optional: \{\} |
-
-
-#### AIMTemplateCache
-
-
-
-AIMTemplateCache pre-warms artifacts for a specified template.
-
-
-
-_Appears in:_
-- [AIMTemplateCacheList](#aimtemplatecachelist)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `apiVersion` _string_ | `aim.eai.amd.com/v1alpha1` | | |
-| `kind` _string_ | `AIMTemplateCache` | | |
-| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
-| `spec` _[AIMTemplateCacheSpec](#aimtemplatecachespec)_ |  |  |  |
-| `status` _[AIMTemplateCacheStatus](#aimtemplatecachestatus)_ |  |  |  |
-
-
-#### AIMTemplateCacheList
-
-
-
-AIMTemplateCacheList contains a list of AIMTemplateCache.
-
-
-
-
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `apiVersion` _string_ | `aim.eai.amd.com/v1alpha1` | | |
-| `kind` _string_ | `AIMTemplateCacheList` | | |
-| `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
-| `items` _[AIMTemplateCache](#aimtemplatecache) array_ |  |  |  |
-
-
-#### AIMTemplateCacheMode
-
-_Underlying type:_ _string_
-
-AIMTemplateCacheMode controls the ownership behavior of artifacts created by a template cache.
-
-_Validation:_
-- Enum: [Dedicated Shared]
-
-_Appears in:_
-- [AIMTemplateCacheSpec](#aimtemplatecachespec)
-
-| Field | Description |
-| --- | --- |
-| `Dedicated` | TemplateCacheModeDedicated means artifacts have owner references to the template cache. When the template cache is deleted, all its artifacts are garbage collected. Use this mode for service-specific caches that should be cleaned up with the service. |
-| `Shared` | TemplateCacheModeShared means artifacts have no owner references. artifacts persist independently of template cache lifecycle and can be shared. This is the default mode for long-lived, reusable caches. |
-
-
-#### AIMTemplateCacheSpec
-
-
-
-AIMTemplateCacheSpec defines the desired state of AIMTemplateCache
-
-
-
-_Appears in:_
-- [AIMTemplateCache](#aimtemplatecache)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `templateName` _string_ | TemplateName is the name of the AIMServiceTemplate or AIMClusterServiceTemplate to cache. The controller will first look for a namespace-scoped AIMServiceTemplate in the same namespace. If not found, it will look for a cluster-scoped AIMClusterServiceTemplate with the same name. Namespace-scoped templates take priority over cluster-scoped templates. |  | MinLength: 1 |
-| `templateScope` _[AIMServiceTemplateScope](#aimservicetemplatescope)_ | TemplateScope indicates whether the template is namespace-scoped or cluster-scoped. This field is set by the controller during template resolution. |  | Enum: [Namespace Cluster Unknown] <br />Required: \{\} |
-| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables to use for authentication when downloading models. These variables are used for authentication with model registries (e.g., HuggingFace tokens). |  | Optional: \{\} |
-| `imagePullSecrets` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core) array_ | ImagePullSecrets references secrets for pulling AIM container images. |  | Optional: \{\} |
-| `storageClassName` _string_ | StorageClassName specifies the storage class for cache volumes. When not specified, uses the cluster default storage class. |  | Optional: \{\} |
-| `downloadImage` _string_ | DownloadImage specifies the container image used to download and initialize artifacts. When not specified, the controller uses the default model download image. |  | Optional: \{\} |
-| `modelSources` _[AIMModelSource](#aimmodelsource) array_ | ModelSources specifies the model sources to cache for this template. These sources are typically copied from the resolved template's model sources. |  | Optional: \{\} |
-| `runtimeConfigName` _string_ | Name is the name of the runtime config to use for this resource. If a runtime config with this name exists both as a namespace and a cluster runtime config, the values are merged together, the namespace config taking priority over the cluster config when there are conflicts. If this field is empty or set to `default`, the namespace / cluster runtime config with the name `default` is used, if it exists. |  | Optional: \{\} |
-| `mode` _[AIMTemplateCacheMode](#aimtemplatecachemode)_ | Mode controls the ownership behavior of artifacts created by this template cache.<br />- Dedicated: artifacts are owned by this template cache and garbage collected when it's deleted.<br />- Shared (default): artifacts have no owner references and persist independently.<br />When a Shared template cache encounters artifacts with owner references, it promotes them to shared by removing the owner references, ensuring they persist for long-term use. | Shared | Enum: [Dedicated Shared] <br />Optional: \{\} |
-
-
-#### AIMTemplateCacheStatus
-
-
-
-AIMTemplateCacheStatus defines the observed state of AIMTemplateCache
-
-
-
-_Appears in:_
-- [AIMTemplateCache](#aimtemplatecache)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `observedGeneration` _integer_ | ObservedGeneration is the most recent generation observed by the controller. |  |  |
-| `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#condition-v1-meta) array_ | Conditions represent the latest observations of the template cache state. |  |  |
-| `resolvedRuntimeConfig` _[AIMResolvedReference](#aimresolvedreference)_ | ResolvedRuntimeConfig captures metadata about the runtime config that was resolved. |  | Optional: \{\} |
-| `status` _[AIMStatus](#aimstatus)_ | Status represents the current high-level status of the template cache. | Pending | Enum: [Pending Progressing Ready Failed Degraded NotAvailable] |
-| `resolvedTemplateKind` _string_ | ResolvedTemplateKind indicates whether the template resolved to a namespace-scoped AIMServiceTemplate or cluster-scoped AIMClusterServiceTemplate. Values: "AIMServiceTemplate", "AIMClusterServiceTemplate" |  |  |
-| `artifacts` _object (keys:string, values:[AIMResolvedArtifact](#aimresolvedartifact))_ | Artifacts maps model names to their resolved AIMArtifact resources. |  | Optional: \{\} |
-
-
-#### AIMTemplateCachingConfig
-
-
-
-AIMTemplateCachingConfig configures model caching behavior for namespace-scoped templates.
-
-
-
-_Appears in:_
-- [AIMServiceTemplateSpec](#aimservicetemplatespec)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `enabled` _boolean_ | Enabled controls whether caching is enabled for this template. Defaults to `false`. | false |  |
-| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables to use when downloading the model for caching. These variables are available to the model download process and can be used to configure download behavior, authentication, proxies, etc. If not set, falls back to the template's top-level Env field. |  | Optional: \{\} |
-
-
 
 
 #### AIMTemplateProfile
@@ -2447,6 +2170,26 @@ _Appears in:_
 | `latest` | AIMVersionPolicyLatest matches only templates at the newest available status.version. |
 | `all` | AIMVersionPolicyAll matches templates at any version. This is the canonical spelling, aligned with v1alpha2 ProfileVersionPolicy. |
 | `any` | AIMVersionPolicyAny is a deprecated alias of AIMVersionPolicyAll, kept for backward compatibility with existing v1alpha1 objects. Prefer "all". |
+
+
+#### AcceleratorAllocationMode
+
+_Underlying type:_ _string_
+
+AcceleratorAllocationMode is how inference pods request GPUs.
+
+_Validation:_
+- Enum: [Auto DRA DevicePlugin]
+
+_Appears in:_
+- [AIMAcceleratorAllocationConfig](#aimacceleratorallocationconfig)
+- [AIMServiceStatus](#aimservicestatus)
+
+| Field | Description |
+| --- | --- |
+| `Auto` | AcceleratorAllocationAuto uses the device plugin when a device-plugin node has the profile's GPUs, and DRA when only nodes with the AMD GPU DRA driver have them. A service that already runs keeps its mode while that mode has nodes, for two minutes after it has none, and while its pods hold GPUs through it. Services that request amd.com/gpu in spec.resources use the device plugin. Auto decides per profile: profile selection doesn't prefer profiles with device-plugin nodes. |
+| `DRA` | AcceleratorAllocationDRA requests GPUs through ResourceClaims for the AMD GPU DRA driver. Experimental. Only services with an AMD GPU profile that sets an accelerator vendor, model or count, served as an InferenceService and not requesting amd.com/gpu in spec.resources, support it; from a runtime config, other services use the device plugin. |
+| `DevicePlugin` | AcceleratorAllocationDevicePlugin requests GPUs as device-plugin resources such as amd.com/gpu. |
 
 
 #### AcceleratorType
@@ -2568,27 +2311,6 @@ _Appears in:_
 | `namespace` _string_ | Namespace is the ConfigMap namespace. |  |  |
 
 
-#### DiscoveryState
-
-
-
-DiscoveryState tracks the discovery process state for circuit breaker logic. This enables exponential backoff and prevents infinite retry loops when discovery jobs fail persistently.
-
-
-
-_Appears in:_
-- [AIMServiceTemplateStatus](#aimservicetemplatestatus)
-
-| Field | Description | Default | Validation |
-| --- | --- | --- | --- |
-| `attempts` _integer_ | Attempts is the number of discovery job attempts that have been made. This counter increments each time a new discovery job is created after a failure. |  | Optional: \{\} |
-| `lastAttemptTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#time-v1-meta)_ | LastAttemptTime is the timestamp of the most recent discovery job creation. Used to calculate exponential backoff before the next retry. |  | Optional: \{\} |
-| `lastFailureReason` _string_ | LastFailureReason captures the reason for the most recent discovery failure. Used to classify failures as terminal vs transient. |  | Optional: \{\} |
-| `specHash` _string_ | SpecHash is a hash of the template spec fields that affect discovery. When the spec changes, the circuit breaker resets to allow fresh attempts. |  | Optional: \{\} |
-| `identityCheckHash` _string_ | IdentityCheckHash records the hash from the most recent identity rediscovery attempt for a Ready template. When the current hash matches this value, the controller will not invalidate a Ready template just to retry identity (aimId/modelId) extraction. Bumping the operator-internal hash version forces a one-shot revisit across all eligible templates without operator intervention. |  | Optional: \{\} |
-| `lastIdentityCheckTime` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#time-v1-meta)_ | LastIdentityCheckTime is the timestamp of the most recent identity rediscovery attempt initiation. Acts as a hard floor against rediscovery thrashing in the presence of bugs that prevent IdentityCheckHash from being recorded. |  | Optional: \{\} |
-
-
 #### DownloadProgress
 
 
@@ -2643,10 +2365,10 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `model` _[ModelMetadata](#modelmetadata)_ | Model contains AMD Silogen model-specific metadata. |  | Optional: \{\} |
+| `model` _[ModelMetadata](#modelmetadata)_ | Model contains AIM model-specific metadata. |  | Optional: \{\} |
 | `oci` _[OCIMetadata](#ocimetadata)_ | OCI contains standard OCI image metadata. |  | Optional: \{\} |
 | `originalLabels` _object (keys:string, values:string)_ | OriginalLabels contains the raw OCI image labels as a JSON object. This preserves all labels from the image, including those not mapped to structured fields. |  | Optional: \{\} |
-| `baseImageRef` _string_ | BaseImageRef is the value of the AIM_BASE_IMAGE_REF environment variable baked into the image's OCI config at build time. For AIM model images this records the base image (e.g. "ghcr.io/silogen/aim-base:0.8.5") that the model image was built from. Used by the AIMModel controller to resolve the deployment image for fine-tuned models whose spec.image is omitted (versionPolicy=latest or any). |  | Optional: \{\} |
+| `baseImageRef` _string_ | BaseImageRef is the value of the AIM_BASE_IMAGE_REF environment variable baked into the image's OCI config at build time. For AIM model images this records the base image (e.g. "docker.io/amdenterpriseai/aim-base:0.8.5") that the model image was built from. Used by the AIMModel controller to resolve the deployment image for fine-tuned models whose spec.image is omitted (versionPolicy=latest or any). |  | Optional: \{\} |
 
 
 #### ManagedProfileCounts
@@ -2693,7 +2415,7 @@ _Appears in:_
 
 
 
-ModelMetadata contains AMD Silogen model-specific metadata extracted from image labels.
+ModelMetadata contains AIM model-specific metadata extracted from image labels. Each field falls back to the legacy org.amd.silogen. label with the same suffix.
 
 
 
@@ -2702,16 +2424,16 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `canonicalName` _string_ | CanonicalName is the canonical model identifier (e.g., mistralai/Mixtral-8x22B-Instruct-v0.1). Extracted from: org.amd.silogen.model.canonicalName |  | Optional: \{\} |
-| `source` _string_ | Source is the URL where the model can be found. Extracted from: org.amd.silogen.model.source |  | Optional: \{\} |
-| `tags` _string array_ | Tags are descriptive tags (e.g., ["text-generation", "chat", "instruction"]). Extracted from: org.amd.silogen.model.tags (comma-separated) |  | Optional: \{\} |
-| `versions` _string array_ | Versions lists available versions. Extracted from: org.amd.silogen.model.versions (comma-separated) |  | Optional: \{\} |
-| `variants` _string array_ | Variants lists model variants. Extracted from: org.amd.silogen.model.variants (comma-separated) |  | Optional: \{\} |
-| `hfTokenRequired` _boolean_ | HFTokenRequired indicates if a HuggingFace token is required. Extracted from: org.amd.silogen.hfToken.required |  | Optional: \{\} |
-| `title` _string_ | Title is the Silogen-specific title for the model. Extracted from: org.amd.silogen.title |  | Optional: \{\} |
-| `descriptionFull` _string_ | DescriptionFull is the full description. Extracted from: org.amd.silogen.description.full |  | Optional: \{\} |
-| `releaseNotes` _string_ | ReleaseNotes contains release notes for this version. Extracted from: org.amd.silogen.release.notes |  | Optional: \{\} |
-| `recommendedDeployments` _[RecommendedDeployment](#recommendeddeployment) array_ | RecommendedDeployments contains recommended deployment configurations. Extracted from: org.amd.silogen.model.recommendedDeployments (parsed from JSON array) |  | Optional: \{\} |
+| `canonicalName` _string_ | CanonicalName is the canonical model identifier (e.g., mistralai/Mixtral-8x22B-Instruct-v0.1). Extracted from: com.amd.aim.model.canonicalName |  | Optional: \{\} |
+| `source` _string_ | Source is the URL where the model can be found. Extracted from: com.amd.aim.model.source |  | Optional: \{\} |
+| `tags` _string array_ | Tags are descriptive tags (e.g., ["text-generation", "chat", "instruction"]). Extracted from: com.amd.aim.model.tags (comma-separated) |  | Optional: \{\} |
+| `versions` _string array_ | Versions lists available versions. Extracted from: com.amd.aim.model.versions (comma-separated) |  | Optional: \{\} |
+| `variants` _string array_ | Variants lists model variants. Extracted from: com.amd.aim.model.variants (comma-separated) |  | Optional: \{\} |
+| `hfTokenRequired` _boolean_ | HFTokenRequired indicates if a HuggingFace token is required. Extracted from: com.amd.aim.hfToken.required |  | Optional: \{\} |
+| `title` _string_ | Title is the AIM-specific title for the model. Extracted from: com.amd.aim.title |  | Optional: \{\} |
+| `descriptionFull` _string_ | DescriptionFull is the full description. Extracted from: com.amd.aim.description.full |  | Optional: \{\} |
+| `releaseNotes` _string_ | ReleaseNotes contains release notes for this version. Extracted from: com.amd.aim.release.notes |  | Optional: \{\} |
+| `recommendedDeployments` _[RecommendedDeployment](#recommendeddeployment) array_ | RecommendedDeployments contains recommended deployment configurations. Extracted from: com.amd.aim.model.recommendedDeployments (parsed from JSON array) |  | Optional: \{\} |
 
 
 #### ModelSourceFilter
@@ -2731,8 +2453,8 @@ _Appears in:_
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
-| `image` _string_ | Image with explicit repository matching and full URI support. Supported formats:<br />- Repository name: "amdenterpriseai/aim-qwen-qwen3-32b"<br />- Repository with tag: "silogen/aim-llama:1.0.0" (overrides versions field)<br />- Full URI: "ghcr.io/silogen/aim-google-gemma-3-1b-it:0.8.1-rc1" (overrides spec.registry and versions)<br />- Full URI without tag: "ghcr.io/silogen/aim-google-gemma-3-1b-it" (overrides spec.registry)<br />When a full URI is specified (including registry like ghcr.io), only images from that registry will match. When a tag is included, it takes precedence over the versions field. Note: wildcard syntax (e.g., "*") is not supported; use explicit image list entries. |  | MaxLength: 512 |
-| `exclude` _string array_ | Exclude lists specific repository names to skip (exact match on repository name only, not registry). Useful for excluding base images or experimental versions. Examples:<br />- ["amdenterpriseai/aim-base", "amdenterpriseai/aim-experimental"]<br />- ["silogen/aim-base"] - works with "ghcr.io/silogen/aim-*" (registry is not checked in exclusion)<br />Note: Exclusions match against repository names (e.g., "silogen/aim-base"), not full URIs. |  | Optional: \{\} |
+| `image` _string_ | Image with explicit repository matching and full URI support. Supported formats:<br />- Repository name: "amdenterpriseai/aim-qwen-qwen3-32b"<br />- Repository with tag: "amdenterpriseai/aim-llama:1.0.0" (overrides versions field)<br />- Full URI: "docker.io/amdenterpriseai/aim-google-gemma-3-1b-it:0.8.1-rc1" (overrides spec.registry and versions)<br />- Full URI without tag: "docker.io/amdenterpriseai/aim-google-gemma-3-1b-it" (overrides spec.registry)<br />When a full URI is specified (including registry like ghcr.io), only images from that registry will match. When a tag is included, it takes precedence over the versions field. Note: wildcard syntax (e.g., "*") is not supported; use explicit image list entries. |  | MaxLength: 512 |
+| `exclude` _string array_ | Exclude lists specific repository names to skip (exact match on repository name only, not registry). Useful for excluding base images or experimental versions. Examples:<br />- ["amdenterpriseai/aim-base", "amdenterpriseai/aim-experimental"]<br />- ["amdenterpriseai/aim-base"] - works with "docker.io/amdenterpriseai/aim-*" (registry is not checked in exclusion)<br />Note: Exclusions match against repository names (e.g., "amdenterpriseai/aim-base"), not full URIs. |  | Optional: \{\} |
 | `versions` _string array_ | Versions specifies semantic version constraints for this filter. If specified, overrides the global Versions field. Only tags that parse as valid semver are considered (including prereleases like 0.8.1-rc1). Ignored if the Image field includes an explicit tag (e.g., "repo:1.0.0"). Examples: ">=1.0.0", "<2.0.0", "~1.2.0" (patch updates), "^1.0.0" (minor updates) Prerelease versions (e.g., 0.8.1-rc1) are supported and follow semver rules:<br />- 0.8.1-rc1 matches ">=0.8.0" (prerelease is part of version 0.8.1)<br />- Use ">=0.8.1-rc1" to match only that prerelease or higher<br />- Leave empty to match all tags (including prereleases and non-semver tags) |  | Optional: \{\} |
 
 
@@ -3064,12 +2786,8 @@ _Appears in:_
 
 _Appears in:_
 - [AIMArtifactSpec](#aimartifactspec)
-- [AIMClusterServiceTemplateSpec](#aimclusterservicetemplatespec)
 - [AIMModelSpec](#aimmodelspec)
 - [AIMServiceSpec](#aimservicespec)
-- [AIMServiceTemplateSpec](#aimservicetemplatespec)
-- [AIMServiceTemplateSpecCommon](#aimservicetemplatespeccommon)
-- [AIMTemplateCacheSpec](#aimtemplatecachespec)
 
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |

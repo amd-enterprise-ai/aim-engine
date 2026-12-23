@@ -146,7 +146,6 @@ func mergeRuntimeConfigs(priority, base *aimv1alpha1.AIMRuntimeConfigCommon) *ai
 	// We can ignore the error as we control the input and their types
 	_ = utils.MergeConfigs(&merged, *base, *priority)
 	mergeProfileGenerationConfig(&merged, priorityFallbacks, baseFallbacks)
-
 	// An S3 connection is a trust boundary, not a bag of independently
 	// inheritable defaults. If the namespace config supplies one, use that
 	// object in full instead of combining its endpoint, credentials, or CA with
@@ -156,6 +155,26 @@ func mergeRuntimeConfigs(priority, base *aimv1alpha1.AIMRuntimeConfigCommon) *ai
 			merged.Artifact = &aimv1alpha1.AIMArtifactConfig{}
 		}
 		merged.Artifact.S3 = priority.Artifact.S3.DeepCopy()
+	}
+	// Requests and limits are chosen together, so a namespace value replaces
+	// the cluster's as a whole. The generic merge would combine them per key.
+	if priority.Artifact != nil && priority.Artifact.DownloadJobResources != nil {
+		merged.Artifact.DownloadJobResources = priority.Artifact.DownloadJobResources.DeepCopy()
+	}
+
+	// The generic merge skips empty slices, so an explicit empty namespace
+	// list would otherwise keep the cluster's tolerations.
+	if priority.Tolerations != nil {
+		merged.Tolerations = priority.Tolerations
+	}
+
+	// A namespace security context replaces the cluster's as a whole. The
+	// generic merge would combine their fields, and skips an empty object.
+	if priority.PodSecurityContext != nil {
+		merged.PodSecurityContext = priority.PodSecurityContext
+	}
+	if priority.SecurityContext != nil {
+		merged.SecurityContext = priority.SecurityContext
 	}
 
 	return &merged

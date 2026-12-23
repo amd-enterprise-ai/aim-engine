@@ -33,6 +33,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
+	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
 )
 
 type fakeRuntimeModelClient struct {
@@ -188,7 +189,7 @@ func TestDecorateStatusFoldsRuntimeStateWithoutChurn(t *testing.T) {
 }
 
 func TestRuntimePollingEligibilityAndJitter(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "service-a",
 			Namespace: "ns",

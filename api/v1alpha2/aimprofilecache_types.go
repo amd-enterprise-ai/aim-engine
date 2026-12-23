@@ -91,11 +91,10 @@ type AIMProfileCacheSpec struct {
 	// +optional
 	Mode AIMProfileCacheMode `json:"mode,omitempty"`
 
-	// RequiresAdapterDisk requests that the backing model artifact carry a shared
-	// ReadWriteMany adapter disk for LoRA serving. Set by the AIMService planner
-	// when the service serves adapters. When set, the cache stamps an adapterDisk
-	// onto the artifact it creates and won't adopt one lacking a disk; size and
-	// class come from AIMRuntimeConfig.Storage.
+	// RequiresAdapterDisk is DEPRECATED and has no effect. It is kept so that
+	// existing caches and manifests that set it remain valid, and will be removed in
+	// a future API version. An adapter-enabled AIMService adds the adapter disk to
+	// its base model AIMArtifact instead.
 	// +optional
 	RequiresAdapterDisk bool `json:"requiresAdapterDisk,omitempty"`
 }
@@ -142,8 +141,9 @@ func (s *AIMProfileCacheStatus) GetAIMStatus() constants.AIMStatus {
 
 // Condition types for AIMProfileCache.
 const (
-	AIMProfileCacheConditionProfileFound   = "ProfileFound"
-	AIMProfileCacheConditionArtifactsReady = "ArtifactsReady"
+	AIMProfileCacheConditionProfileFound       = "ProfileFound"
+	AIMProfileCacheConditionArtifactsReady     = "ArtifactsReady"
+	AIMProfileCacheConditionArtifactsReplacing = "ArtifactsReplacing"
 )
 
 // Condition reasons for AIMProfileCache.
@@ -157,6 +157,15 @@ const (
 	// AIMProfileCacheReasonArtifactTerminating is distinct from CreatingCaches so an
 	// operator can tell "not created yet" from "waiting for a delete to finish".
 	AIMProfileCacheReasonArtifactTerminating = "ArtifactTerminating"
+	// AIMProfileCacheReasonReplacingArtifacts: a replacement artifact is being created
+	// or downloaded while the previous artifact keeps serving.
+	AIMProfileCacheReasonReplacingArtifacts = "ReplacingArtifacts"
+	// AIMProfileCacheReasonReplacementFailed: a replacement artifact failed or is
+	// degraded; the previous artifact keeps serving.
+	AIMProfileCacheReasonReplacementFailed = "ReplacementFailed"
+	// AIMProfileCacheReasonArtifactsReplaced: the cache switched to a Ready
+	// replacement. The previous artifact is not deleted.
+	AIMProfileCacheReasonArtifactsReplaced = "ArtifactsReplaced"
 )
 
 // +kubebuilder:object:root=true
@@ -186,8 +195,4 @@ type AIMProfileCacheList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []AIMProfileCache `json:"items"`
-}
-
-func init() {
-	SchemeBuilder.Register(&AIMProfileCache{}, &AIMProfileCacheList{})
 }

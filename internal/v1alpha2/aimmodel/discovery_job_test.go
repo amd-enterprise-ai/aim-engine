@@ -24,6 +24,7 @@ package aimmodel
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"fmt"
 	"strings"
@@ -33,10 +34,13 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
+	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	discoverylock "github.com/amd-enterprise-ai/aim-engine/internal/discovery/lock"
+	"github.com/amd-enterprise-ai/aim-engine/internal/testutil"
 )
 
 func TestBuildDiscoveryJob_HasRequiredLabelsAndSpec(t *testing.T) {
@@ -84,6 +88,10 @@ func TestBuildDiscoveryJob_HasRequiredLabelsAndSpec(t *testing.T) {
 	if job.Spec.TTLSecondsAfterFinished == nil {
 		t.Fatal("TTLSecondsAfterFinished = nil, want set so completed jobs GC")
 	}
+	if job.Spec.ActiveDeadlineSeconds == nil || *job.Spec.ActiveDeadlineSeconds != discoveryJobActiveDeadlineSeconds {
+		t.Fatalf("ActiveDeadlineSeconds = %v, want %d so a pod that never finishes frees its slot",
+			job.Spec.ActiveDeadlineSeconds, discoveryJobActiveDeadlineSeconds)
+	}
 
 	podSpec := job.Spec.Template.Spec
 	if podSpec.RestartPolicy != corev1.RestartPolicyNever {
@@ -110,6 +118,28 @@ func TestBuildDiscoveryJob_HasRequiredLabelsAndSpec(t *testing.T) {
 	}
 	if podSpec.ServiceAccountName != "aim-discovery" {
 		t.Fatalf("serviceAccount = %q, want aim-discovery", podSpec.ServiceAccountName)
+	}
+}
+
+func TestBuildDiscoveryJob_PassesRestrictedPodSecurity(t *testing.T) {
+	t.Parallel()
+
+	job := BuildDiscoveryJob(DiscoveryJobSpec{
+		ModelName: "qwen",
+		Namespace: "team-a",
+		Image:     "docker.io/amdenterpriseai/aim-qwen:0.10.0",
+		SpecHash:  "abcdef1234567890",
+		Kind:      DiscoveryKindAIMModel,
+	})
+
+	podSpec := job.Spec.Template.Spec
+	if violations := testutil.RestrictedPodSecurityViolations(t, podSpec); len(violations) > 0 {
+		t.Errorf("discovery Job breaks Pod Security restricted: %q", violations)
+	}
+	// AIM images run as root by default. The kubelet refuses runAsNonRoot
+	// without a non-root UID, so the Job must set one.
+	if podSpec.SecurityContext == nil || podSpec.SecurityContext.RunAsUser == nil || *podSpec.SecurityContext.RunAsUser == 0 {
+		t.Errorf("pod security context = %#v, want a non-root runAsUser", podSpec.SecurityContext)
 	}
 }
 
@@ -261,7 +291,7 @@ func TestShouldCreateDiscoveryJob_BackoffAndSpecHashInvalidation(t *testing.T) {
 	now := time.Now()
 
 	// First attempt: always proceed.
-	ok, reason, _ := ShouldCreateDiscoveryJob(nil, hash, now)
+	ok, _, reason, _ := ShouldCreateDiscoveryJob(nil, hash, now)
 	if !ok || reason != "" {
 		t.Fatalf("first attempt: ok=%v reason=%q, want true/empty", ok, reason)
 	}
@@ -272,23 +302,27 @@ func TestShouldCreateDiscoveryJob_BackoffAndSpecHashInvalidation(t *testing.T) {
 		LastAttemptTime: &metav1.Time{Time: now.Add(-5 * time.Second)},
 		SpecHash:        "previous",
 	}
-	ok, _, _ = ShouldCreateDiscoveryJob(state, hash, now)
+	ok, _, _, _ = ShouldCreateDiscoveryJob(state, hash, now)
 	if !ok {
 		t.Fatal("spec hash change must override backoff and force retry")
 	}
 
-	// Inside backoff, same hash: do not proceed, return reason.
+	// Inside backoff, same hash: wait until the retry time, with a message
+	// that names it and stays the same while waiting.
 	state = &aimv1alpha1.ModelDiscoveryState{
 		Attempts:        1,
 		LastAttemptTime: &metav1.Time{Time: now.Add(-5 * time.Second)},
 		SpecHash:        hash,
 	}
-	ok, reason, msg := ShouldCreateDiscoveryJob(state, hash, now)
-	if ok {
-		t.Fatal("inside backoff window, must wait")
+	retryAt := state.LastAttemptTime.Add(time.Duration(constants.DiscoveryBaseBackoffSeconds) * time.Second)
+	ok, retryIn, reason, msg := ShouldCreateDiscoveryJob(state, hash, now)
+	if ok || retryIn != retryAt.Sub(now) || reason != "AwaitingDiscovery" ||
+		!strings.HasPrefix(msg, "Waiting ") || !strings.Contains(msg, retryAt.UTC().Format(time.RFC3339)) {
+		t.Fatalf("inside backoff: ok=%v retryIn=%v reason=%q msg=%q, want wait %v naming %s",
+			ok, retryIn, reason, msg, retryAt.Sub(now), retryAt.UTC().Format(time.RFC3339))
 	}
-	if reason == "" || !strings.Contains(msg, "attempt") {
-		t.Fatalf("reason/msg = %q/%q, want populated", reason, msg)
+	if _, _, _, later := ShouldCreateDiscoveryJob(state, hash, now.Add(20*time.Second)); later != msg {
+		t.Fatalf("message changed while waiting: %q, then %q", msg, later)
 	}
 
 	// Past the first backoff window (60s base * 2^0), proceed.
@@ -297,7 +331,7 @@ func TestShouldCreateDiscoveryJob_BackoffAndSpecHashInvalidation(t *testing.T) {
 		LastAttemptTime: &metav1.Time{Time: now.Add(-time.Duration(constants.DiscoveryBaseBackoffSeconds+5) * time.Second)},
 		SpecHash:        hash,
 	}
-	ok, _, _ = ShouldCreateDiscoveryJob(state, hash, now)
+	ok, _, _, _ = ShouldCreateDiscoveryJob(state, hash, now)
 	if !ok {
 		t.Fatal("past first backoff window, must retry")
 	}
@@ -368,5 +402,80 @@ func TestIsDiscoveryJob_Conditions(t *testing.T) {
 	}
 	if got := GetDiscoveryJobFailureReason(failed); got != "too many retries" {
 		t.Fatalf("failure reason = %q, want %q", got, "too many retries")
+	}
+}
+
+func TestDecideDiscovery_NewJobGetsTolerations(t *testing.T) {
+	t.Parallel()
+
+	gpu := corev1.Toleration{Key: "amd.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}
+	in := DiscoveryInputs{
+		Kind:        DiscoveryKindAIMModel,
+		ModelName:   "model",
+		ModelUID:    "uid",
+		Namespace:   "team",
+		Image:       "registry/model:1.0",
+		OwnerRef:    metav1.OwnerReference{Kind: "AIMModel", Name: "model", UID: "uid"},
+		Tolerations: []corev1.Toleration{gpu},
+	}
+
+	decision := DecideDiscovery(context.Background(), fake.NewClientBuilder().Build(), in, DiscoveryFetch{})
+	if decision.DesiredJob == nil {
+		t.Fatalf("no discovery Job planned: %s: %s", decision.Reason, decision.Message)
+	}
+	got := decision.DesiredJob.Spec.Template.Spec.Tolerations
+	if len(got) != 1 || got[0] != gpu {
+		t.Errorf("discovery Job tolerations = %v, want [%v]", got, gpu)
+	}
+}
+
+func TestModelDiscoveryOwnerReferences_UseProductionIdentityAndDeletionProtection(t *testing.T) {
+	t.Parallel()
+
+	namespaceModel := &aimv1alpha2.AIMModel{
+		ObjectMeta: metav1.ObjectMeta{Name: "namespace-model", Namespace: "team-a", UID: "namespace-uid"},
+	}
+	clusterModel := &aimv1alpha2.AIMClusterModel{
+		ObjectMeta: metav1.ObjectMeta{Name: "cluster-model", UID: "cluster-uid"},
+	}
+
+	tests := []struct {
+		name    string
+		ref     metav1.OwnerReference
+		kind    string
+		uid     string
+		objName string
+	}{
+		{
+			name:    "namespace model",
+			ref:     ownerReferenceForModel(namespaceModel),
+			kind:    "AIMModel",
+			uid:     "namespace-uid",
+			objName: namespaceModel.Name,
+		},
+		{
+			name:    "cluster model",
+			ref:     ownerReferenceForClusterModel(clusterModel),
+			kind:    "AIMClusterModel",
+			uid:     "cluster-uid",
+			objName: clusterModel.Name,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			if tt.ref.APIVersion != aimv1alpha2.GroupVersion.String() ||
+				tt.ref.Kind != tt.kind ||
+				tt.ref.Name != tt.objName ||
+				string(tt.ref.UID) != tt.uid {
+				t.Fatalf("owner reference identity = %#v", tt.ref)
+			}
+			if tt.ref.Controller == nil || !*tt.ref.Controller {
+				t.Fatalf("owner reference controller = %v, want true", tt.ref.Controller)
+			}
+			if tt.ref.BlockOwnerDeletion == nil || !*tt.ref.BlockOwnerDeletion {
+				t.Fatalf("owner reference blockOwnerDeletion = %v, want true", tt.ref.BlockOwnerDeletion)
+			}
+		})
 	}
 }

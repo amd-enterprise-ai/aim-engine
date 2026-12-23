@@ -5,7 +5,7 @@ AIM Engine maintains a catalog of available models as `AIMModel` and `AIMCluster
 :::{admonition} v1alpha2
 :class: note
 
-All examples use `aim.eai.amd.com/v1alpha2`. For the deprecated v1alpha1 `AIMModel` shape with `spec.custom` / `spec.modelSources`, see [Legacy AIMModel](../legacy/aimmodel-v1alpha1.md).
+All examples use `aim.eai.amd.com/v1alpha2`.
 :::
 ## Browsing models
 
@@ -179,7 +179,7 @@ Use a separate profile set or derived model to select and transform an image mod
 `AIMClusterModelSource` discovers official AIM images from a container registry and creates an `AIMClusterModel` for each match.
 
 ```yaml
-apiVersion: aim.eai.amd.com/v1alpha1
+apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMClusterModelSource
 metadata:
   name: amd-models
@@ -194,13 +194,8 @@ spec:
   maxModels: 500
 ```
 
-The discovered `AIMClusterModel` resources are then reconciled the same way as manually applied image-based models. Registry-discovered images are written through the v1alpha1 API with `spec.image` set.
+The discovered `AIMClusterModel` resources are then reconciled the same way as manually applied image-based models. Registry-discovered images and entries declared under `spec.models` are written as v1alpha2 `AIMClusterModel` resources.
 
-:::{admonition} v1alpha1 source resource
-:class: note
-
-`AIMClusterModelSource` itself remains under `v1alpha1`. Registry-discovered images are also created through v1alpha1, while entries declared under `spec.models` are created through v1alpha2 because `spec.modelId` is v1alpha2-only. Both API versions address the same stored v1alpha2 object.
-:::
 ### Selecting images
 
 Use `images` for simple explicit lists, or `filters` for per-image controls:

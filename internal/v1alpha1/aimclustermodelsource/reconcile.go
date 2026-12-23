@@ -38,6 +38,7 @@ import (
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha1/aimruntimeconfig"
 )
 
 // ClusterModelSourceReconciler implements domain reconciliation for AIMClusterModelSource.
@@ -56,14 +57,20 @@ type ClusterModelSourceFetch struct {
 
 	// existingModels are all AIMClusterModels in the cluster, regardless of creator,
 	// so overlapping sources respect a model that already exists for an image.
-	//
-	// Listed as v1alpha1. v1alpha2 is the storage version, so this returns every
-	// AIMClusterModel including modelId-backed ones — CEL runs on write, not on
-	// read, and both versions project the same AIMModelSpec.
-	existingModels controllerutils.FetchResult[*aimv1alpha1.AIMClusterModelList]
+	existingModels controllerutils.FetchResult[*aimv1alpha2.AIMClusterModelList]
+
+	// ownerRefRewriteErr is kept apart from existingModels. ComposeState reads a
+	// failed list as no existing models and would plan every image and
+	// declaration as new, re-owning or duplicating models this source does not
+	// own.
+	ownerRefRewriteErr error
 
 	// filterResults contains per-filter registry query results
 	filterResults []FilterResult
+
+	// runtimeConfig is the cluster runtime config named default. A source has no
+	// field to name another one, and the models it creates use default as well.
+	runtimeConfig controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]
 }
 
 func (r *ClusterModelSourceReconciler) FetchRemoteState(
@@ -77,11 +84,14 @@ func (r *ClusterModelSourceReconciler) FetchRemoteState(
 		"source", source.Name,
 	))
 
-	fetch := ClusterModelSourceFetch{source: source}
+	fetch := ClusterModelSourceFetch{
+		source:        source,
+		runtimeConfig: aimruntimeconfig.FetchMergedRuntimeConfig(ctx, c, aimruntimeconfig.DefaultRuntimeConfigName, ""),
+	}
 
 	// 1. List all cluster models (not just this source's) so existing images are respected.
 	fetch.existingModels = controllerutils.FetchList(ctx, c,
-		&aimv1alpha1.AIMClusterModelList{},
+		&aimv1alpha2.AIMClusterModelList{},
 	)
 
 	// 2. Query registry for each filter
@@ -91,6 +101,19 @@ func (r *ClusterModelSourceReconciler) FetchRemoteState(
 		fetch.filterResults = append(fetch.filterResults, result)
 	}
 
+	// Patched from the models this list already loaded. Discovered models are
+	// not re-applied, so this is what moves their owner reference to v1alpha2.
+	// A reference whose UID is not this source's is left unchanged.
+	if fetch.existingModels.OK() {
+		for i := range fetch.existingModels.Value.Items {
+			model := &fetch.existingModels.Value.Items[i]
+			if err := controllerutils.RewriteV1alpha1OwnerReference(ctx, c, model, source.GetUID()); err != nil {
+				fetch.ownerRefRewriteErr = err
+				break
+			}
+		}
+	}
+
 	return fetch
 }
 
@@ -98,7 +121,7 @@ func (r *ClusterModelSourceReconciler) FetchRemoteState(
 // This follows the aimmodel pattern where fetch results provide health directly.
 func (fetch ClusterModelSourceFetch) GetComponentHealth() []controllerutils.ComponentHealth {
 	existingModelsHealth := fetch.existingModels.ToComponentHealth("ExistingModels",
-		func(list *aimv1alpha1.AIMClusterModelList) controllerutils.ComponentHealth {
+		func(list *aimv1alpha2.AIMClusterModelList) controllerutils.ComponentHealth {
 			return controllerutils.ComponentHealth{
 				State:   constants.AIMStatusReady,
 				Reason:  "Listed",
@@ -106,12 +129,19 @@ func (fetch ClusterModelSourceFetch) GetComponentHealth() []controllerutils.Comp
 			}
 		},
 	)
+	if fetch.ownerRefRewriteErr != nil {
+		existingModelsHealth = controllerutils.ComponentHealth{
+			Component: "ExistingModels",
+			Errors:    []error{fetch.ownerRefRewriteErr},
+		}
+	}
 
 	filterHealth := composeFilterHealth(fetch.filterResults, len(fetch.source.Spec.Models) > 0)
 
 	return []controllerutils.ComponentHealth{
 		existingModelsHealth,
 		filterHealth,
+		fetch.runtimeConfig.ToUpstreamComponentHealth("RuntimeConfig", aimruntimeconfig.GetRuntimeConfigHealth),
 	}
 }
 
@@ -179,8 +209,8 @@ type ClusterModelSourceObservation struct {
 	newImages        []RegistryImage
 	desiredModels    []*aimv1alpha2.AIMClusterModel
 	newDeclaredCount int
-	existingByURI    map[string]*aimv1alpha1.AIMClusterModel
-	existingByModel  map[string]*aimv1alpha1.AIMClusterModel
+	existingByURI    map[string]*aimv1alpha2.AIMClusterModel
+	existingByModel  map[string]*aimv1alpha2.AIMClusterModel
 
 	// Computed during ComposeState for DecorateStatus
 	totalFiltered     int
@@ -196,8 +226,8 @@ func (r *ClusterModelSourceReconciler) ComposeState(
 ) ClusterModelSourceObservation {
 	obs := ClusterModelSourceObservation{
 		ClusterModelSourceFetch: fetch,
-		existingByURI:           make(map[string]*aimv1alpha1.AIMClusterModel),
-		existingByModel:         make(map[string]*aimv1alpha1.AIMClusterModel),
+		existingByURI:           make(map[string]*aimv1alpha2.AIMClusterModel),
+		existingByModel:         make(map[string]*aimv1alpha2.AIMClusterModel),
 	}
 
 	// Build a lookup of images that already have an AIMClusterModel, keyed by image URI.
@@ -302,6 +332,13 @@ func (r *ClusterModelSourceReconciler) PlanResources(
 	// Never delete. Removing a filter or a declaration leaves its model behind
 	// for an operator to remove deliberately.
 	return result
+}
+
+// GetApplyOptions propagates labels only to the models planned in this pass, so
+// a discovered model gets them when it is created and a declared model on every
+// sync.
+func (r *ClusterModelSourceReconciler) GetApplyOptions(obs ClusterModelSourceObservation) controllerutils.ApplyOptions {
+	return aimruntimeconfig.GetApplyOptions(obs.runtimeConfig.Value)
 }
 
 // ============================================================================

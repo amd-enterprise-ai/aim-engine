@@ -35,6 +35,7 @@ import (
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
 	"github.com/amd-enterprise-ai/aim-engine/internal/aimimage"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/serving"
 )
 
 const (
@@ -62,6 +63,12 @@ const (
 	// key existence via Exists / DoesNotExist.
 	PartitioningSchemeLabelPrefix = AcceleratorLabelPrefix + "partitioning-scheme."
 
+	// MixedModelsLabelPrefix is published by the AcceleratorDetector on nodes
+	// carrying more than one model of an accelerator type; the value is the
+	// number of distinct models:
+	//   feature.node.kubernetes.io/aim-accelerator.mixed-models.GPU=2
+	MixedModelsLabelPrefix = AcceleratorLabelPrefix + "mixed-models."
+
 	// PartitioningSchemeDefault is the hardware-agnostic sentinel key suffix
 	// stamped on canonical-unpartitioned and non-partitionable nodes.
 	PartitioningSchemeDefault = "default"
@@ -84,10 +91,24 @@ type NodeMismatch struct {
 
 // NodeMatchResult holds the result of matching a profile against cluster nodes.
 type NodeMatchResult struct {
-	MatchingNodes     int32
+	// MatchingNodes counts the matching nodes that present their GPUs as
+	// device-plugin resources, and matching nodes of profiles without GPUs.
+	MatchingNodes int32
+	// DRAMatchingNodes counts the matching nodes whose GPUs are published
+	// through the AMD GPU DRA driver.
+	DRAMatchingNodes int32
+	// BothMatchingNodes counts the nodes included in both counts above: DRA
+	// nodes that also advertise amd.com/gpu.
+	BothMatchingNodes int32
 	NodeAffinity      *corev1.NodeAffinity
 	NodeMismatches    []NodeMismatch
 	OmittedMismatches int
+}
+
+// TotalMatchingNodes counts the nodes that can serve the profile with either
+// allocation method.
+func (r NodeMatchResult) TotalMatchingNodes() int32 {
+	return r.MatchingNodes + r.DRAMatchingNodes - r.BothMatchingNodes
 }
 
 // ResolveResources merges the accelerator-derived device request with explicit
@@ -96,8 +117,8 @@ type NodeMatchResult struct {
 //
 // New profile reconciliation should use ResolveProfileResources so the vendor
 // and partitioning axes participate in resource-name resolution. GPU profiles
-// also receive the host CPU and memory defaults used by the v1alpha1 service
-// path, with explicit resources remaining authoritative per key.
+// also receive per-GPU host CPU and memory defaults, with explicit resources
+// remaining authoritative per key.
 func ResolveResources(
 	accelType aimv1alpha1.AcceleratorType,
 	accelCount int32,
@@ -138,11 +159,13 @@ func ResolveResourcesForPartition(
 		resources,
 		acceleratorModel,
 		engineEnv,
+		hostMemoryFloor{},
 	)
 }
 
 // ResolveProfileResources merges the accelerator-derived device request with
-// explicit resources using all profile hardware axes.
+// explicit resources using all profile hardware axes, and applies the
+// profile's host memory floor to the generated memory values.
 func ResolveProfileResources(spec aimv1alpha2.AIMProfileSpecCommon) *corev1.ResourceRequirements {
 	return resolveResources(
 		spec.AcceleratorType,
@@ -152,7 +175,38 @@ func ResolveProfileResources(spec aimv1alpha2.AIMProfileSpecCommon) *corev1.Reso
 		spec.Resources,
 		spec.AcceleratorModel,
 		spec.EngineEnv,
+		newHostMemoryFloor(spec.MinHostMemory, spec.Engine),
 	)
+}
+
+// hostMemoryFloor carries a profile's spec.minHostMemory into resource
+// resolution. The floor excludes /dev/shm, but the memory-backed /dev/shm
+// volume is charged to the container's memory limit, so the limit floor adds
+// the engine's /dev/shm size. Both are nil when the profile declares no floor.
+type hostMemoryFloor struct {
+	request *resource.Quantity
+	limit   *resource.Quantity
+}
+
+func newHostMemoryFloor(minHostMemory *resource.Quantity, engine string) hostMemoryFloor {
+	if minHostMemory == nil || minHostMemory.Sign() <= 0 {
+		return hostMemoryFloor{}
+	}
+	request := minHostMemory.DeepCopy()
+	limit := minHostMemory.DeepCopy()
+	limit.Add(serving.SharedMemorySize(engine))
+	return hostMemoryFloor{request: &request, limit: &limit}
+}
+
+func (f hostMemoryFloor) isSet() bool {
+	return f.request != nil
+}
+
+// MinHostMemoryLimit returns the smallest memory limit that holds the
+// profile's host memory floor plus its /dev/shm, or nil when the profile
+// declares no floor.
+func MinHostMemoryLimit(spec aimv1alpha2.AIMProfileSpecCommon) *resource.Quantity {
+	return newHostMemoryFloor(spec.MinHostMemory, spec.Engine).limit
 }
 
 // resolveResources translates accelerator count to a Kubernetes resource name:
@@ -163,8 +217,12 @@ func ResolveProfileResources(spec aimv1alpha2.AIMProfileSpecCommon) *corev1.Reso
 // For EPYC CPU profiles (acceleratorModel starts with "EPYC"), memory is derived from
 // the engine env var VLLM_CPU_KVCACHE_SPACE (doubled) to enable Guaranteed QoS pods.
 //
+// floor raises every generated memory value. It never replaces an explicit
+// memory request or limit from resources.
+//
 // If spec.resources already contains the derived resource name, the explicit value wins.
-// Returns nil only when both accelerator count is zero and resources is nil.
+// Returns nil only when accelerator count is zero, resources is nil and no
+// floor is set.
 func resolveResources(
 	accelType aimv1alpha1.AcceleratorType,
 	acceleratorVendor aimv1alpha1.AcceleratorVendor,
@@ -173,10 +231,11 @@ func resolveResources(
 	resources *corev1.ResourceRequirements,
 	acceleratorModel string,
 	engineEnv map[string]string,
+	floor hostMemoryFloor,
 ) *corev1.ResourceRequirements {
 	derivedName, derivedQty := acceleratorDeviceRequest(accelType, acceleratorVendor, partitioningMode, accelCount)
 
-	if derivedName == "" && resources == nil {
+	if derivedName == "" && resources == nil && !floor.isSet() {
 		return nil
 	}
 
@@ -196,13 +255,17 @@ func resolveResources(
 		resolved.Requests = make(corev1.ResourceList)
 	}
 
+	epyc := accelType == aimv1alpha1.AcceleratorTypeCPU && strings.HasPrefix(acceleratorModel, "EPYC")
+
 	if derivedName != "" {
 		requestQty, requestExists := resolved.Requests[derivedName]
 		limitQty, limitExists := resolved.Limits[derivedName]
 		if !requestExists {
 			requestQty = derivedQty
 			if limitExists {
-				if accelType == aimv1alpha1.AcceleratorTypeGPU || limitQty.Cmp(requestQty) < 0 {
+				// GPUs cannot be overcommitted, and EPYC keeps Guaranteed QoS,
+				// so both take an explicit limit as the request.
+				if accelType == aimv1alpha1.AcceleratorTypeGPU || epyc || limitQty.Cmp(requestQty) < 0 {
 					requestQty = limitQty.DeepCopy()
 				}
 			}
@@ -223,22 +286,38 @@ func resolveResources(
 	}
 
 	if accelType == aimv1alpha1.AcceleratorTypeGPU && accelCount > 0 {
-		applyDefaultGPUResources(resolved, int64(accelCount), partitioningMode)
+		applyDefaultGPUResources(resolved, int64(accelCount), partitioningMode, floor)
 	}
 
 	// EPYC CPU profiles: derive memory from VLLM_CPU_KVCACHE_SPACE to enable
-	// Guaranteed QoS (requests==limits for both CPU and memory). Explicit
-	// spec.resources memory takes precedence.
-	if accelType == aimv1alpha1.AcceleratorTypeCPU && strings.HasPrefix(acceleratorModel, "EPYC") {
+	// Guaranteed QoS (requests==limits for both CPU and memory), raised to the
+	// limit floor so /dev/shm fits as well. Explicit spec.resources memory
+	// takes precedence: an explicit limit becomes the request as well.
+	if epyc {
 		if _, exists := resolved.Requests[corev1.ResourceMemory]; !exists {
-			memGi := deriveEPYCMemoryGi(engineEnv)
-			memQty := resource.MustParse(fmt.Sprintf("%dGi", memGi))
-			resolved.Requests[corev1.ResourceMemory] = memQty
 			if resolved.Limits == nil {
 				resolved.Limits = make(corev1.ResourceList)
 			}
-			resolved.Limits[corev1.ResourceMemory] = memQty
+			if explicitLimit, limited := resolved.Limits[corev1.ResourceMemory]; limited {
+				resolved.Requests[corev1.ResourceMemory] = explicitLimit.DeepCopy()
+			} else {
+				memGi := deriveEPYCMemoryGi(engineEnv)
+				memQty := quantityAtLeast(resource.MustParse(fmt.Sprintf("%dGi", memGi)), floor.limit)
+				resolved.Limits[corev1.ResourceMemory] = memQty.DeepCopy()
+				resolved.Requests[corev1.ResourceMemory] = memQty
+			}
 		}
+	}
+
+	// Profiles without a memory default (non-EPYC CPU, no acceleratorType, or
+	// a GPU partition scheme whose geometry is unknown) still request the
+	// floor. No limit is generated, so the floor cannot become a ceiling.
+	if _, exists := resolved.Requests[corev1.ResourceMemory]; !exists && floor.isSet() {
+		resolved.Requests[corev1.ResourceMemory] = quantityAtMostExplicitLimit(
+			floor.request.DeepCopy(),
+			resolved.Limits,
+			corev1.ResourceMemory,
+		)
 	}
 
 	return resolved
@@ -246,10 +325,16 @@ func resolveResources(
 
 // applyDefaultGPUResources fills host CPU and memory defaults for GPU profiles.
 // Existing entries are preserved so profile and service overrides remain
-// authoritative per resource key. A generated request never exceeds an
-// explicit limit, and a generated memory limit is never below an explicit
+// authoritative per resource key. Generated memory values are raised to the
+// host memory floor when that is larger. A generated request never exceeds an
+// explicit limit, and a generated memory limit is never below the memory
 // request. CPU intentionally has no generated default limit.
-func applyDefaultGPUResources(resources *corev1.ResourceRequirements, acceleratorCount int64, partitioningMode string) {
+func applyDefaultGPUResources(
+	resources *corev1.ResourceRequirements,
+	acceleratorCount int64,
+	partitioningMode string,
+	floor hostMemoryFloor,
+) {
 	slicesPerGPU := gpuSlicesPerPhysicalGPU(partitioningMode)
 	if slicesPerGPU == 0 {
 		return
@@ -275,7 +360,7 @@ func applyDefaultGPUResources(resources *corev1.ResourceRequirements, accelerato
 			acceleratorCount*constants.DefaultMemoryRequestGiPerGPU/slicesPerGPU,
 		))
 		resources.Requests[corev1.ResourceMemory] = quantityAtMostExplicitLimit(
-			defaultMemory,
+			quantityAtLeast(defaultMemory, floor.request),
 			resources.Limits,
 			corev1.ResourceMemory,
 		)
@@ -285,10 +370,10 @@ func applyDefaultGPUResources(resources *corev1.ResourceRequirements, accelerato
 		resources.Limits = make(corev1.ResourceList)
 	}
 	if _, exists := resources.Limits[corev1.ResourceMemory]; !exists {
-		defaultMemoryLimit := resource.MustParse(fmt.Sprintf(
+		defaultMemoryLimit := quantityAtLeast(resource.MustParse(fmt.Sprintf(
 			"%dGi",
 			acceleratorCount*constants.DefaultMemoryLimitGiPerGPU/slicesPerGPU,
-		))
+		)), floor.limit)
 		if request, exists := resources.Requests[corev1.ResourceMemory]; exists && request.Cmp(defaultMemoryLimit) > 0 {
 			defaultMemoryLimit = request.DeepCopy()
 		}
@@ -336,6 +421,13 @@ func quantityAtMostExplicitLimit(
 		return limit.DeepCopy()
 	}
 	return defaultQty
+}
+
+func quantityAtLeast(qty resource.Quantity, floor *resource.Quantity) resource.Quantity {
+	if floor != nil && floor.Cmp(qty) > 0 {
+		return floor.DeepCopy()
+	}
+	return qty
 }
 
 func divideRoundUp(value, divisor int64) int64 {
@@ -411,13 +503,13 @@ func gpuResourceName(vendor aimv1alpha1.AcceleratorVendor, partitioningMode stri
 // requirements (model +, for GPU profiles, partition), and the resolved
 // resource capacity requirements of a profile.
 func MatchNodes(nodes []corev1.Node, accelType aimv1alpha1.AcceleratorType, accelModel, partitioningMode string, resolvedResources *corev1.ResourceRequirements) NodeMatchResult {
-	return matchNodes(nodes, accelType, "", accelModel, partitioningMode, resolvedResources)
+	return matchNodes(NodesOnly(nodes), accelType, "", accelModel, partitioningMode, resolvedResources)
 }
 
 // MatchProfileNodes checks node compatibility using all profile hardware axes.
-func MatchProfileNodes(nodes []corev1.Node, spec aimv1alpha2.AIMProfileSpecCommon, resolvedResources *corev1.ResourceRequirements) NodeMatchResult {
+func MatchProfileNodes(inventory NodeInventory, spec aimv1alpha2.AIMProfileSpecCommon, resolvedResources *corev1.ResourceRequirements) NodeMatchResult {
 	return matchNodes(
-		nodes,
+		inventory,
 		spec.AcceleratorType,
 		spec.AcceleratorVendor,
 		spec.AcceleratorModel,
@@ -427,7 +519,7 @@ func MatchProfileNodes(nodes []corev1.Node, spec aimv1alpha2.AIMProfileSpecCommo
 }
 
 func matchNodes(
-	nodes []corev1.Node,
+	inventory NodeInventory,
 	accelType aimv1alpha1.AcceleratorType,
 	accelVendor aimv1alpha1.AcceleratorVendor,
 	accelModel, partitioningMode string,
@@ -436,38 +528,66 @@ func matchNodes(
 	affinity := buildNodeAffinity(accelType, accelVendor, accelModel, partitioningMode)
 	vendorReq := vendorNodeSelectorRequirement(accelType, accelVendor)
 	partitionReq := partitionNodeSelectorRequirement(accelType, partitioningMode)
+	mixedModelsReq := mixedModelsNodeSelectorRequirement(accelType)
+	draReq := newDRARequirement(accelType, accelVendor, accelModel, partitioningMode, resolvedResources)
 
-	var count int32
-	var resultMismatches []NodeMismatch
-	var omittedMismatches int
-	for i := range nodes {
-		reasons := nodeMismatchReasons(
-			&nodes[i],
-			vendorReq,
-			accelModel,
-			partitionReq,
-			resolvedResources,
-		)
-		if len(reasons) == 0 {
-			count++
+	var result NodeMatchResult
+	result.NodeAffinity = affinity
+	for i := range inventory.Nodes {
+		node := &inventory.Nodes[i]
+		var reasons []string
+		draMatch, devicePluginMatch := false, false
+		devices, draNode := inventory.DRADevices[node.Name]
+		if draNode && draReq != nil {
+			reasons = draReq.mismatchReasons(node, devices)
+			draMatch = len(reasons) == 0
+		}
+		// A node can publish DRA devices while amd.com/gpu is still allocatable,
+		// for example while it moves from the device plugin to the DRA driver.
+		// With the extended resource mapping, an amd.com/gpu request also gets
+		// DRA devices.
+		servedByDRADevices := draNode && draReq != nil && !advertisesAMDGPUs(node)
+		if !servedByDRADevices || inventory.AMDGPUExtendedResource {
+			// A mapped request gets DRA devices, so its GPU count is checked
+			// against them, not against amd.com/gpu: after the device plugin
+			// stops, the kubelet keeps amd.com/gpu on the node at 0.
+			devicePluginResources := resolvedResources
+			if servedByDRADevices {
+				devicePluginResources = draReq.hostResources
+			}
+			devicePluginReasons := nodeMismatchReasons(
+				node,
+				vendorReq,
+				accelModel,
+				partitionReq,
+				mixedModelsReq,
+				devicePluginResources,
+			)
+			devicePluginMatch = len(devicePluginReasons) == 0 && (!servedByDRADevices || draMatch)
+			reasons = append(reasons, devicePluginReasons...)
+		}
+		if draMatch {
+			result.DRAMatchingNodes++
+		}
+		if devicePluginMatch {
+			result.MatchingNodes++
+		}
+		if draMatch && devicePluginMatch {
+			result.BothMatchingNodes++
+		}
+		if draMatch || devicePluginMatch {
 			continue
 		}
-		if len(resultMismatches) < maxRecordedNodeMismatches {
-			resultMismatches = append(resultMismatches, NodeMismatch{
-				NodeName: nodes[i].Name,
+		if len(result.NodeMismatches) < maxRecordedNodeMismatches {
+			result.NodeMismatches = append(result.NodeMismatches, NodeMismatch{
+				NodeName: node.Name,
 				Reasons:  reasons,
 			})
 		} else {
-			omittedMismatches++
+			result.OmittedMismatches++
 		}
 	}
-
-	return NodeMatchResult{
-		MatchingNodes:     count,
-		NodeAffinity:      affinity,
-		NodeMismatches:    resultMismatches,
-		OmittedMismatches: omittedMismatches,
-	}
+	return result
 }
 
 func nodeMismatchReasons(
@@ -475,6 +595,7 @@ func nodeMismatchReasons(
 	vendorReq *corev1.NodeSelectorRequirement,
 	accelModel string,
 	partitionReq *corev1.NodeSelectorRequirement,
+	mixedModelsReq *corev1.NodeSelectorRequirement,
 	resolvedResources *corev1.ResourceRequirements,
 ) []string {
 	var reasons []string
@@ -495,6 +616,23 @@ func nodeMismatchReasons(
 		}
 	}
 	reasons = append(reasons, resourceMismatchReasons(node, resolvedResources)...)
+	// Reported only when it is the node's only mismatch, so a node that could
+	// never serve the profile isn't explained by its mix of models.
+	if len(reasons) == 0 && mixedModelsReq != nil {
+		if _, mixed := node.Labels[mixedModelsReq.Key]; mixed {
+			reason := fmt.Sprintf(
+				"node carries more than one GPU model (label %q): device-plugin scheduling "+
+					"cannot choose which model a pod receives, so GPU workloads are not "+
+					"scheduled onto this node",
+				mixedModelsReq.Key,
+			)
+			// Only AMD GPUs have a DRA allocation path in AIM Engine.
+			if nodeHasAMDGPUs(node) {
+				reason += "; install the AMD GPU DRA driver on this node to serve it through DRA allocation"
+			}
+			reasons = append(reasons, reason)
+		}
+	}
 	return reasons
 }
 
@@ -532,9 +670,10 @@ func resourceMismatchReasons(node *corev1.Node, resources *corev1.ResourceRequir
 }
 
 // BuildNodeAffinity constructs a corev1.NodeAffinity from the accelerator model
-// and (for GPU profiles) the partitioning mode. The terms are AND-ed into a
-// single NodeSelectorTerm so the resulting affinity is "model AND partition".
-// Returns nil when no accelerator model is specified.
+// and, for GPU profiles, the partitioning mode and the mixed-models exclusion.
+// The terms are AND-ed into a single NodeSelectorTerm so the resulting affinity
+// is "model AND partition AND not mixed-models". Returns nil when the profile
+// has neither an accelerator model nor the GPU accelerator type.
 func BuildNodeAffinity(accelType aimv1alpha1.AcceleratorType, accelModel, partitioningMode string) *corev1.NodeAffinity {
 	return buildNodeAffinity(accelType, "", accelModel, partitioningMode)
 }
@@ -564,6 +703,9 @@ func buildNodeAffinity(
 			exprs = append(exprs, *req)
 		}
 	}
+	if req := mixedModelsNodeSelectorRequirement(accelType); req != nil {
+		exprs = append(exprs, *req)
+	}
 	if len(exprs) == 0 {
 		return nil
 	}
@@ -574,6 +716,21 @@ func buildNodeAffinity(
 				{MatchExpressions: exprs},
 			},
 		},
+	}
+}
+
+// mixedModelsNodeSelectorRequirement keeps GPU profiles off nodes that carry
+// several GPU models. Device-plugin resources (amd.com/gpu, nvidia.com/gpu) are
+// a single pool per node, so a pod on such a node may receive GPUs of a model
+// other than the one its profile targets, or a mix of models. Only DRA claims
+// can select devices by model within a node.
+func mixedModelsNodeSelectorRequirement(accelType aimv1alpha1.AcceleratorType) *corev1.NodeSelectorRequirement {
+	if accelType != aimv1alpha1.AcceleratorTypeGPU {
+		return nil
+	}
+	return &corev1.NodeSelectorRequirement{
+		Key:      MixedModelsLabelPrefix + strings.ToUpper(string(accelType)),
+		Operator: corev1.NodeSelectorOpDoesNotExist,
 	}
 }
 
@@ -592,6 +749,20 @@ func vendorNodeSelectorRequirement(
 			strings.ToUpper(string(vendor)),
 		Operator: corev1.NodeSelectorOpExists,
 	}
+}
+
+// advertisesAMDGPUs reports whether the node has allocatable amd.com/gpu.
+func advertisesAMDGPUs(node *corev1.Node) bool {
+	quantity, ok := node.Status.Allocatable[corev1.ResourceName(constants.AMDGPUResourceName)]
+	return ok && !quantity.IsZero()
+}
+
+// nodeHasAMDGPUs reports whether the detector labelled the node's GPUs as AMD.
+func nodeHasAMDGPUs(node *corev1.Node) bool {
+	_, ok := node.Labels[AcceleratorVendorLabelPrefix+
+		strings.ToUpper(string(aimv1alpha1.AcceleratorTypeGPU))+"."+
+		strings.ToUpper(string(aimv1alpha1.AcceleratorVendorAMD))]
+	return ok
 }
 
 // nodeMatchesVendor evaluates a resolved vendor selector against node labels.
@@ -730,10 +901,9 @@ func FormatProfileHardwareSummary(spec aimv1alpha2.AIMProfileSpecCommon) string 
 // reference. Returns the part after the last colon, or empty string if
 // no tag is present.
 //
-// Thin wrapper around aimimage.ExtractTag so the v1alpha2 profile
-// pipeline and the v1alpha1/v1alpha2 model pipelines share one
-// implementation that's correct on tricky inputs (registry ports,
-// digest references). Examples:
+// Thin wrapper around aimimage.ExtractTag so the profile and model
+// pipelines share one implementation that's correct on tricky inputs
+// (registry ports, digest references). Examples:
 //
 //	"registry/image:0.8.5"        → "0.8.5"
 //	"registry/image"              → ""

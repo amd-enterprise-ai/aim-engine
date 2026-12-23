@@ -30,6 +30,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/utils/ptr"
 
@@ -37,6 +38,7 @@ import (
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	"github.com/amd-enterprise-ai/aim-engine/internal/trust"
 	"github.com/amd-enterprise-ai/aim-engine/internal/utils"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha1/aimruntimeconfig"
 )
 
 // ResolveDownloadImage exposes the download-image resolution to other packages
@@ -131,13 +133,33 @@ func downloadFilterEnvVars(filter *aimv1alpha1.AIMDownloadFilter) []corev1.EnvVa
 		return nil
 	}
 	var envs []corev1.EnvVar
-	if len(filter.Include) > 0 {
-		envs = append(envs, corev1.EnvVar{Name: "AIM_HF_INCLUDE", Value: strings.Join(filter.Include, ",")})
+	if include := downloaderGlobs(filter.Include); include != "" {
+		envs = append(envs, corev1.EnvVar{Name: "AIM_HF_INCLUDE", Value: include})
 	}
-	if len(filter.Exclude) > 0 {
-		envs = append(envs, corev1.EnvVar{Name: "AIM_HF_EXCLUDE", Value: strings.Join(filter.Exclude, ",")})
+	if exclude := downloaderGlobs(filter.Exclude); exclude != "" {
+		envs = append(envs, corev1.EnvVar{Name: "AIM_HF_EXCLUDE", Value: exclude})
 	}
 	return envs
+}
+
+// downloaderGlobs renders globs in the form every downloader script evaluates the same
+// way. `hf download` treats a trailing "/" as the whole directory, while the size
+// check, the file verification and the S3 downloader use plain fnmatch, where "vae/"
+// matches no file; expanding it here keeps the sized PVC and the downloaded files in
+// agreement.
+func downloaderGlobs(globs []string) string {
+	rendered := make([]string, 0, len(globs))
+	for _, glob := range globs {
+		glob = strings.TrimSpace(glob)
+		if glob == "" {
+			continue
+		}
+		if strings.HasSuffix(glob, "/") {
+			glob += "*"
+		}
+		rendered = append(rendered, glob)
+	}
+	return strings.Join(rendered, ",")
 }
 
 func getDownloadJobName(mc *aimv1alpha1.AIMArtifact) string {
@@ -164,13 +186,9 @@ func buildDownloadJob(
 		}
 	}
 
-	// Get env vars from runtime config, or empty slice if nil
-	var runtimeEnv []corev1.EnvVar
-	if runtimeConfigSpec != nil {
-		runtimeEnv = runtimeConfigSpec.Env
-	}
-
-	// Merge env vars with precedence: mc.Spec.Env > runtimeConfigSpec.Env > filter > defaults
+	// Merge env vars with precedence: mc.Spec.Env > runtime config
+	// spec.caching.env > filter > defaults. The runtime config spec.env is for
+	// inference containers and doesn't reach this Job.
 	defaultEnv := []corev1.EnvVar{
 		{Name: "AIM_DOWNLOADER_PROTOCOL", Value: "XET,HF_TRANSFER"},
 		{Name: "TMPDIR", Value: "/tmp/"},
@@ -189,7 +207,7 @@ func buildDownloadJob(
 	s3Settings := ResolveS3PodSettings(
 		s3Connection,
 		defaultEnv,
-		runtimeEnv,
+		aimruntimeconfig.CachingEnv(runtimeConfigSpec),
 		mc.Spec.Env,
 	)
 
@@ -235,11 +253,13 @@ func buildDownloadJob(
 				},
 				Spec: corev1.PodSpec{
 					RestartPolicy: corev1.RestartPolicyNever,
+					Tolerations:   aimruntimeconfig.Tolerations(runtimeConfigSpec),
 					SecurityContext: &corev1.PodSecurityContext{
-						RunAsUser:    ptr.To(int64(1000)), // kserve storage-initializer user
-						RunAsGroup:   ptr.To(int64(1000)),
-						FSGroup:      ptr.To(int64(1000)), // Ensures volume ownership matches user
-						RunAsNonRoot: ptr.To(true),
+						RunAsUser:      ptr.To(int64(1000)), // kserve storage-initializer user
+						RunAsGroup:     ptr.To(int64(1000)),
+						FSGroup:        ptr.To(int64(1000)), // Ensures volume ownership matches user
+						RunAsNonRoot:   ptr.To(true),
+						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 					},
 					ImagePullSecrets: mc.Spec.ImagePullSecrets,
 					Volumes:          volumes,
@@ -248,13 +268,11 @@ func buildDownloadJob(
 							Name:            "model-download",
 							Image:           downloadImage,
 							ImagePullPolicy: pullPolicyForImage(downloadImage),
-							SecurityContext: &corev1.SecurityContext{
-								RunAsUser:  ptr.To(int64(1000)),
-								RunAsGroup: ptr.To(int64(1000)),
-							},
-							Env:          s3Settings.Env,
-							Args:         []string{mc.Spec.SourceURI},
-							VolumeMounts: volumeMounts,
+							SecurityContext: utils.RestrictedContainerSecurityContext(),
+							Env:             s3Settings.Env,
+							Args:            []string{mc.Spec.SourceURI},
+							VolumeMounts:    volumeMounts,
+							Resources:       resolveDownloadJobResources(runtimeConfigSpec),
 						},
 					},
 				},
@@ -267,6 +285,26 @@ func buildDownloadJob(
 		ResolveTrustProjection(runtimeConfigSpec, mc.Spec.SourceURI, includeAdditionalCABundle, downloadImage),
 	)
 	return job
+}
+
+// resolveDownloadJobResources returns the runtime config's download Job
+// resources, or the default. The default has no CPU limit, because a CPU limit
+// throttles the download also when the node has free CPU. It has no memory
+// limit, because the page cache of the written files counts toward it: on a
+// filesystem without per-cgroup writeback throttling, such as NFS (Longhorn
+// ReadWriteMany volumes), a download that is faster than the NFS server can
+// fill the limit with dirty pages that cannot be reclaimed until the server
+// has committed them, and the container is OOMKilled.
+func resolveDownloadJobResources(runtimeConfigSpec *aimv1alpha1.AIMRuntimeConfigCommon) corev1.ResourceRequirements {
+	if runtimeConfigSpec != nil && runtimeConfigSpec.Artifact != nil && runtimeConfigSpec.Artifact.DownloadJobResources != nil {
+		return *runtimeConfigSpec.Artifact.DownloadJobResources.DeepCopy()
+	}
+	return corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("500m"),
+			corev1.ResourceMemory: resource.MustParse("1Gi"),
+		},
+	}
 }
 
 func getCheckSizeJobName(mc *aimv1alpha1.AIMArtifact) string {
@@ -288,16 +326,13 @@ func buildCheckSizeJob(
 		}
 	}
 
-	// Get auth env vars from runtime config and spec, plus download filter
-	var runtimeEnv []corev1.EnvVar
-	if runtimeConfigSpec != nil {
-		runtimeEnv = runtimeConfigSpec.Env
-	}
+	// Auth env comes from the runtime config spec.caching.env and the artifact
+	// spec.env, over the download filter env.
 	filterEnv := downloadFilterEnvVars(resolveDownloadFilter(mc, runtimeConfigSpec))
 	s3Settings := ResolveS3PodSettings(
 		s3Connection,
 		filterEnv,
-		runtimeEnv,
+		aimruntimeconfig.CachingEnv(runtimeConfigSpec),
 		mc.Spec.Env,
 	)
 
@@ -328,10 +363,12 @@ func buildCheckSizeJob(
 				},
 				Spec: corev1.PodSpec{
 					RestartPolicy: corev1.RestartPolicyNever,
+					Tolerations:   aimruntimeconfig.Tolerations(runtimeConfigSpec),
 					SecurityContext: &corev1.PodSecurityContext{
-						RunAsUser:    ptr.To(int64(1000)),
-						RunAsGroup:   ptr.To(int64(1000)),
-						RunAsNonRoot: ptr.To(true),
+						RunAsUser:      ptr.To(int64(1000)),
+						RunAsGroup:     ptr.To(int64(1000)),
+						RunAsNonRoot:   ptr.To(true),
+						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 					},
 					ImagePullSecrets: mc.Spec.ImagePullSecrets,
 					Volumes:          s3Settings.Volumes,
@@ -340,6 +377,7 @@ func buildCheckSizeJob(
 							Name:            "check-size",
 							Image:           downloadImage,
 							ImagePullPolicy: pullPolicyForImage(downloadImage),
+							SecurityContext: utils.RestrictedContainerSecurityContext(),
 							Command:         []string{"/check-size.sh"},
 							Args:            []string{mc.Spec.SourceURI},
 							Env:             s3Settings.Env,

@@ -5,13 +5,13 @@ AIM Engine pre-downloads model artifacts to persistent volumes so inference serv
 :::{admonition} v1alpha2
 :class: note
 
-This page documents the `AIMProfileCache` flow used by v1alpha2 services. For the v1alpha1 `AIMTemplateCache` shape, see [Service Templates (v1alpha1)](../legacy/service-templates.md). Both flows coexist in the same cluster.
+This page documents the `AIMProfileCache` flow used by v1alpha2 services.
 :::
 
 :::{admonition} Deprecated embedded S3 cache
 :class: warning
 
-`AIMRuntimeConfig.spec.artifactCache` is retained temporarily so existing manifests remain valid, but it no longer has any effect. The former behavior that rewrote `hf://` sources to an internal S3 cache has been removed. Use direct `s3://` model sources with `spec.artifact.s3` connection settings instead. The `AIMProfileCache` and `AIMTemplateCache` flows documented here are separate and remain supported.
+`AIMRuntimeConfig.spec.artifactCache` is retained temporarily so existing manifests remain valid, but it no longer has any effect. The former behavior that rewrote `hf://` sources to an internal S3 cache has been removed. Use direct `s3://` model sources with `spec.artifact.s3` connection settings instead. The `AIMProfileCache` flow documented here is separate and remains supported.
 :::
 
 ## Resources
@@ -49,7 +49,14 @@ The cache and its artifacts persist independently of any single service. When a 
 The deduplication boundary is per-namespace:
 
 - The cache controller finds an existing shared `AIMProfileCache` for the same profile and reuses it (no new cache resource).
-- If a new cache is created, the artifact controller finds existing shared `AIMArtifact`s for the same `sourceUri` (+ storage class + downloader env) and reuses them.
+- If a new cache is created, it reuses an existing shared `AIMArtifact` in the namespace for each model source instead of downloading it again. An artifact is reused when:
+    - its `sourceUri` is the model source's;
+    - its `downloadFilter` selects the same files as the model source's: an artifact with no filter serves a source with no filter, and equal filters match regardless of glob order. An artifact with `downloadFilter: {}` holds the whole repository and serves any source with the same `sourceUri`;
+    - it has the cache's storage class, when the cache sets one;
+    - for an `s3://` source, it uses the same runtime config as the cache.
+
+  Env doesn't affect reuse: an artifact downloaded with other credentials or downloader settings is reused as it is. The env only goes into the name of an artifact the cache creates. An adapter disk doesn't affect reuse either: an adapter-enabled `AIMService` adds one to whichever `AIMArtifact` the `AIMProfileCache` uses.
+- When more than one artifact matches a model source, the cache uses the one with the best status, even a `Failed` one (see [A download keeps failing after you add a credential](../admin/troubleshooting.md#a-download-keeps-failing-after-you-add-a-credential)). On a tie, the `AIMProfileCache` keeps the `AIMArtifact` it already lists in `status.artifacts`, so its services keep mounting the same PVC; if none is listed, the alphabetically first name wins.
 
 Result: multiple services that share a profile fan in onto a single set of `AIMArtifact`s, one download per artifact per namespace.
 
@@ -72,7 +79,7 @@ When an `AIMService` reaches the cache step in its reconcile pipeline:
 2. **Lookup or create cache.**
     - `Shared` mode: list shared `AIMProfileCache` objects in the namespace by profile name + scope. Reuse if one exists; otherwise create a new one with `mode: Shared` and no owner.
     - `Dedicated` mode: create a new `AIMProfileCache` owned by the service, with `mode: Dedicated`.
-3. **Lookup or create artifacts.** For each `modelSources[]` entry, the cache builds an `AIMArtifact` keyed on the source URI (and env / storage class). In shared mode the artifact controller reuses existing shared artifacts; in dedicated mode it always creates its own.
+3. **Lookup or create artifacts.** For each `modelSources[]` entry, a Shared cache reuses a matching shared artifact (see [Shared mode](#shared-mode)) or creates one; a Dedicated cache uses only artifacts it owns. A new artifact's name is derived from the source URI, env, storage class and download filter.
 4. **Wait for `Ready`.** The cache's `ArtifactsReady` condition flips `True` when every constituent artifact is `Ready`.
 5. **Mount.** The service mounts the underlying PVCs into the `InferenceService` pod spec.
 
@@ -108,17 +115,30 @@ Cluster-scoped `AIMClusterProfile` resources cannot enable caching directly (clu
 | `Progressing` | One or more artifacts are still downloading |
 | `Ready` | All artifacts are `Ready` |
 | `Degraded` | At least one artifact failed but others are usable |
-| `NotAvailable` | Referenced profile not found or not ready |
-| `Failed` | Cache build failed (config error, missing dependency) |
+| `NotAvailable` | Referenced profile is `NotAvailable` for a reason other than missing hardware |
+| `Failed` | Cache build failed (config error, or a missing dependency such as a deleted profile) |
+
+A profile that no node fits, by accelerator labels or resources, does not gate its cache. The cache reports the profile on `ProfileReady=False / HardwareNotAvailable` and is `Ready` once its artifacts are, so a service whose `spec.resources` fit a node can deploy the profile and mount its artifacts.
 
 ### Conditions
 
 | Condition | Reasons |
 |---|---|
-| `ProfileFound` | `ProfileResolved`, `ProfileNotFound` |
+| `ProfileReady` | `ReferenceNotFound` when the profile does not exist, otherwise the profile's own `Ready` reason, such as `HardwareNotAvailable` |
 | `ArtifactsReady` | `AllCachesReady`, `CreatingCaches`, `CachesNotReady`, `NoCaches` |
+| `ArtifactsReplacing` | `ReplacingArtifacts`, `ReplacementFailed`, `ArtifactsReplaced` |
 
 `status.artifacts` is a map from logical artifact name to the resolved `AIMArtifact` reference (`name`, `uid`).
+
+### Replacing an artifact
+
+When a model source's `downloadFilter` changes so the artifact a cache serves no longer selects the right files, the cache keeps serving that artifact while it creates and downloads one that matches. `status.artifacts` and `ArtifactsReady` follow the served artifact, so the cache and its services stay `Ready` during the download. `ArtifactsReplacing` is `True` and names both artifacts: `ReplacingArtifacts` with the replacement's status while it is created or downloads, and `ReplacementFailed` with the download error if the replacement fails or its download stalls (`Degraded`). In both cases the served artifact stays in use.
+
+Once the replacement is `Ready`, the cache switches `status.artifacts` to it, sets `ArtifactsReplacing` to `False` with reason `ArtifactsReplaced`, and emits an event naming the old and new artifacts. Services then mount the new artifact's PVC. A replacement inherits the served artifact's adapter disk, so LoRA services find a disk on the new artifact; they stage their adapters onto it after the switch and keep mounting the old artifact's adapter disk until they are staged.
+
+The served artifact is kept only while it is still `Ready`, not being deleted, has the same `sourceUri`, could still be adopted by the cache, and, for `s3://` sources, uses the cache's runtime config. Otherwise the cache moves to the replacement and is not ready until it finishes. A served artifact that drops out of `Ready` even briefly is not picked up again, because the cache no longer lists it. The switch does not delete the old artifact; see [Upgrading](../admin/upgrading.md#download-filters-declared-by-aim-images) for reclaiming it.
+
+Both copies exist until the old artifact is deleted, so a replacement needs storage for a second copy of the model. The artifact the cache is serving counts as in use for [artifact storage quotas](../admin/storage-configuration.md#storage-quotas) and is never evicted to make room for its replacement: if the quota has no space left, the replacement is blocked with `StorageQuotaExceeded` and the cache keeps serving the old artifact.
 
 ## Deletion behaviour
 
@@ -130,10 +150,15 @@ Deletion follows Kubernetes ownership. AIM finalizers also delete **non-Ready** 
 - **Shared cache** referenced by the service: untouched. Other services may still use it.
 - **Service finalizer**: deletes any caches the service created (by label) that are **not Ready**, so stuck Pending/Progressing/Failed caches don't block a future service from creating a new one.
 
+### When an AIMService moves to another AIMProfile
+
+- **Dedicated cache** for the old AIMProfile: deleted once the predictor rollout onto the new AIMProfile finishes, so no running pod still mounts its PVC.
+- **Shared cache** for the old AIMProfile: untouched.
+
 ### When an AIMProfile is deleted
 
 - Profile-owned caches (created via `spec.caching.enabled: true`) are garbage-collected with the profile.
-- Service-created shared caches that referenced this profile go `NotAvailable` (`ProfileFound=False / ProfileNotFound`) but are not deleted automatically; clean them up manually if you want to free the PVCs.
+- Service-created shared caches that referenced this profile go `Failed` (`ProfileReady=False / ReferenceNotFound`) but are not deleted automatically; clean them up manually if you want to free the PVCs.
 
 ### When an AIMProfileCache is deleted
 
@@ -203,13 +228,13 @@ spec:
 ### Direct `AIMArtifact` (kserve downloader, XET disabled)
 
 ```yaml
-apiVersion: aim.eai.amd.com/v1alpha1
+apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMArtifact
 metadata:
   name: kserve-smollm2-135m
   namespace: ml-team
 spec:
-  modelDownloadImage: kserve/storage-initializer:v0.16.0
+  modelDownloadImage: kserve/storage-initializer:v0.20.0
   env:
     - name: HF_HUB_DISABLE_XET
       value: "1"
@@ -238,14 +263,16 @@ Controlled by the `AIM_DOWNLOADER_PROTOCOL` environment variable — a comma-sep
 
 Overrides apply at three layers (highest precedence first):
 
-1. **Per-artifact** via `AIMArtifact.spec.env`.
-2. **Per-namespace** via `AIMRuntimeConfig.spec.env`.
-3. **Cluster-wide** via `AIMClusterRuntimeConfig.spec.env`.
+1. **Per-artifact** via `AIMArtifact.spec.env`. An AIMService or AIMProfile sets it through `spec.caching.env`.
+2. **Per-namespace** via `AIMRuntimeConfig.spec.caching.env`.
+3. **Cluster-wide** via `AIMClusterRuntimeConfig.spec.caching.env`.
+
+The runtime config `spec.env` doesn't reach download Jobs. See [Download Job env](runtime-config.md#download-job-env) for the full order.
 
 #### Example: override per artifact
 
 ```yaml
-apiVersion: aim.eai.amd.com/v1alpha1
+apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMArtifact
 metadata:
   name: my-model
@@ -259,14 +286,15 @@ spec:
 #### Example: cluster-wide default
 
 ```yaml
-apiVersion: aim.eai.amd.com/v1alpha1
+apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMClusterRuntimeConfig
 metadata:
   name: default
 spec:
-  env:
-    - name: AIM_DOWNLOADER_PROTOCOL
-      value: "XET,XET,HTTP"
+  caching:
+    env:
+      - name: AIM_DOWNLOADER_PROTOCOL
+        value: "XET,XET,HTTP"
 ```
 
 ### Observing download status
@@ -305,6 +333,44 @@ After each download, AIM Engine performs a two-stage verification:
 
 Set `AIM_KEEP_METADATA_ON_FAILURE` to preserve the metadata cache on failure for debugging. See [Environment Variables](../reference/environment-variables.md).
 
+## Download Job resources
+
+By default, the container of the model download Job has these CPU and memory values:
+
+| | CPU | Memory |
+|---|---|---|
+| Requests | `500m` | `1Gi` |
+| Limits | none | none |
+
+The default has no CPU limit, because a CPU limit throttles the download also when the node has free CPU.
+
+The default has no memory limit, because the page cache of the downloaded files counts toward any memory limit of the container, including one that a namespace `LimitRange` fills in. When the download is faster than the storage writes the data, as can happen on network filesystems such as NFS, the page cache can fill the limit and the container is `OOMKilled`. If a memory limit is needed, size it for your storage, or have the cluster administrator tune the node's writeback settings (`vm.dirty_bytes` and `vm.dirty_background_bytes`).
+
+A namespace `LimitRange` with a default limit (`default.cpu` or `default.memory`, or the `max` value when the default is not set) adds that limit to the container. Kubernetes has no value that means "no limit" and overrides this default. When the default limit is lower than the request (`500m` CPU or `1Gi` memory), the API server refuses the Pod, and the download Job shows the refusal in its events (`kubectl describe job`).
+
+To change the values, set `spec.artifact.downloadJobResources` in an `AIMClusterRuntimeConfig` or a namespace `AIMRuntimeConfig`. The value replaces the default as a whole, and the value of a namespace runtime config replaces the value of the cluster runtime config as a whole. With the Helm chart, set it in `clusterRuntimeConfig.spec`.
+
+```yaml
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMClusterRuntimeConfig
+metadata:
+  name: default
+spec:
+  artifact:
+    downloadJobResources:
+      requests:
+        cpu: "1"
+        memory: 2Gi
+```
+
+A namespace `LimitRange` adds its default for each request or limit that the container does not set, and the API server refuses the Pod when such a default limit is lower than a request. For example, with `requests.cpu: "1"` and no CPU limit, a `LimitRange` with a default CPU limit of `500m` makes the API server refuse the Pod. With `requests.memory: 2Gi`, a default memory limit below `2Gi` does the same. To give the download more than the default limit of the `LimitRange`, set the limit in `downloadJobResources`, or raise the default. The `max` values of a `LimitRange` and a `ResourceQuota` in the namespace also apply to these values.
+
+Some namespaces refuse Pods that set no limit: a `ResourceQuota` on `limits.cpu` or `limits.memory`, or a `LimitRange` with `maxLimitRequestRatio` or a `type: Pod` `max`, when no `LimitRange` default fills in the limit. Policy engines such as Kyverno or Gatekeeper can also require limits; their refusal shows the webhook name in the Job events. In such a namespace, set `limits` in `downloadJobResources`, with the page cache caveat above in mind.
+
+An empty value (`downloadJobResources: {}`) sets no resources. The namespace `LimitRange`, if there is one, then decides.
+
+A download Job keeps the resources that it was created with. To give new values to a Job that has not completed, delete the Job, and AIM Engine creates it again. The size check and adapter Jobs do not use these values.
+
 ## Troubleshooting
 
 ### Service stuck at `ProfileCacheReady=False / CachesNotReady`
@@ -313,15 +379,18 @@ One or more artifacts are still downloading or have failed. Drill down:
 
 ```bash
 kubectl get aimprofilecache -l aim.eai.amd.com/service.name=<service-name> -n <namespace>
-kubectl get aimartifact -l aim.eai.amd.com/profile-cache.name=<cache-name> -n <namespace>
-kubectl get aimartifact <name> -o jsonpath='{.status.download}' | jq
+kubectl get aimprofilecache <cache-name> -n <namespace> -o jsonpath='{.status.artifacts}'
+kubectl get aimartifact <name> -n <namespace> -o jsonpath='{.status.download}' | jq
 ```
+
+The `aim.eai.amd.com/service.name` label is only on caches the service created. A Shared cache it reuses is listed by `kubectl get aimprofilecache -n <namespace>` under its profile.
 
 Common causes:
 
-- Registry authentication missing or invalid → check `spec.env` and any referenced secrets.
+- Registry authentication missing or invalid → check the artifact `spec.env`, the runtime config `spec.caching.env` and any referenced secrets. A credential added after the failure may not reach the artifact; see [A download keeps failing after you add a credential](../admin/troubleshooting.md#a-download-keeps-failing-after-you-add-a-credential).
 - Download size exceeds the artifact's declared `spec.size` → adjust.
 - Network instability → the protocol fallback chain should handle it; check `status.download.protocolSequence`.
+- The download Pod is `OOMKilled`, or the API server refuses it (see the Job events) → see [Download Job resources](#download-job-resources).
 
 ### Storage quota blocks a new artifact
 
@@ -331,7 +400,7 @@ kubectl get aimartifact <name> -o jsonpath='{.status.conditions[?(@.type=="Ready
 
 A reason of `StorageQuotaExceeded` means no evictable artifacts could free enough space. Free space by deleting unused artifacts, raising the quota, or lowering retention priorities so existing artifacts become evictable.
 
-### Cache stuck `NotAvailable / ProfileNotFound`
+### Cache stuck `Failed / ReferenceNotFound`
 
 The profile the cache references has been deleted. If the service is also gone, delete the cache manually; otherwise check why the profile isn't reconciling.
 
@@ -340,6 +409,5 @@ The profile the cache references has been deleted. If the service is also gone, 
 - [Profiles](profiles.md) — Self-contained runtime configurations (v1alpha2)
 - [Services](services.md) — How `AIMService` triggers caching
 - [Deploying Services](../guides/deploying-services.md) — Service-level caching configuration
-- [Service Templates (v1alpha1)](../legacy/service-templates.md) — Legacy `AIMTemplateCache` flow
 - [Runtime Configuration](runtime-config.md) — Cluster-wide downloader defaults
 - [Storage Configuration](../admin/storage-configuration.md) — Storage classes, quotas, PVC sizing

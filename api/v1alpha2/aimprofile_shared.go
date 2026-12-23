@@ -25,6 +25,7 @@ package v1alpha2
 import (
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
@@ -227,11 +228,41 @@ type AIMProfileSpecCommon struct {
 	// +optional
 	Resources *corev1.ResourceRequirements `json:"resources,omitempty"`
 
+	// MinHostMemory is the minimum host RAM per replica, excluding /dev/shm,
+	// e.g. 256Gi. It raises the memory request and limit AIM Engine generates.
+	// Explicit memory in spec.resources or AIMService spec.resources wins.
+	//
+	// Image discovery populates it from the source profile's
+	// metadata.min_host_memory_gi. It is set when a model needs more host
+	// memory than its accelerator count suggests, for example because it
+	// offloads weights to host memory. The generated limit adds the /dev/shm
+	// size, because /dev/shm usage counts against the container memory limit.
+	// +optional
+	// +kubebuilder:validation:XValidation:rule="!quantity(string(self)).isLessThan(quantity('1Mi'))",message="minHostMemory must be at least 1Mi; write it with a unit, e.g. 256Gi"
+	MinHostMemory *resource.Quantity `json:"minHostMemory,omitempty"`
+
 	// Image is the deployment container image. Required.
 	// For purpose-built profiles: the full AIM image.
 	// For custom weight profiles: the base image (e.g., aim-base:0.8.5).
 	// +kubebuilder:validation:MinLength=1
 	Image string `json:"image"`
+
+	// BaseImageRef is the clean AIM runtime image to use when a derivation or
+	// service overlay replaces this deployable profile's modelSources. Image
+	// discovery populates it from AIM_BASE_IMAGE_REF. User-authored profiles
+	// should set it explicitly when they are intended to seed weight-replacing
+	// copies. The copy deploys this image from the RuntimeConfig's
+	// baseImageRegistry, or from the source image's registry and org when that
+	// is unset. Its tag is kept exactly, except that a -rcN, -prN-rcN, or
+	// -preview tag of the MAJOR.MINOR aim-base scheme becomes its MAJOR.MINOR
+	// rolling tag.
+	//
+	// Base profiles may omit this field because their Image already names the
+	// runtime. Deployable profiles may also omit it when they will never seed a
+	// weight-replacing copy.
+	// +optional
+	// +kubebuilder:validation:MinLength=1
+	BaseImageRef string `json:"baseImageRef,omitempty"`
 
 	// ModelSources specifies model artifact sources for this profile.
 	// Populated during discovery or set by user.
@@ -281,8 +312,10 @@ type AIMProfileCachingConfig struct {
 	// +kubebuilder:default=false
 	Enabled bool `json:"enabled,omitempty"`
 
-	// Env specifies environment variables for model download during caching.
-	// If not set, falls back to the profile's ContainerEnv.
+	// Env specifies environment variables for the model download Jobs of this
+	// profile's caches, not for the inference container. The AIMService
+	// spec.caching.env and the model source env win over it, and it wins over
+	// the runtime config spec.caching.env.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -358,19 +391,27 @@ type AIMProfileStatus struct {
 	// +optional
 	Version string `json:"version,omitempty"`
 
-	// BaseImage is the AIM_BASE_IMAGE_REF the inspector extracted from the
-	// source image when this profile was materialised by AIMModel discovery.
-	// Used by derivation flows (AIMService overlays, AIMProfileSet) to rebase
-	// the deployment image onto the source's base when overriding model
-	// sources, so private mirrors stay self-contained. Empty for
-	// user-authored profiles.
+	// BaseImage is the canonical runtime lineage: spec.baseImageRef when set,
+	// otherwise the AIM_BASE_IMAGE_REF that AIMModel discovery extracted from
+	// the source image, as recorded. Derivations that replace model sources
+	// deploy it as described on spec.baseImageRef. Empty when neither is
+	// known; weight-replacing derivations from deployable profiles then defer
+	// rather than guessing a runtime image.
 	// +optional
 	BaseImage string `json:"baseImage,omitempty"`
 
-	// MatchingNodes is the count of cluster nodes matching both the accelerator
-	// model label and status.resources requests. Zero means NotAvailable.
+	// MatchingNodes is the count of cluster nodes that can serve the profile:
+	// nodes matching the accelerator labels and status.resources requests, and
+	// nodes whose AMD GPU DRA devices match the profile. Zero means
+	// NotAvailable. See matchingNodesByAllocation for the split.
 	// +optional
 	MatchingNodes int32 `json:"matchingNodes"`
+
+	// MatchingNodesByAllocation counts the nodes matching a GPU profile by how
+	// they present their GPUs: as device-plugin resources, or through the AMD
+	// GPU DRA driver. Unset for profiles without a GPU requirement.
+	// +optional
+	MatchingNodesByAllocation *AIMProfileMatchingNodes `json:"matchingNodesByAllocation,omitempty"`
 
 	// HardwareSummary is a human-readable string describing the hardware requirements.
 	// Format: "{count} x {model}" for GPU (e.g., "1 x MI300X") or "CPU" for CPU-only.
@@ -416,6 +457,18 @@ type AIMProfileStatus struct {
 	Conditions []metav1.Condition `json:"conditions,omitempty"`
 }
 
+// AIMProfileMatchingNodes counts the nodes matching a GPU profile by how they
+// present their GPUs.
+type AIMProfileMatchingNodes struct {
+	// DevicePlugin is the number of matching nodes that advertise their GPUs as
+	// device-plugin resources, such as amd.com/gpu.
+	DevicePlugin int32 `json:"devicePlugin"`
+
+	// DRA is the number of matching nodes whose GPUs are published by the AMD
+	// GPU DRA driver in gpu.amd.com ResourceSlices.
+	DRA int32 `json:"dra"`
+}
+
 func (s *AIMProfileStatus) GetConditions() []metav1.Condition {
 	return s.Conditions
 }
@@ -454,6 +507,16 @@ const (
 	// condition, so it is informational; construction failures separately feed
 	// component health and do gate the aggregated Ready status.
 	AIMProfileConditionRuntimeProjected = "RuntimeProjected"
+
+	// AIMProfileConditionLLMInferenceServiceConfigProjected reflects the KServe
+	// LLMInferenceServiceConfig projected next to each ServingRuntime of the
+	// same name when the operator runs with LLMInferenceService support: True
+	// while it is projected, False when it cannot be rendered (for example, the
+	// profile has no model source with a URI scheme) or KServe rejects the
+	// apply (reason ApplyFailed, retried). Informational: it does not gate the
+	// aggregated Ready status, and a failure leaves the ServingRuntime
+	// projection untouched.
+	AIMProfileConditionLLMInferenceServiceConfigProjected = "LLMInferenceServiceConfigProjected"
 )
 
 // Profile condition reasons.
@@ -484,4 +547,12 @@ const (
 	// AIMProfileReasonRuntimeProjectionFailed indicates the profile passed the
 	// projection gates but its runtime configuration could not be rendered.
 	AIMProfileReasonRuntimeProjectionFailed = "RuntimeProjectionFailed"
+
+	// AIMProfileReasonLLMInferenceServiceConfigProjected indicates the
+	// profile's LLMInferenceServiceConfig is projected.
+	AIMProfileReasonLLMInferenceServiceConfigProjected = "LLMInferenceServiceConfigProjected"
+
+	// AIMProfileReasonLLMInferenceServiceConfigProjectionFailed indicates the
+	// profile's LLMInferenceServiceConfig could not be rendered.
+	AIMProfileReasonLLMInferenceServiceConfigProjectionFailed = "LLMInferenceServiceConfigProjectionFailed"
 )

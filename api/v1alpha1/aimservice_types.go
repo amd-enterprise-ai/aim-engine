@@ -31,15 +31,6 @@ import (
 )
 
 const (
-	// AIMServiceTemplateIndexKey is the field index key used by controller-runtime for
-	// indexing AIMService resources by their template reference (.spec.template.name).
-	// This enables efficient lookups of services that reference a specific template.
-	AIMServiceTemplateIndexKey = ".spec.templateRef"
-
-	// AIMServiceResolvedTemplateIndexKey is the field index key for resolved template name
-	// Indexes by .status.resolvedTemplate.name for finding services using a specific template
-	AIMServiceResolvedTemplateIndexKey = ".status.resolvedTemplate.name"
-
 	// AIMServiceProfileIndexKey is the field index key for indexing AIMService resources
 	// by their profile reference (.spec.profile.name).
 	AIMServiceProfileIndexKey = ".spec.profileRef"
@@ -222,6 +213,56 @@ const (
 	CachingModeNever AIMCachingMode = "Never"
 )
 
+// AIMServingAPI selects the KServe API that serves an AIMService.
+// +kubebuilder:validation:Enum=InferenceService;LLMInferenceService
+type AIMServingAPI string
+
+const (
+	// ServingAPIInferenceService serves the service through a KServe
+	// InferenceService that references the profile's projected ServingRuntime.
+	ServingAPIInferenceService AIMServingAPI = "InferenceService"
+
+	// ServingAPILLMInferenceService serves the service through a KServe
+	// LLMInferenceService that references the profile's projected
+	// LLMInferenceServiceConfig.
+	ServingAPILLMInferenceService AIMServingAPI = "LLMInferenceService"
+)
+
+// AIMServiceLLMInferenceServiceConfig configures the KServe
+// LLMInferenceService that serves an AIMService.
+type AIMServiceLLMInferenceServiceConfig struct {
+	// BaseRefs lists additional KServe LLMInferenceServiceConfigs to merge into
+	// the LLMInferenceService after the resolved profile's projected config.
+	// Later entries override earlier ones, and they may override any profile
+	// field. Fields set on the AIMService or its runtime config (replicas,
+	// spec.resources, env, tolerations, security contexts, caching, pull
+	// secrets, service account, priority class, CA trust) still take
+	// precedence. Each name resolves in the service namespace first, then in the
+	// KServe namespace, as KServe resolves baseRefs. Names under the reserved
+	// aim- prefix are rejected. A config that sets spec.router, spec.replicas,
+	// spec.scaling, spec.prefill, spec.worker, or spec.model.lora conflicts with
+	// AIM Engine's routing, autoscaling, workload topology, or adapters and
+	// makes the service ConfigValid=False. Overrides of the profile's engine
+	// image, launch, accelerator count, or node affinity are reported by the
+	// informational ProfileContractIntact condition.
+	// +optional
+	// +listType=map
+	// +listMapKey=name
+	// +kubebuilder:validation:MaxItems=16
+	BaseRefs []AIMLLMInferenceServiceConfigReference `json:"baseRefs,omitempty"`
+}
+
+// AIMLLMInferenceServiceConfigReference names a KServe
+// LLMInferenceServiceConfig.
+type AIMLLMInferenceServiceConfigReference struct {
+	// Name of the LLMInferenceServiceConfig. The aim- prefix is reserved for
+	// configs AIM Engine projects from profiles.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:XValidation:rule="!self.startsWith('aim-')",message="baseRefs names must not use the reserved aim- prefix"
+	Name string `json:"name"`
+}
+
 // AIMServiceCachingConfig controls caching behavior for a service.
 // +kubebuilder:validation:XValidation:rule="self.mode == oldSelf.mode",message="caching mode is immutable after creation"
 type AIMServiceCachingConfig struct {
@@ -240,10 +281,12 @@ type AIMServiceCachingConfig struct {
 
 	// Env supplies credentials for model downloads (for example a HuggingFace
 	// token via secretKeyRef). Unlike the inference container env, these
-	// variables reach only the model-download Job, so download-only secrets are
-	// never injected into the serving container. They are also reachable for
-	// cluster-scoped and overlay profiles, where the profile's own caching.env
-	// does not exist. Merged over the profile's caching.env (service wins).
+	// variables reach only the model download Jobs, so download-only secrets
+	// are never injected into the serving container. Merged over the
+	// AIMProfile caching.env (service wins); with spec.profileOverrides the
+	// AIMProfile is the seed profile. A
+	// cluster-scoped profile has no caching.env, so this is its only
+	// per-service download env.
 	// +optional
 	// +listType=map
 	// +listMapKey=name
@@ -267,7 +310,7 @@ type AIMServiceTemplateConfig struct {
 
 // AIMServiceModel specifies which model to deploy. Exactly one field must be set.
 // +kubebuilder:validation:XValidation:rule="(has(self.name) ? 1 : 0) + (has(self.image) ? 1 : 0) + (has(self.custom) ? 1 : 0) == 1",message="exactly one of name, image, or custom must be specified"
-// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="model selection is immutable after creation"
+// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.model can't be edited in place; to change the model, remove spec.model and set spec.profile in the same update"
 type AIMServiceModel struct {
 	// Name references an existing AIMModel or AIMClusterModel by metadata.name.
 	// The controller looks for a namespace-scoped AIMModel first, then falls back to cluster-scoped AIMClusterModel.
@@ -278,7 +321,7 @@ type AIMServiceModel struct {
 	// Image specifies a container image URI directly.
 	// The controller searches for an existing model with this image, or creates one if none exists.
 	// Auto-created models are namespace-scoped and can be reused by other services.
-	// Example: `ghcr.io/silogen/llama-3-8b:v1.2.0`
+	// Example: `docker.io/amdenterpriseai/llama-3-8b:v1.2.0`
 	// +optional
 	Image *string `json:"image,omitempty"`
 
@@ -295,7 +338,7 @@ type AIMServiceModel struct {
 type AIMServiceModelCustom struct {
 	// BaseImage is the container image URI for the AIM base image.
 	// This will be used as the image for the auto-created AIMModel.
-	// Example: `ghcr.io/silogen/aim-base:0.7.0`
+	// Example: `docker.io/amdenterpriseai/aim-base:0.7.0`
 	// +required
 	BaseImage string `json:"baseImage"`
 
@@ -457,7 +500,9 @@ type AIMServiceSpec struct {
 	// Model specifies which model to deploy using one of the available reference methods.
 	// Use `name` to reference an existing AIMModel/AIMClusterModel by name, or use `image`
 	// to specify a container image URI directly (which will auto-create a model if needed).
-	// Required for v1alpha1 (template path), not permitted for v1alpha2 (profile path).
+	// Required for v1alpha1 (template path). Model can't be edited in place; on v1alpha2,
+	// change it by removing Model and setting `spec.profile` in one update, then add Model
+	// back in a later update. `spec.profile.name` takes precedence over Model when both are set.
 	// +optional
 	Model *AIMServiceModel `json:"model,omitempty"`
 
@@ -477,6 +522,21 @@ type AIMServiceSpec struct {
 	// Only valid when Profile is set.
 	// +optional
 	ProfileOverrides *AIMServiceProfileOverrides `json:"profileOverrides,omitempty"`
+
+	// ServingAPI selects the KServe API that serves this service:
+	// InferenceService (the default) or LLMInferenceService. Immutable after
+	// creation. LLMInferenceService requires spec.profile and an operator
+	// running with LLMInferenceService support, which needs the KServe
+	// LLMInferenceService CRDs.
+	// +optional
+	// +kubebuilder:default=InferenceService
+	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="spec.servingAPI is immutable after creation"
+	ServingAPI AIMServingAPI `json:"servingAPI,omitempty"`
+
+	// LLMInferenceService configures the KServe LLMInferenceService that serves
+	// the service. Only valid with spec.servingAPI=LLMInferenceService.
+	// +optional
+	LLMInferenceService *AIMServiceLLMInferenceServiceConfig `json:"llmInferenceService,omitempty"`
 
 	// AdapterMode is the immutable adapter contract for the service, mapped
 	// directly to the AIM_ADAPTER_MODE container env. static (default) freezes
@@ -592,6 +652,12 @@ type AIMServiceStatus struct {
 	// +kubebuilder:validation:Enum=template;profile
 	ReconcilerPipeline string `json:"reconcilerPipeline,omitempty"`
 
+	// ServingAPI is the KServe API that serves this service, as selected by
+	// spec.servingAPI.
+	// +optional
+	// +kubebuilder:validation:Enum=InferenceService;LLMInferenceService
+	ServingAPI AIMServingAPI `json:"servingAPI,omitempty"`
+
 	// Conditions represent the latest observations of template state.
 	// +listType=map
 	// +listMapKey=type
@@ -622,6 +688,14 @@ type AIMServiceStatus struct {
 	// Set when the service uses a profile-based reconciliation path (v1alpha2).
 	// +optional
 	ResolvedProfile *AIMResolvedReference `json:"resolvedProfile,omitempty"`
+
+	// AcceleratorAllocation is the allocation mode decided for the service:
+	// DRA or DevicePlugin. Its inference pods use the mode once its
+	// InferenceService has rolled out with it; while no node has the mode, or
+	// during the rollout, pods of the previous mode can still run. Unset for
+	// services whose profile needs no GPUs.
+	// +optional
+	AcceleratorAllocation AcceleratorAllocationMode `json:"acceleratorAllocation,omitempty"`
 
 	// Cache captures cache-related status for this service.
 	// +optional
@@ -738,12 +812,17 @@ func (s *AIMServiceStatus) SetObservedGeneration(generation int64) {
 func (s *AIMServiceStatus) SetStatus(status string) {
 	// Map framework statuses to AIMService-specific statuses.
 	// AIMService uses: Pending, Starting, Running, Failed, Degraded
-	// Framework uses: Pending, Progressing, Ready, Failed, Degraded
+	// Framework uses: Pending, Progressing, Ready, Failed, Degraded, NotAvailable
+	// The status enum rejects any other value, and the API server then drops
+	// the whole status update, conditions included.
 	switch constants.AIMStatus(status) {
 	case constants.AIMStatusProgressing:
 		s.Status = constants.AIMStatusStarting
 	case constants.AIMStatusReady:
 		s.Status = constants.AIMStatusRunning
+	case constants.AIMStatusNotAvailable:
+		// No node can run the service yet; it starts once one appears.
+		s.Status = constants.AIMStatusPending
 	default:
 		s.Status = constants.AIMStatus(status)
 	}
@@ -769,6 +848,31 @@ const (
 	// it (fixing the collector or gateway policy, alerting) is the cluster
 	// administrator's call.
 	AIMServiceConditionActivationMetricAvailable = "ActivationMetricAvailable"
+
+	// AIMServiceConditionProfileContractIntact reports whether
+	// spec.llmInferenceService.baseRefs leave the resolved profile's contract
+	// in place: its engine image and launch, its accelerator count, and its
+	// node affinity. False lists the overriding fields, including ones the
+	// profile's launch makes ineffective (spec.parallelism,
+	// spec.kvCacheOffloading). Overrides are allowed and are the user's
+	// responsibility, so the condition is informational only and never
+	// participates in the Ready rollup. Present only when baseRefs are set.
+	AIMServiceConditionProfileContractIntact = "ProfileContractIntact"
+
+	// AIMServiceConditionPodMetricsForwarded reports user metrics in
+	// spec.autoScaling.metrics that set query without metricNames. The
+	// metrics collector sidecar forwards only metricNames, so the triggers of
+	// those metrics receive no data. It is informational only and never
+	// participates in the Ready rollup. Present only while such a metric
+	// exists, with status False.
+	AIMServiceConditionPodMetricsForwarded = "PodMetricsForwarded"
+
+	// AIMServiceConditionHostMemoryFloorMet reports a memory limit in
+	// spec.resources below what the resolved profile's spec.minHostMemory
+	// needs, including /dev/shm. Overrides are allowed, so the condition is
+	// informational only and never participates in the Ready rollup. Present
+	// only while the limit is below the floor, with status False.
+	AIMServiceConditionHostMemoryFloorMet = "HostMemoryFloorMet"
 )
 
 // Condition reasons for AIMService
@@ -802,6 +906,19 @@ const (
 	AIMServiceReasonCreatingRuntime = "CreatingRuntime"
 	AIMServiceReasonRuntimeReady    = "RuntimeReady"
 	AIMServiceReasonRuntimeScaling  = "RuntimeScaling"
+	// AIMServiceReasonPodCreationFailed indicates that the predictor
+	// Deployment cannot create a Pod because the API server or an admission
+	// policy refuses it (for example a LimitRange or ResourceQuota violation),
+	// or that the ResourceClaim of a DRA pod cannot be created.
+	AIMServiceReasonPodCreationFailed = "PodCreationFailed"
+
+	// AIMServiceReasonRolloutInProgress indicates the predictor is rolling out a
+	// new revision that is not ready yet while the previous revision serves.
+	AIMServiceReasonRolloutInProgress = "RolloutInProgress"
+	// AIMServiceReasonRolloutStalled indicates the new predictor revision
+	// cannot progress (crash loop or exceeded progress deadline) while the
+	// previous revision serves.
+	AIMServiceReasonRolloutStalled = "RolloutStalled"
 	// AIMServiceReasonScaledToZero indicates the deployment is idled to zero
 	// replicas by KEDA under scale-to-zero. Healthy state, not a failure.
 	AIMServiceReasonScaledToZero = "ScaledToZero"
@@ -821,6 +938,30 @@ const (
 	// manages replicas when a ScaledObject with at least one trigger exists, so
 	// the declared bounds are never enforced. Drives ConfigValid=False.
 	AIMServiceReasonAutoscalingRequiresMetrics = "AutoscalingRequiresMetrics"
+	// AIMServiceReasonOpenTelemetryCollectorUnavailable indicates the service
+	// scales on pod metrics but the cluster does not serve the
+	// opentelemetry.io/v1beta1 OpenTelemetryCollector API, so no metrics
+	// collector sidecar can feed the scaler. Drives ConfigValid=False.
+	AIMServiceReasonOpenTelemetryCollectorUnavailable = "OpenTelemetryCollectorUnavailable"
+	// AIMServiceReasonOpenTelemetryCollectorHandoverStuck indicates the
+	// predictor's OpenTelemetryCollector has stayed terminating for longer than
+	// the OpenTelemetry Operator normally takes to finalize it, so AIM Engine
+	// cannot create the collector that injects the metrics sidecar into new
+	// predictor pods.
+	AIMServiceReasonOpenTelemetryCollectorHandoverStuck = "OpenTelemetryCollectorHandoverStuck"
+	// AIMServiceReasonOpenTelemetryCollectorPending indicates AIM Engine
+	// holds back the serving workload until the OpenTelemetryCollector that
+	// injects the metrics sidecar exists, so the first pods get the sidecar.
+	AIMServiceReasonOpenTelemetryCollectorPending = "OpenTelemetryCollectorPending"
+	// AIMServiceReasonQueryMetricsNotListed indicates a user metric sets query
+	// without metricNames, so the collector sidecar forwards none of the
+	// metrics that the query reads (PodMetricsForwarded=False).
+	AIMServiceReasonQueryMetricsNotListed = "QueryMetricsNotListed"
+	// AIMServiceReasonAcceleratorAllocationUnsupported indicates an
+	// acceleratorAllocation.mode the service sets but cannot use, such as DRA
+	// on a service served as an LLMInferenceService, with a non-AMD GPU
+	// profile, or with amd.com/gpu in spec.resources.
+	AIMServiceReasonAcceleratorAllocationUnsupported = "AcceleratorAllocationUnsupported"
 
 	// Scale-from-zero activation signal (ActivationMetricAvailable).
 	// AIMServiceReasonActivationMetricAvailable indicates the HPA reports the
@@ -836,6 +977,37 @@ const (
 	// grace period, so the service may not wake after scaling to zero.
 	AIMServiceReasonActivationMetricUnavailable = "ActivationMetricUnavailable"
 
+	// Profile contract signal (ProfileContractIntact).
+	// AIMServiceReasonNoProfileOverrides indicates the baseRefs leave the
+	// profile's engine launch, accelerator count, and node affinity alone.
+	AIMServiceReasonNoProfileOverrides = "NoProfileOverrides"
+	// AIMServiceReasonProfileContractOverridden indicates the baseRefs override
+	// part of the profile's contract; the message lists the fields.
+	AIMServiceReasonProfileContractOverridden = "ProfileContractOverridden"
+	// AIMServiceReasonMemoryLimitBelowFloor indicates spec.resources sets a
+	// memory limit below the resolved profile's host memory floor.
+	AIMServiceReasonMemoryLimitBelowFloor = "MemoryLimitBelowFloor"
+
+	// AIMServiceReasonServingAPIUnsupported indicates the requested
+	// spec.servingAPI cannot serve the service: its CRDs are not installed, or
+	// the operator runs with LLMInferenceService support disabled.
+	// Drives ConfigValid=False.
+	AIMServiceReasonServingAPIUnsupported = "ServingAPIUnsupported"
+
+	// AIMServiceReasonServingAPISupported indicates AIM Engine can serve the
+	// service through the requested spec.servingAPI.
+	AIMServiceReasonServingAPISupported = "ServingAPISupported"
+
+	// AIMServiceReasonLLMInferenceServiceTLSEnabled indicates KServe serves
+	// LLMInferenceServices over TLS (enableLLMInferenceServiceTLS), which AIM
+	// images do not support. Drives ConfigValid=False.
+	AIMServiceReasonLLMInferenceServiceTLSEnabled = "LLMInferenceServiceTLSEnabled"
+
+	// AIMServiceReasonOpenTelemetryCollectorAvailable indicates the cluster
+	// serves the OpenTelemetryCollector kind an autoscaled
+	// LLMInferenceService-served service needs.
+	AIMServiceReasonOpenTelemetryCollectorAvailable = "OpenTelemetryCollectorAvailable"
+
 	// Routing
 	AIMServiceReasonPathTemplateInvalid = "PathTemplateInvalid"
 
@@ -845,6 +1017,13 @@ const (
 	AIMServiceReasonProfileResolved          = "ProfileResolved"
 	AIMServiceReasonBaseProfile              = "BaseProfile"
 	AIMServiceReasonProfileSelectorAmbiguous = "ProfileSelectorAmbiguous"
+	// AIMServiceReasonModelHasNoProfiles indicates the AIMModel or
+	// AIMClusterModel the service resolves through produces no AIMProfiles.
+	AIMServiceReasonModelHasNoProfiles = "ModelHasNoProfiles"
+	// AIMServiceReasonNoNodesForAllocation indicates that the profile has
+	// matching nodes, but none for the service's accelerator allocation mode.
+	// With spec.resources, the nodes that fit the service's resources count.
+	AIMServiceReasonNoNodesForAllocation = "NoNodesForAllocation"
 	// AIMServiceReasonProfileRebound is emitted (Normal severity) when the
 	// resolver picks a different profile than the one currently recorded
 	// in status.resolvedProfile. Carries the previous and new profile
@@ -862,6 +1041,7 @@ const (
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:deprecatedversion:warning="aim.eai.amd.com/v1alpha1 AIMService is deprecated; use aim.eai.amd.com/v1alpha2 (spec.profile) instead. The v1alpha1 model/template fields may be removed in a future release."
+// +kubebuilder:unservedversion
 // +kubebuilder:resource:shortName=aimsvc,categories=aim;all
 // +kubebuilder:printcolumn:name="Status",type=string,JSONPath=`.status.status`
 // +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.resolvedModel.name`
@@ -875,6 +1055,8 @@ const (
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.profileOverrides) || !has(self.spec.profileOverrides.acceleratorPartitioningMode) || size(self.spec.profileOverrides.acceleratorPartitioningMode) == 0 || has(self.spec.profileOverrides.acceleratorCount)",message="acceleratorCount must be specified together with any acceleratorPartitioningMode override; partition mode changes the per-unit interpretation of acceleratorCount"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.adapters) || self.spec.adapters.all(a, self.spec.adapters.exists_one(b, b.kind == a.kind && b.name == a.name))",message="spec.adapters entries must have unique (kind, name) pairs"
 // +kubebuilder:validation:XValidation:rule="self.spec.adapterMode == 'dynamic' || (has(self.spec.adapters) == has(oldSelf.spec.adapters) && (!has(self.spec.adapters) || self.spec.adapters == oldSelf.spec.adapters))",message="spec.adapters is immutable unless spec.adapterMode is dynamic"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.servingAPI) || self.spec.servingAPI != 'LLMInferenceService' || (oldSelf.hasValue() && has(oldSelf.value().spec.servingAPI) && oldSelf.value().spec.servingAPI == 'LLMInferenceService')",message="spec.servingAPI=LLMInferenceService is not supported on v1alpha1; use aim.eai.amd.com/v1alpha2",optionalOldSelf=true
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.llmInferenceService) || (oldSelf.hasValue() && has(oldSelf.value().spec.llmInferenceService))",message="spec.llmInferenceService is not supported on v1alpha1; use aim.eai.amd.com/v1alpha2",optionalOldSelf=true
 // Note: KServe uses {name}-{namespace} format which must not exceed 63 characters.
 // This constraint is validated at runtime since CEL cannot access metadata.namespace.
 //
@@ -926,6 +1108,11 @@ func (spec *AIMServiceSpec) GetCachingMode() AIMCachingMode {
 	}
 }
 
-func init() {
-	SchemeBuilder.Register(&AIMService{}, &AIMServiceList{})
+// GetServingAPI returns the requested serving API, treating an unset value as
+// InferenceService.
+func (spec *AIMServiceSpec) GetServingAPI() AIMServingAPI {
+	if spec.ServingAPI == "" {
+		return ServingAPIInferenceService
+	}
+	return spec.ServingAPI
 }

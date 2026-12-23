@@ -1,3 +1,8 @@
+# Hooks run at commit only, unless they set their own stages. A hook without
+# stages would otherwise run at every installed hook type, including pre-push,
+# which branch-name-check needs.
+default_stages: [pre-commit]
+
 repos:
 - repo: local
   hooks:
@@ -35,6 +40,16 @@ repos:
     language: system
     pass_filenames: false
     files: ^go\.(mod|sum)$
+
+  # Reports critical vulnerabilities and never blocks the commit; verbose shows
+  # the report although the hook passes.
+  - id: scan-dependencies
+    name: Scan dependencies for critical vulnerabilities
+    entry: mise exec -- make scan-deps SCAN_CALL_ANALYSIS=
+    language: system
+    pass_filenames: false
+    verbose: true
+    files: (^|/)(go\.(mod|sum)|requirements[^/]*\.txt)$
 
   - id: sync-detector-images
     name: Sync accelerator-detector image refs from values.yaml

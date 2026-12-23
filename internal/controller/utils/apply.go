@@ -31,13 +31,17 @@ import (
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/record"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/apiutil"
 
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 )
@@ -88,6 +92,93 @@ func ApplyDesiredStateWithForceFailFast(
 	owner client.Object,
 ) error {
 	return applyDesiredState(ctx, k8sClient, fieldOwner, scheme, desired, owner, true, true)
+}
+
+// applyAs force-applies the objects of each field manager as an ordered,
+// fail-fast batch without owner references. See PlanResult.ApplyAs.
+func applyAs(ctx context.Context, k8sClient client.Client, scheme *runtime.Scheme, desired []FieldManagerApply) error {
+	var managers []string
+	byManager := map[string][]client.Object{}
+	for _, item := range desired {
+		if _, ok := byManager[item.FieldManager]; !ok {
+			managers = append(managers, item.FieldManager)
+		}
+		byManager[item.FieldManager] = append(byManager[item.FieldManager], item.Object)
+	}
+	for _, manager := range managers {
+		if err := applyDesiredState(ctx, k8sClient, manager, scheme, byManager[manager], nil, true, true); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ReleaseFieldManager gives up the fields fieldManager owns through
+// Server-Side Apply on each object, by applying the object's identity alone
+// under fieldManager. The API server then removes the fields no other manager
+// owns. objects must carry their current managed fields, as after an apply;
+// objects without an Apply entry of fieldManager are skipped. The UID makes
+// the release fail instead of creating an object that was deleted meanwhile.
+func ReleaseFieldManager(
+	ctx context.Context,
+	k8sClient client.Client,
+	scheme *runtime.Scheme,
+	fieldManager string,
+	objects []client.Object,
+) error {
+	for _, obj := range objects {
+		if !appliedBy(obj, fieldManager) {
+			continue
+		}
+		gvk, err := apiutil.GVKForObject(obj, scheme)
+		if err != nil {
+			return fmt.Errorf("failed to get GVK: %w", err)
+		}
+		release := &unstructured.Unstructured{}
+		release.SetGroupVersionKind(gvk)
+		release.SetNamespace(obj.GetNamespace())
+		release.SetName(obj.GetName())
+		release.SetUID(obj.GetUID())
+		if err := k8sClient.Apply(ctx, client.ApplyConfigurationFromUnstructured(release), client.FieldOwner(fieldManager)); err != nil {
+			return fmt.Errorf("failed to release the fields of %s on %s %s/%s: %w",
+				fieldManager, gvk.Kind, obj.GetNamespace(), obj.GetName(), err)
+		}
+	}
+	return nil
+}
+
+func appliedBy(obj client.Object, fieldManager string) bool {
+	for _, entry := range obj.GetManagedFields() {
+		if entry.Manager == fieldManager && entry.Operation == metav1.ManagedFieldsOperationApply {
+			return true
+		}
+	}
+	return false
+}
+
+// ApplyFieldsState force-applies each partial object under
+// "<fieldOwner>-<FieldManagerSuffix>", without owner references, and records
+// each successful apply's event. See PlanResult.ApplyFields.
+func ApplyFieldsState(
+	ctx context.Context,
+	k8sClient client.Client,
+	recorder record.EventRecorder,
+	fieldOwner string,
+	scheme *runtime.Scheme,
+	desired []FieldApply,
+) error {
+	var applyErrs []error
+	for _, fa := range desired {
+		manager := fieldOwner + "-" + fa.FieldManagerSuffix
+		if err := applyDesiredState(ctx, k8sClient, manager, scheme, []client.Object{fa.Object}, nil, true, false); err != nil {
+			applyErrs = append(applyErrs, err)
+			continue
+		}
+		if fa.Event != nil && recorder != nil {
+			recorder.Event(fa.Event.Target, corev1.EventTypeNormal, fa.Event.Reason, fa.Event.Message)
+		}
+	}
+	return errors.Join(applyErrs...)
 }
 
 // CreateDesiredState creates owned objects atomically and never updates an
@@ -212,7 +303,7 @@ func applyDesiredState(
 		if err := k8sClient.Patch(
 			ctx,
 			obj,
-			client.Apply,
+			client.Apply, //nolint:staticcheck // SA1019: typed client.Object SSA stays on Patch until ApplyConfiguration builders exist.
 			patchOpts...,
 		); err != nil {
 			applyErr := fmt.Errorf("failed to apply %s %s/%s: %w", gvk.Kind, key.Namespace, key.Name, err)
@@ -332,17 +423,66 @@ func setOwnerReference(owner, obj client.Object, _ *runtime.Scheme) error {
 	return nil
 }
 
-// canonicalOwnerGVK keeps bridge ownership on the production root even while
-// legacy reconciliation code still supplies a v1alpha1 view of the same object.
+// canonicalOwnerGVK rewrites a v1alpha1 owner reference to v1alpha2 for
+// AIMService, AIMModel, AIMClusterModel, AIMArtifact, AIMRuntimeConfig,
+// AIMClusterRuntimeConfig and AIMClusterModelSource. Other kinds and groups
+// are left unchanged.
 func canonicalOwnerGVK(ownerGVK schema.GroupVersionKind) schema.GroupVersionKind {
 	if ownerGVK.Group != "aim.eai.amd.com" || ownerGVK.Version != "v1alpha1" {
 		return ownerGVK
 	}
 	switch ownerGVK.Kind {
-	case "AIMService", "AIMModel", "AIMClusterModel":
+	case "AIMService", "AIMModel", "AIMClusterModel",
+		"AIMArtifact", "AIMRuntimeConfig", "AIMClusterRuntimeConfig", "AIMClusterModelSource":
 		ownerGVK.Version = "v1alpha2"
 	}
 	return ownerGVK
+}
+
+// RewriteV1alpha1OwnerReference patches the owner reference on child whose UID
+// is ownerUID, when that reference is aim.eai.amd.com/v1alpha1 and its kind is
+// one canonicalOwnerGVK rewrites. The reference's APIVersion becomes the
+// version canonicalOwnerGVK returns. Controller, blockOwnerDeletion, and every
+// other reference are left unchanged. It does not call the API when nothing
+// needs rewriting. A child deleted since it was read has nothing left to
+// rewrite, so NotFound returns nil.
+//
+// Remove this in the release that deletes the v1alpha1 entries.
+func RewriteV1alpha1OwnerReference(ctx context.Context, c client.Client, child client.Object, ownerUID types.UID) error {
+	current := child.GetOwnerReferences()
+	rewritten := append([]metav1.OwnerReference(nil), current...)
+	changed := false
+	for i := range rewritten {
+		if rewritten[i].UID != ownerUID {
+			continue
+		}
+		gv, err := schema.ParseGroupVersion(rewritten[i].APIVersion)
+		if err != nil {
+			continue
+		}
+		canonical := canonicalOwnerGVK(gv.WithKind(rewritten[i].Kind))
+		apiVersion := canonical.GroupVersion().String()
+		if apiVersion == rewritten[i].APIVersion {
+			continue
+		}
+		rewritten[i].APIVersion = apiVersion
+		changed = true
+	}
+	if !changed {
+		return nil
+	}
+
+	base := child.DeepCopyObject().(client.Object)
+	child.SetOwnerReferences(rewritten)
+	patch := client.MergeFromWithOptions(base, client.MergeFromWithOptimisticLock{})
+	if err := c.Patch(ctx, child, patch); err != nil {
+		child.SetOwnerReferences(current)
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("rewrite v1alpha1 owner reference on %s: %w", client.ObjectKeyFromObject(child), err)
+	}
+	return nil
 }
 
 // sortObjects returns objects sorted by GVK, namespace, name for determinism
@@ -393,11 +533,23 @@ func PropagateLabelsForResult(parent client.Object, planResult *PlanResult, conf
 		}
 		PropagateLabels(parent, obj, config)
 	}
+	for _, item := range planResult.toApplyAs {
+		if _, skip := planResult.labelPropagationSkips[item.Object]; skip {
+			continue
+		}
+		PropagateLabels(parent, item.Object, config)
+	}
 	for _, obj := range planResult.toApplyWithForce {
 		if _, skip := planResult.labelPropagationSkips[obj]; skip {
 			continue
 		}
 		PropagateLabels(parent, obj, config)
+	}
+	for _, item := range planResult.toApplyWithForceBestEffort {
+		if _, skip := planResult.labelPropagationSkips[item.obj]; skip {
+			continue
+		}
+		PropagateLabels(parent, item.obj, config)
 	}
 }
 
@@ -414,8 +566,14 @@ func ApplyControllerLabelsToResult(planResult *PlanResult, labels map[string]str
 	for _, obj := range planResult.toApplyWithoutOwnerRef {
 		applyControllerLabels(obj, labels)
 	}
+	for _, item := range planResult.toApplyAs {
+		applyControllerLabels(item.Object, labels)
+	}
 	for _, obj := range planResult.toApplyWithForce {
 		applyControllerLabels(obj, labels)
+	}
+	for _, item := range planResult.toApplyWithForceBestEffort {
+		applyControllerLabels(item.obj, labels)
 	}
 }
 

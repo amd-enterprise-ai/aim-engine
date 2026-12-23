@@ -46,7 +46,8 @@ const (
 
 // Label keys for AIM resources
 const (
-	// LabelTemplate is the label key for the template name
+	// LabelTemplate is the template-name label that earlier releases set on
+	// InferenceServices created from a service template.
 	LabelTemplate = AimLabelDomain + "/template"
 	// LabelProfile is the label key for the profile name (v1alpha2 path)
 	LabelProfile = AimLabelDomain + "/profile"
@@ -60,8 +61,6 @@ const (
 	LabelPrecision = AimLabelDomain + "/precision"
 	// LabelCacheType indicates the type of cache (temp or persistent)
 	LabelCacheType = AimLabelDomain + "/cache-type"
-	// LabelTemplateCacheName is the label key for the template cache name (used on artifacts)
-	LabelTemplateCacheName = AimLabelDomain + "/template-cache.name"
 	// LabelProfileCacheName is the label key for the profile cache name (used on artifacts)
 	LabelProfileCacheName = AimLabelDomain + "/profile-cache.name"
 
@@ -156,7 +155,7 @@ const (
 
 // Shared condition reasons used across multiple resource types
 const (
-	// Image-related reasons (used by AIMModel, AIMService, AIMServiceTemplate)
+	// Image-related reasons (used by AIMModel, AIMService)
 	ReasonImagePullAuthFailure = "ImagePullAuthFailure"
 	ReasonImageNotFound        = "ImageNotFound"
 	ReasonImagePullBackOff     = "ImagePullBackOff"
@@ -297,6 +296,9 @@ const (
 	// DefaultGPUResourceName is retained for legacy v1alpha1 and profiles that
 	// predate acceleratorVendor. Empty vendor continues to mean AMD.
 	DefaultGPUResourceName = AMDGPUResourceName
+	// AMDGPUDRADriverName is the driver name of the AMD GPU DRA driver, which
+	// publishes the GPUs of DRA nodes in ResourceSlices.
+	AMDGPUDRADriverName = "gpu.amd.com"
 	// DefaultCPURequestPerGPU is the default host CPU request for each GPU.
 	DefaultCPURequestPerGPU int64 = 4
 	// DefaultMemoryRequestGiPerGPU is the default host memory request, in GiB,
@@ -392,6 +394,11 @@ const (
 	// endpoint written into ScaledObject trigger metadata. Format host:port.
 	EnvAIMKEDAOTelScalerAddress = "AIM_KEDA_OTEL_SCALER_ADDRESS"
 
+	// EnvAIMKEDAOTelReceiverEndpoint overrides the keda-otel-add-on OTLP
+	// receiver endpoint that the metric collector sidecars AIM Engine creates
+	// export to. Format host:port.
+	EnvAIMKEDAOTelReceiverEndpoint = "AIM_KEDA_OTEL_RECEIVER_ENDPOINT"
+
 	// EnvAIMCooldownSecondsPerGiMemory tunes the per-GiB multiplier used
 	// to derive scale-to-zero cooldownPeriod from the predictor's memory
 	// request. Set to 0 to disable the memory contribution.
@@ -404,8 +411,8 @@ const (
 	//     upstream cluster httproute/<ns>/<name>/rule/N; the collector labels
 	//     the series by HTTPRoute.
 	//   - GatewayActivationScopeDeployment: legacy kgateway names the cluster
-	//     kube_<ns>_<svc>_<port>; the collector labels the series by the
-	//     predictor Deployment.
+	//     kube_<ns>_<svc>_<port>; the collector copies <svc>, the HTTPRoute's
+	//     backend Service, into the series' "deployment" label.
 	//   - GatewayActivationScopeCustom: every scale-to-zero service must resolve
 	//     an activationMetricQueryTemplate from its service or RuntimeConfig.
 	//   - GatewayActivationScopeNone: gateway activation is disabled; services
@@ -422,6 +429,11 @@ const (
 	// `opentelemetryCollector.metricScalerEndpoint` so warm and activation
 	// triggers share a single scaler instance.
 	DefaultKEDAOTelScalerAddress = "keda-otel-scaler.keda.svc:4318"
+
+	// DefaultKEDAOTelReceiverEndpoint is the in-cluster OTLP gRPC endpoint of
+	// the keda-otel-add-on receiver. Matches the KServe inferenceservice-config
+	// `opentelemetryCollector.metricReceiverEndpoint` default.
+	DefaultKEDAOTelReceiverEndpoint = "keda-otel-scaler.keda.svc:4317"
 
 	// DefaultCooldownSecondsPerGiMemory is the seconds-per-GiB multiplier
 	// in the cooldown heuristic
@@ -456,7 +468,8 @@ const (
 	GatewayActivationScopeHTTPRoute = "httproute"
 
 	// GatewayActivationScopeDeployment scopes the gateway activation trigger by
-	// the predictor Deployment (legacy kgateway cluster naming).
+	// the HTTPRoute's backend Service, carried in the "deployment" label (legacy
+	// kgateway cluster naming).
 	GatewayActivationScopeDeployment = "deployment"
 
 	// GatewayActivationScopeCustom requires a service or RuntimeConfig-provided
@@ -499,24 +512,14 @@ const (
 	// This is useful for testing or debugging purposes.
 	AnnotationReconciliationPaused = AimLabelDomain + "/reconciliation-paused"
 
-	// AnnotationDeploymentImageRef records the container image to deploy for a
-	// given AIM(Cluster)ServiceTemplate copy. Stamped by the AIMModel controller
-	// onto fine-tuned template copies at build time so each copy carries the
-	// exact image it inherited from its specific source owner — which may differ
-	// from sibling copies when matched templates span owners with different base
-	// images (e.g. aim-base vs aim-epyc-base) or different versions
-	// (versionPolicy=any). When present, AIMService prefers this annotation
-	// over the resolved AIMModel's spec.image.
-	AnnotationDeploymentImageRef = AimLabelDomain + "/deployment-image-ref"
-
 	// AnnotationPrefixClusterAuth is the key prefix for auth annotations (e.g.
 	// cluster-auth/allowed-group) propagated from an AIMService to its InferenceService.
 	AnnotationPrefixClusterAuth = "cluster-auth/"
 
 	// AnnotationModelId records the model id the user intends to serve, stamped
-	// on every InferenceService the controller creates from the resolved profile/
-	// template. It equals the name the runtime serves under (vLLM
-	// --served-model-name, exposed at /v1/models).
+	// on every InferenceService the controller creates from the resolved profile.
+	// It equals the name the runtime serves under (vLLM --served-model-name,
+	// exposed at /v1/models).
 	AnnotationModelId = AimLabelDomain + "/model-id"
 
 	// AnnotationRuntimeProfile records the profile (AIMClusterProfile or namespace
@@ -575,24 +578,6 @@ const (
 	// siblings represent the current profile and cache state.
 	AnnotationRuntimeProjectionContentHash = AimLabelDomain + "/runtime-projection-content-hash"
 
-	// AnnotationReconcilerPipeline forces an AIMService onto a specific
-	// reconciliation pipeline, bypassing the default spec-shape dispatch.
-	// Recognised values are ReconcilerPipelineTemplate (v1alpha1 template
-	// pipeline) and ReconcilerPipelineProfile (v1alpha2 profile pipeline).
-	// Unknown values and the absence of the annotation both fall through
-	// to spec-shape dispatch. Used as an escape hatch for users that want
-	// the v1alpha2 model→profile resolver shortcut on a service whose spec
-	// shape would otherwise route to the v1alpha1 pipeline, and vice versa.
-	AnnotationReconcilerPipeline = AimLabelDomain + "/reconciler-pipeline"
-
-	// ReconcilerPipelineTemplate is the AnnotationReconcilerPipeline value
-	// that forces the v1alpha1 template-based pipeline.
-	ReconcilerPipelineTemplate = "template"
-
-	// ReconcilerPipelineProfile is the AnnotationReconcilerPipeline value
-	// that forces the v1alpha2 profile-based pipeline.
-	ReconcilerPipelineProfile = "profile"
-
 	// AnnotationMigrationPreserveInferenceServiceGeneration pins the legacy
 	// inline InferenceService during a no-rollout template-to-profile migration.
 	// The profile pipeline honors it only when its decimal value equals the
@@ -637,12 +622,24 @@ const (
 	AnnotationForceRebind = AimLabelDomain + "/force-rebind"
 )
 
-// Template-related constants
+// InferenceService naming
 const (
-	// TemplateNameMaxLength is the maximum length for template names (Kubernetes name limit)
-	TemplateNameMaxLength = 63
-	// DerivedTemplateSuffix is the suffix used for derived templates
-	DerivedTemplateSuffix = "-ovr-"
 	// PredictorServiceSuffix is the suffix added to InferenceService names for predictor services
 	PredictorServiceSuffix = "-predictor"
 )
+
+// FieldManagerRuntimeProjection is the Server-Side Apply field manager of the
+// lazily materialized namespace ServingRuntime, its ConfigMap and its
+// LLMInferenceServiceConfig. The runtime projection controller applies them
+// under it, and so does the AIMService controller when it creates a missing
+// one, so the projection's next apply removes what it no longer sets.
+const FieldManagerRuntimeProjection = "aim-runtime-projection-controller"
+
+// FieldManagerSuffixAdapterDisk names the dedicated Server-Side Apply field
+// manager (see PlanResult.ApplyFields) with which an adapter-enabled AIMService
+// adds spec.adapterDisk to its base model AIMArtifact.
+const FieldManagerSuffixAdapterDisk = "adapter-disk"
+
+// ReasonAdapterDiskRequested is the Normal event reason recorded on a base model
+// AIMArtifact when an adapter-enabled AIMService adds spec.adapterDisk to it.
+const ReasonAdapterDiskRequested = "AdapterDiskRequested"

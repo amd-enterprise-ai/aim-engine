@@ -25,14 +25,20 @@ package aimservice
 import (
 	"context"
 	"errors"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 
 	"github.com/go-logr/logr"
 	kservev1alpha1 "github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	servingv1beta1 "github.com/kserve/kserve/pkg/apis/serving/v1beta1"
+	appsv1 "k8s.io/api/apps/v1"
 	autoscalingv2 "k8s.io/api/autoscaling/v2"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -48,11 +54,12 @@ import (
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
+	"github.com/amd-enterprise-ai/aim-engine/internal/aimadapter"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
 	v1alpha1service "github.com/amd-enterprise-ai/aim-engine/internal/v1alpha1/aimservice"
-	v1alpha1utils "github.com/amd-enterprise-ai/aim-engine/internal/v1alpha1/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/aimprofile"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/profilecache"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/serving"
 )
 
@@ -73,13 +80,13 @@ func TestDecorateStatus_RetiresTemplateMigrationSignal(t *testing.T) {
 	cm := controllerutils.NewConditionManager([]metav1.Condition{{
 		Type:   controllerutils.ConditionTypeMigrationRequired,
 		Status: metav1.ConditionTrue,
-		Reason: controllerutils.ReasonTemplateAPIDeprecated,
+		Reason: "TemplateAPIDeprecated",
 	}})
 	(&ProfileServiceReconciler{}).DecorateStatus(
 		&aimv1alpha1.AIMServiceStatus{},
 		cm,
 		ServiceObservation{ServiceFetchResult: ServiceFetchResult{
-			service: &aimv1alpha1.AIMService{Spec: aimv1alpha1.AIMServiceSpec{
+			service: &aimv1alpha2.AIMService{Spec: aimv1alpha1.AIMServiceSpec{
 				Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
 			}},
 		}},
@@ -186,12 +193,12 @@ func TestGenerateProfileCacheName_NoTruncationCollision(t *testing.T) {
 
 func TestComposeState_NoProfile(t *testing.T) {
 	r := &ProfileServiceReconciler{}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 	}
 	fetch := ServiceFetchResult{service: service}
 	obs := r.ComposeState(context.Background(),
-		controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service},
+		controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
 		fetch,
 	)
 
@@ -208,7 +215,7 @@ func TestComposeState_NoProfile(t *testing.T) {
 
 func TestComposeState_NamespaceProfileResolved(t *testing.T) {
 	r := &ProfileServiceReconciler{}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 	}
 	profile := &aimv1alpha2.AIMProfile{
@@ -223,7 +230,7 @@ func TestComposeState_NamespaceProfileResolved(t *testing.T) {
 		profile: controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: profile},
 	}
 	obs := r.ComposeState(context.Background(),
-		controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service},
+		controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
 		fetch,
 	)
 
@@ -245,7 +252,7 @@ func TestComposeState_NamespaceProfileResolved(t *testing.T) {
 // wedging the service permanently rather than transiently.
 func TestComposeState_OverlayValidatesAgainstDesiredNotObserved(t *testing.T) {
 	r := &ProfileServiceReconciler{}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			ProfileOverrides: &aimv1alpha1.AIMServiceProfileOverrides{
@@ -284,7 +291,7 @@ func TestComposeState_OverlayValidatesAgainstDesiredNotObserved(t *testing.T) {
 		overlayProfile: controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: staleOverlay},
 	}
 	obs := r.ComposeState(context.Background(),
-		controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service},
+		controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
 		fetch,
 	)
 
@@ -307,7 +314,7 @@ func TestComposeState_OverlayValidatesAgainstDesiredNotObserved(t *testing.T) {
 
 func TestComposeState_OverlayStatusRequiresCurrentGeneration(t *testing.T) {
 	r := &ProfileServiceReconciler{}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			ProfileOverrides: &aimv1alpha1.AIMServiceProfileOverrides{
@@ -336,7 +343,7 @@ func TestComposeState_OverlayStatusRequiresCurrentGeneration(t *testing.T) {
 	compose := func() ServiceObservation {
 		return r.ComposeState(
 			context.Background(),
-			controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service},
+			controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
 			ServiceFetchResult{
 				service:        service,
 				profile:        controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: profile},
@@ -360,7 +367,7 @@ func TestComposeState_OverlayStatusRequiresCurrentGeneration(t *testing.T) {
 func TestComposeState_AdapterCapabilityUsesEffectiveProfile(t *testing.T) {
 	t.Run("feature-silent profile is rejected", func(t *testing.T) {
 		r := &ProfileServiceReconciler{}
-		service := &aimv1alpha1.AIMService{
+		service := &aimv1alpha2.AIMService{
 			ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 			Spec: aimv1alpha1.AIMServiceSpec{
 				Profile:     &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -377,7 +384,7 @@ func TestComposeState_AdapterCapabilityUsesEffectiveProfile(t *testing.T) {
 
 		obs := r.ComposeState(
 			context.Background(),
-			controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service},
+			controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
 			ServiceFetchResult{
 				service: service,
 				profile: controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: profile},
@@ -394,7 +401,7 @@ func TestComposeState_AdapterCapabilityUsesEffectiveProfile(t *testing.T) {
 
 	t.Run("explicit feature override is accepted", func(t *testing.T) {
 		r := &ProfileServiceReconciler{}
-		service := &aimv1alpha1.AIMService{
+		service := &aimv1alpha2.AIMService{
 			ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 			Spec: aimv1alpha1.AIMServiceSpec{
 				Profile:     &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -414,7 +421,7 @@ func TestComposeState_AdapterCapabilityUsesEffectiveProfile(t *testing.T) {
 
 		obs := r.ComposeState(
 			context.Background(),
-			controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service},
+			controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
 			ServiceFetchResult{
 				service: service,
 				profile: controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: profile},
@@ -435,7 +442,7 @@ func TestComposeState_AdapterCapabilityUsesEffectiveProfile(t *testing.T) {
 
 func TestComposeState_ClusterProfileFallback(t *testing.T) {
 	r := &ProfileServiceReconciler{}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 	}
 	clusterProfile := &aimv1alpha2.AIMClusterProfile{
@@ -450,7 +457,7 @@ func TestComposeState_ClusterProfileFallback(t *testing.T) {
 		clusterProfile: controllerutils.FetchResult[*aimv1alpha2.AIMClusterProfile]{Value: clusterProfile},
 	}
 	obs := r.ComposeState(context.Background(),
-		controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service},
+		controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
 		fetch,
 	)
 	if obs.profileScope != aimv1alpha1.AIMResolutionScopeCluster {
@@ -462,7 +469,7 @@ func TestComposeState_ClusterProfileFallback(t *testing.T) {
 }
 
 func TestPlanResources_MaterializesProfileRuntimeBeforeInferenceService(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      testServiceName,
 			Namespace: "ns",
@@ -496,7 +503,7 @@ func TestPlanResources_MaterializesProfileRuntimeBeforeInferenceService(t *testi
 		}, name)
 	}
 	reconciler := &ProfileServiceReconciler{}
-	reconcileCtx := controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service}
+	reconcileCtx := controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service}
 
 	first := reconciler.ComposeState(
 		context.Background(),
@@ -570,14 +577,13 @@ func TestPlanResources_MaterializesProfileRuntimeBeforeInferenceService(t *testi
 }
 
 func TestPlanResources_MigrationHandoffPreservesLegacyInferenceServiceAtPinnedGeneration(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:       testServiceName,
 			Namespace:  "ns",
 			UID:        "service-uid",
 			Generation: 7,
 			Annotations: map[string]string{
-				constants.AnnotationReconcilerPipeline:                          constants.ReconcilerPipelineProfile,
 				constants.AnnotationMigrationPreserveInferenceServiceGeneration: "7",
 				constants.AnnotationMigrationPreserveInferenceServiceUID:        "legacy-isvc-uid",
 			},
@@ -603,7 +609,10 @@ func TestPlanResources_MigrationHandoffPreservesLegacyInferenceServiceAtPinnedGe
 	if err != nil {
 		t.Fatalf("generate InferenceService name: %v", err)
 	}
-	legacyConfigMapName := v1alpha1utils.ServiceCustomProfileConfigMapName(service.Name)
+	legacyConfigMapName, err := legacyProfileConfigMapName(service.Name)
+	if err != nil {
+		t.Fatalf("legacy profile ConfigMap name: %v", err)
+	}
 	legacyISVC := currentReadyInferenceService(service.Namespace, legacyConfigMapName)
 	legacyISVC.Name = isvcName
 	legacyISVC.UID = "legacy-isvc-uid"
@@ -634,7 +643,7 @@ func TestPlanResources_MigrationHandoffPreservesLegacyInferenceServiceAtPinnedGe
 		}, name)
 	}
 	reconciler := &ProfileServiceReconciler{}
-	reconcileCtx := controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service}
+	reconcileCtx := controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service}
 	first := reconciler.ComposeState(
 		context.Background(),
 		reconcileCtx,
@@ -682,23 +691,23 @@ func TestPlanResources_MigrationHandoffPreservesLegacyInferenceServiceAtPinnedGe
 func TestPlanResources_ActiveMigrationPinFailsClosed(t *testing.T) {
 	tests := []struct {
 		name string
-		edit func(*aimv1alpha1.AIMService, *controllerutils.FetchResult[*servingv1beta1.InferenceService])
+		edit func(*aimv1alpha2.AIMService, *controllerutils.FetchResult[*servingv1beta1.InferenceService])
 	}{
 		{
 			name: "missing UID pin",
-			edit: func(service *aimv1alpha1.AIMService, _ *controllerutils.FetchResult[*servingv1beta1.InferenceService]) {
+			edit: func(service *aimv1alpha2.AIMService, _ *controllerutils.FetchResult[*servingv1beta1.InferenceService]) {
 				delete(service.Annotations, constants.AnnotationMigrationPreserveInferenceServiceUID)
 			},
 		},
 		{
 			name: "wrong UID pin",
-			edit: func(service *aimv1alpha1.AIMService, _ *controllerutils.FetchResult[*servingv1beta1.InferenceService]) {
+			edit: func(service *aimv1alpha2.AIMService, _ *controllerutils.FetchResult[*servingv1beta1.InferenceService]) {
 				service.Annotations[constants.AnnotationMigrationPreserveInferenceServiceUID] = "other-isvc-uid"
 			},
 		},
 		{
 			name: "missing InferenceService",
-			edit: func(_ *aimv1alpha1.AIMService, inferenceService *controllerutils.FetchResult[*servingv1beta1.InferenceService]) {
+			edit: func(_ *aimv1alpha2.AIMService, inferenceService *controllerutils.FetchResult[*servingv1beta1.InferenceService]) {
 				inferenceService.Value = nil
 				inferenceService.Error = apierrors.NewNotFound(
 					schema.GroupResource{Group: "serving.kserve.io", Resource: "inferenceservices"},
@@ -708,20 +717,20 @@ func TestPlanResources_ActiveMigrationPinFailsClosed(t *testing.T) {
 		},
 		{
 			name: "terminating InferenceService",
-			edit: func(_ *aimv1alpha1.AIMService, inferenceService *controllerutils.FetchResult[*servingv1beta1.InferenceService]) {
+			edit: func(_ *aimv1alpha2.AIMService, inferenceService *controllerutils.FetchResult[*servingv1beta1.InferenceService]) {
 				deletionTimestamp := metav1.Now()
 				inferenceService.Value.DeletionTimestamp = &deletionTimestamp
 			},
 		},
 		{
 			name: "missing template label",
-			edit: func(_ *aimv1alpha1.AIMService, inferenceService *controllerutils.FetchResult[*servingv1beta1.InferenceService]) {
+			edit: func(_ *aimv1alpha2.AIMService, inferenceService *controllerutils.FetchResult[*servingv1beta1.InferenceService]) {
 				delete(inferenceService.Value.Labels, constants.LabelTemplate)
 			},
 		},
 		{
 			name: "profile label present",
-			edit: func(_ *aimv1alpha1.AIMService, inferenceService *controllerutils.FetchResult[*servingv1beta1.InferenceService]) {
+			edit: func(_ *aimv1alpha2.AIMService, inferenceService *controllerutils.FetchResult[*servingv1beta1.InferenceService]) {
 				inferenceService.Value.Labels[constants.LabelProfile] = testClusterProfileName
 			},
 		},
@@ -729,7 +738,7 @@ func TestPlanResources_ActiveMigrationPinFailsClosed(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			service := &aimv1alpha1.AIMService{
+			service := &aimv1alpha2.AIMService{
 				ObjectMeta: metav1.ObjectMeta{
 					Name:       testServiceName,
 					Namespace:  "ns",
@@ -768,7 +777,7 @@ func TestPlanResources_ActiveMigrationPinFailsClosed(t *testing.T) {
 			test.edit(service, &inferenceService)
 
 			reconciler := &ProfileServiceReconciler{}
-			reconcileCtx := controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service}
+			reconcileCtx := controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service}
 			obs := reconciler.ComposeState(context.Background(), reconcileCtx, ServiceFetchResult{
 				service:          service,
 				clusterProfile:   controllerutils.FetchResult[*aimv1alpha2.AIMClusterProfile]{Value: clusterProfile},
@@ -791,7 +800,7 @@ func TestPlanResources_ActiveMigrationPinFailsClosed(t *testing.T) {
 
 func assertInitialProfileRuntimePlan(
 	t *testing.T,
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	clusterProfile *aimv1alpha2.AIMClusterProfile,
 	plan *controllerutils.PlanResult,
 ) (*kservev1alpha1.ServingRuntime, *corev1.ConfigMap) {
@@ -805,7 +814,7 @@ func assertInitialProfileRuntimePlan(
 
 	var runtime *kservev1alpha1.ServingRuntime
 	var configMap *corev1.ConfigMap
-	for _, obj := range plan.GetToApplyWithoutOwnerRef() {
+	for _, obj := range projectionApplies(t, plan.GetToApplyAs()) {
 		switch typed := obj.(type) {
 		case *kservev1alpha1.ServingRuntime:
 			runtime = typed
@@ -856,8 +865,8 @@ func assertSharedProjectionMetadata(
 func assertStaleProfileRuntimePlan(
 	t *testing.T,
 	reconciler *ProfileServiceReconciler,
-	reconcileCtx controllerutils.ReconcileContext[*aimv1alpha1.AIMService],
-	service *aimv1alpha1.AIMService,
+	reconcileCtx controllerutils.ReconcileContext[*aimv1alpha2.AIMService],
+	service *aimv1alpha2.AIMService,
 	stale ServiceObservation,
 ) {
 	t.Helper()
@@ -888,15 +897,30 @@ func assertStaleProfileRuntimePlan(
 	if !planAppliesType[*gatewayapiv1.HTTPRoute](stalePlan.GetToApply()) {
 		t.Fatal("stale runtime projection must defer only the InferenceService, not independent HTTPRoute planning")
 	}
-	if got := len(stalePlan.GetToApplyWithoutOwnerRef()); got != 0 {
+	if got := len(stalePlan.GetToApplyWithoutOwnerRef()) + len(stalePlan.GetToApplyAs()); got != 0 {
 		t.Fatalf("AIMService must leave stale existing projection repair to its projection controller, got %d applies", got)
 	}
+}
+
+// projectionApplies returns the objects planned under the runtime projection's
+// field manager, and fails for objects planned under another one.
+func projectionApplies(t *testing.T, applies []controllerutils.FieldManagerApply) []client.Object {
+	t.Helper()
+	objects := make([]client.Object, 0, len(applies))
+	for _, apply := range applies {
+		if apply.FieldManager != constants.FieldManagerRuntimeProjection {
+			t.Errorf("%T %s applied under field manager %q, want %q", apply.Object, apply.Object.GetName(),
+				apply.FieldManager, constants.FieldManagerRuntimeProjection)
+		}
+		objects = append(objects, apply.Object)
+	}
+	return objects
 }
 
 func assertStaleProfileRuntimeOwnerUID(
 	t *testing.T,
 	reconciler *ProfileServiceReconciler,
-	reconcileCtx controllerutils.ReconcileContext[*aimv1alpha1.AIMService],
+	reconcileCtx controllerutils.ReconcileContext[*aimv1alpha2.AIMService],
 	first ServiceObservation,
 	runtime *kservev1alpha1.ServingRuntime,
 	configMap *corev1.ConfigMap,
@@ -932,8 +956,8 @@ func assertStaleProfileRuntimeOwnerUID(
 func assertStaleProfileRuntimeObservedContent(
 	t *testing.T,
 	reconciler *ProfileServiceReconciler,
-	reconcileCtx controllerutils.ReconcileContext[*aimv1alpha1.AIMService],
-	service *aimv1alpha1.AIMService,
+	reconcileCtx controllerutils.ReconcileContext[*aimv1alpha2.AIMService],
+	service *aimv1alpha2.AIMService,
 	first ServiceObservation,
 	runtime *kservev1alpha1.ServingRuntime,
 	configMap *corev1.ConfigMap,
@@ -1026,6 +1050,10 @@ func TestProfileRuntimeHealth_UnexpectedErrorWinsOverMissingSibling(t *testing.T
 	if len(health.Errors) != 1 || !apierrors.IsForbidden(health.Errors[0]) {
 		t.Fatalf("health errors = %v, want the ConfigMap Forbidden error", health.Errors)
 	}
+	if !strings.Contains(health.Message, "fetch projected profile ConfigMap") ||
+		!strings.Contains(health.Message, "access denied") {
+		t.Fatalf("health message = %q, want it to name the ConfigMap fetch error", health.Message)
+	}
 
 	plan := controllerutils.PlanResult{}
 	if !planProfileRuntimeMaterialization(&plan, obs, logr.Discard()) {
@@ -1038,7 +1066,7 @@ func TestProfileRuntimeHealth_UnexpectedErrorWinsOverMissingSibling(t *testing.T
 
 func TestPipelineRun_MaterializesProfileRuntimeBeforeInferenceService(t *testing.T) {
 	ctx := context.Background()
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      testServiceName,
 			Namespace: "ns",
@@ -1127,8 +1155,346 @@ func TestPipelineRun_MaterializesProfileRuntimeBeforeInferenceService(t *testing
 	assertInferenceServiceRuntime(t, isvc, updatedRuntimeName)
 }
 
+// TestPipelineRun_RuntimeConfigEnvReachesInferenceService pins the env order of
+// the profile pipeline: the operator-owned env wins, then the service
+// spec.env, then the profile containerEnv, then the namespace runtime config,
+// then the cluster runtime config. The env goes on the InferenceService and
+// KServe merges it over the ServingRuntime, so the shared ServingRuntime keeps
+// the profile values.
+func TestPipelineRun_RuntimeConfigEnvReachesInferenceService(t *testing.T) {
+	tests := []struct {
+		name           string
+		directVLLM     bool
+		containerEnv   []corev1.EnvVar
+		engineEnv      map[string]string
+		clusterEnv     []corev1.EnvVar
+		namespaceEnv   []corev1.EnvVar
+		serviceEnv     []corev1.EnvVar
+		wantModelEnv   map[string]string
+		wantRuntimeEnv map[string]string
+	}{
+		{
+			name:         "service, then profile containerEnv, then namespace, then cluster",
+			containerEnv: []corev1.EnvVar{{Name: "HOME", Value: "/profile-home"}},
+			clusterEnv: []corev1.EnvVar{
+				{Name: "HOME", Value: "/cluster"},
+				{Name: "USER", Value: "cluster"},
+				{Name: "LOGNAME", Value: "cluster"},
+				{Name: "TMPDIR", Value: "/cluster"},
+				{Name: constants.EnvAIMProfileID, Value: "custom/other/profile"},
+			},
+			namespaceEnv: []corev1.EnvVar{
+				{Name: "HOME", Value: "/namespace"},
+				{Name: "USER", Value: "namespace"},
+				{Name: "LOGNAME", Value: "namespace"},
+				{Name: "AIM_ENGINE_ARGS", Value: `{"max-model-len":4096}`},
+			},
+			serviceEnv: []corev1.EnvVar{
+				{Name: "HOME", Value: "/service"},
+				{Name: "USER", Value: "service"},
+				{Name: "AIM_ENGINE_ARGS", Value: `{"gpu-memory-utilization":0.8}`},
+			},
+			wantModelEnv: map[string]string{
+				"HOME":            "/service",
+				"USER":            "service",
+				"LOGNAME":         "namespace",
+				"TMPDIR":          "/cluster",
+				"AIM_ENGINE_ARGS": `{"gpu-memory-utilization":0.8,"max-model-len":4096}`,
+			},
+			wantRuntimeEnv: map[string]string{"HOME": "/profile-home"},
+		},
+		{
+			name: "runtime config name that the profile containerEnv sets keeps the profile value",
+			containerEnv: []corev1.EnvVar{
+				{Name: "HOME", Value: "/profile-home"},
+				{Name: "LANG", Value: "C.UTF-8"},
+			},
+			clusterEnv: []corev1.EnvVar{
+				{Name: "LANG", Value: "cluster"},
+				{Name: "USER", Value: "cluster"},
+			},
+			namespaceEnv: []corev1.EnvVar{{Name: "HOME", Value: "/namespace"}},
+			wantModelEnv: map[string]string{"USER": "cluster"},
+			wantRuntimeEnv: map[string]string{
+				"HOME": "/profile-home",
+				"LANG": "C.UTF-8",
+			},
+		},
+		{
+			name: "operator-owned name in service env is left out",
+			serviceEnv: []corev1.EnvVar{
+				{Name: constants.EnvAIMProfileID, Value: "custom/other/profile"},
+				{Name: constants.EnvAIMEngine, Value: "sglang"},
+				// The profile has no modelSources, so the operator doesn't set AIM_MODEL_ID.
+				{Name: constants.EnvAIMModelID, Value: "org/other-model"},
+				{Name: "USER", Value: "service"},
+			},
+			wantModelEnv:   map[string]string{"USER": "service"},
+			wantRuntimeEnv: map[string]string{constants.EnvAIMEngine: "vllm"},
+		},
+		{
+			name: "operator-owned name that the operator leaves unset in runtime config env is left out",
+			// The profile has no modelSources, so the operator sets neither
+			// AIM_MODEL_ID nor AIM_CACHE_PATH.
+			clusterEnv: []corev1.EnvVar{
+				{Name: constants.EnvAIMCachePath, Value: "/cluster-cache"},
+				{Name: "USER", Value: "cluster"},
+			},
+			namespaceEnv: []corev1.EnvVar{{Name: constants.EnvAIMModelID, Value: "org/other-model"}},
+			wantModelEnv: map[string]string{"USER": "cluster"},
+		},
+		{
+			name:       "direct-vLLM engineEnv name in service env is left out",
+			directVLLM: true,
+			engineEnv:  map[string]string{"VLLM_LOGGING_LEVEL": "DEBUG"},
+			serviceEnv: []corev1.EnvVar{
+				{Name: "VLLM_LOGGING_LEVEL", Value: "INFO"},
+				{Name: "HF_HUB_OFFLINE", Value: "1"},
+				{Name: "USER", Value: "service"},
+			},
+			wantModelEnv: map[string]string{"USER": "service"},
+			wantRuntimeEnv: map[string]string{
+				"VLLM_LOGGING_LEVEL": "DEBUG",
+				"HF_HUB_OFFLINE":     "0",
+			},
+		},
+		{
+			name: "AIM_ENGINE_ARGS in the profile containerEnv is merged per key with the runtime configs and service env",
+			containerEnv: []corev1.EnvVar{
+				{Name: "AIM_ENGINE_ARGS", Value: `{"swap-space":4,"block-size":32}`},
+			},
+			clusterEnv: []corev1.EnvVar{
+				{Name: "AIM_ENGINE_ARGS", Value: `{"max-num-seqs":64,"max-model-len":2048,"swap-space":1,"block-size":8}`},
+			},
+			namespaceEnv: []corev1.EnvVar{
+				{Name: "AIM_ENGINE_ARGS", Value: `{"max-model-len":4096,"swap-space":2,"block-size":16}`},
+			},
+			serviceEnv: []corev1.EnvVar{
+				{Name: "AIM_ENGINE_ARGS", Value: `{"block-size":64}`},
+			},
+			wantModelEnv: map[string]string{
+				"AIM_ENGINE_ARGS": `{"block-size":64,"max-model-len":4096,"max-num-seqs":64,"swap-space":4}`,
+			},
+			wantRuntimeEnv: map[string]string{"AIM_ENGINE_ARGS": `{"swap-space":4,"block-size":32}`},
+		},
+		{
+			name: "AIM_ENGINE_ARGS in the profile containerEnv and a runtime config",
+			containerEnv: []corev1.EnvVar{
+				{Name: "AIM_ENGINE_ARGS", Value: `{"max-model-len":8192}`},
+			},
+			namespaceEnv: []corev1.EnvVar{
+				{Name: "AIM_ENGINE_ARGS", Value: `{"max-model-len":4096,"max-num-seqs":64}`},
+			},
+			wantModelEnv: map[string]string{
+				"AIM_ENGINE_ARGS": `{"max-model-len":8192,"max-num-seqs":64}`,
+			},
+			wantRuntimeEnv: map[string]string{"AIM_ENGINE_ARGS": `{"max-model-len":8192}`},
+		},
+		{
+			name: "AIM_ENGINE_ARGS in the profile containerEnv and service env",
+			containerEnv: []corev1.EnvVar{
+				{Name: "AIM_ENGINE_ARGS", Value: `{"max-model-len":8192,"swap-space":4}`},
+			},
+			serviceEnv: []corev1.EnvVar{
+				{Name: "AIM_ENGINE_ARGS", Value: `{"swap-space":8}`},
+			},
+			wantModelEnv: map[string]string{
+				"AIM_ENGINE_ARGS": `{"max-model-len":8192,"swap-space":8}`,
+			},
+			wantRuntimeEnv: map[string]string{"AIM_ENGINE_ARGS": `{"max-model-len":8192,"swap-space":4}`},
+		},
+		{
+			name: "AIM_ENGINE_ARGS only in the profile containerEnv adds nothing",
+			containerEnv: []corev1.EnvVar{
+				{Name: "AIM_ENGINE_ARGS", Value: `{"max-model-len":8192}`},
+			},
+			clusterEnv:     []corev1.EnvVar{{Name: "USER", Value: "cluster"}},
+			wantModelEnv:   map[string]string{"USER": "cluster"},
+			wantRuntimeEnv: map[string]string{"AIM_ENGINE_ARGS": `{"max-model-len":8192}`},
+		},
+		{
+			name:         "no env anywhere leaves the InferenceService without env",
+			wantModelEnv: map[string]string{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			service := &aimv1alpha2.AIMService{
+				ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "service-uid"},
+				Spec: aimv1alpha1.AIMServiceSpec{
+					Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testClusterProfileName},
+				},
+			}
+			service.Spec.Env = tt.serviceEnv
+			profileSpec := sampleProfileSpec()
+			profileSpec.ContainerEnv = tt.containerEnv
+			profileSpec.EngineEnv = tt.engineEnv
+			if tt.directVLLM {
+				profileSpec.AcceleratorVendor = aimv1alpha1.AcceleratorVendorNVIDIA
+			}
+			clusterProfile := &aimv1alpha2.AIMClusterProfile{
+				ObjectMeta: metav1.ObjectMeta{Name: testClusterProfileName, UID: "profile-uid"},
+				Spec:       aimv1alpha2.AIMClusterProfileSpec{AIMProfileSpecCommon: *profileSpec},
+				Status: aimv1alpha2.AIMProfileStatus{
+					Status:     constants.AIMStatusReady,
+					Deployable: true,
+				},
+			}
+			clusterConfig := &aimv1alpha1.AIMClusterRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default"}}
+			clusterConfig.Spec.Env = tt.clusterEnv
+			namespaceConfig := &aimv1alpha1.AIMRuntimeConfig{ObjectMeta: metav1.ObjectMeta{Name: "default", Namespace: "ns"}}
+			namespaceConfig.Spec.Env = tt.namespaceEnv
+
+			c, pipeline := newProfileRuntimePipelineFixture(t, service, clusterProfile)
+			for _, config := range []client.Object{clusterConfig, namespaceConfig} {
+				if err := c.Create(ctx, config); err != nil {
+					t.Fatalf("create %T: %v", config, err)
+				}
+			}
+			serviceKey := client.ObjectKey{Name: testServiceName, Namespace: "ns"}
+			for range 2 {
+				runProfileServicePipelineCycle(t, ctx, pipeline, getProfileServiceForTest(t, ctx, c, serviceKey))
+			}
+
+			isvcName, err := v1alpha1service.GenerateInferenceServiceName(testServiceName, "ns")
+			if err != nil {
+				t.Fatalf("generate InferenceService name: %v", err)
+			}
+			isvc := getObjectForTest(t, ctx, c, client.ObjectKey{Name: isvcName, Namespace: "ns"}, &servingv1beta1.InferenceService{})
+			got := isvc.Spec.Predictor.Model.Env
+			if len(got) != len(tt.wantModelEnv) || !equality.Semantic.DeepEqual(envMap(got), tt.wantModelEnv) {
+				t.Errorf("InferenceService model env = %v, want %v", got, tt.wantModelEnv)
+			}
+
+			runtimeKey := client.ObjectKey{Name: serving.RuntimeName(testClusterProfileName), Namespace: "ns"}
+			servingRuntime := getObjectForTest(t, ctx, c, runtimeKey, &kservev1alpha1.ServingRuntime{})
+			runtimeEnv := envMap(servingRuntime.Spec.Containers[0].Env)
+			for name, want := range tt.wantRuntimeEnv {
+				if runtimeEnv[name] != want {
+					t.Errorf("ServingRuntime %s = %q, want the profile value %q", name, runtimeEnv[name], want)
+				}
+			}
+			for name := range tt.wantModelEnv {
+				if _, fromProfile := tt.wantRuntimeEnv[name]; fromProfile {
+					continue
+				}
+				if _, found := runtimeEnv[name]; found {
+					t.Errorf("ServingRuntime env has %s, want it only on the InferenceService", name)
+				}
+			}
+		})
+	}
+}
+
+// TestRuntimeConfigEnv_KeepsServingRuntimeEntryKServeCannotReplace pins that a
+// service spec.env entry stays off the InferenceService when KServe's
+// field-by-field merge over the ServingRuntime entry would not give the
+// spec.env entry. The ServingRuntime keeps the profile value then, instead of
+// the pod getting an entry with both a value and a valueFrom.
+func TestRuntimeConfigEnv_KeepsServingRuntimeEntryKServeCannotReplace(t *testing.T) {
+	profileSecret := &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "profile-token"},
+		Key:                  "token",
+	}}
+	serviceSecret := &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+		LocalObjectReference: corev1.LocalObjectReference{Name: "service-home"},
+		Key:                  "home",
+	}}
+	tests := []struct {
+		name       string
+		runtimeEnv []corev1.EnvVar
+		configEnv  []corev1.EnvVar
+		serviceEnv []corev1.EnvVar
+	}{
+		{
+			name:       "value over a profile valueFrom",
+			runtimeEnv: []corev1.EnvVar{{Name: "HF_TOKEN", ValueFrom: profileSecret}},
+			serviceEnv: []corev1.EnvVar{{Name: "HF_TOKEN", Value: "hf_service"}},
+		},
+		{
+			name:       "valueFrom over a profile value",
+			runtimeEnv: []corev1.EnvVar{{Name: "HOME", Value: "/profile-home"}},
+			serviceEnv: []corev1.EnvVar{{Name: "HOME", ValueFrom: serviceSecret}},
+		},
+		{
+			name:       "empty value over a profile value",
+			runtimeEnv: []corev1.EnvVar{{Name: "HOME", Value: "/profile-home"}},
+			serviceEnv: []corev1.EnvVar{{Name: "HOME", Value: ""}},
+		},
+		{
+			name:       "AIM_ENGINE_ARGS over a profile valueFrom",
+			runtimeEnv: []corev1.EnvVar{{Name: "AIM_ENGINE_ARGS", ValueFrom: profileSecret}},
+			configEnv:  []corev1.EnvVar{{Name: "AIM_ENGINE_ARGS", Value: `{"max-model-len":4096}`}},
+			serviceEnv: []corev1.EnvVar{{Name: "AIM_ENGINE_ARGS", Value: `{"swap-space":8}`}},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := &aimv1alpha2.AIMService{
+				ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
+			}
+			service.Spec.Env = tt.serviceEnv
+			runtimeConfig := &aimv1alpha1.AIMRuntimeConfigCommon{}
+			runtimeConfig.Env = tt.configEnv
+			servingRuntime := &kservev1alpha1.ServingRuntime{}
+			servingRuntime.Spec.Containers = []corev1.Container{{Name: constants.ContainerKServe, Env: tt.runtimeEnv}}
+
+			if got := runtimeConfigEnv(service, runtimeConfig, sampleProfileSpec(), servingRuntime); len(got) != 0 {
+				t.Errorf("runtimeConfigEnv = %v, want no env", got)
+			}
+		})
+	}
+}
+
+// TestRuntimeConfigEnvDoesNotChangeOverlayOrCache pins that the runtime config
+// env and the service spec.env are not inputs of the overlay profile or of the
+// profile cache. A change to either would give the service a new cache, which
+// downloads the model weights again.
+func TestRuntimeConfigEnvDoesNotChangeOverlayOrCache(t *testing.T) {
+	build := func(env []corev1.EnvVar) (*aimv1alpha2.AIMProfile, *aimv1alpha2.AIMProfileCache) {
+		service := &aimv1alpha2.AIMService{
+			ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "service-uid"},
+			Spec: aimv1alpha1.AIMServiceSpec{
+				Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
+				ProfileOverrides: &aimv1alpha1.AIMServiceProfileOverrides{
+					ContainerEnv: []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}},
+				},
+				Caching: &aimv1alpha1.AIMServiceCachingConfig{Mode: aimv1alpha1.CachingModeDedicated},
+			},
+		}
+		service.Spec.Env = env
+		runtimeConfig := &aimv1alpha1.AIMRuntimeConfigCommon{}
+		runtimeConfig.Env = env
+		obs := ServiceObservation{
+			ServiceFetchResult: ServiceFetchResult{
+				service:             service,
+				mergedRuntimeConfig: controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]{Value: runtimeConfig},
+			},
+			resolvedProfileSpec:   profileSpecWithModelSources(),
+			resolvedProfileStatus: &aimv1alpha2.AIMProfileStatus{Status: constants.AIMStatusReady},
+			profileName:           testProfileA,
+			profileScope:          aimv1alpha1.AIMResolutionScopeNamespace,
+		}
+		overlay, _, err := buildServiceOverlayProfile(service, obs)
+		if err != nil {
+			t.Fatalf("buildServiceOverlayProfile: %v", err)
+		}
+		return overlay, planProfileCache(service, obs)
+	}
+
+	overlay, cache := build(nil)
+	overlayWithEnv, cacheWithEnv := build([]corev1.EnvVar{{Name: "USER", Value: "aim"}})
+	if !equality.Semantic.DeepEqual(overlayWithEnv, overlay) {
+		t.Errorf("env changed the overlay profile:\n got %+v\nwant %+v", overlayWithEnv, overlay)
+	}
+	if cache == nil || !equality.Semantic.DeepEqual(cacheWithEnv, cache) {
+		t.Errorf("env changed the profile cache:\n got %+v\nwant %+v", cacheWithEnv, cache)
+	}
+}
+
 type profileRuntimeTestPipeline = controllerutils.Pipeline[
-	*aimv1alpha1.AIMService,
+	*aimv1alpha2.AIMService,
 	*aimv1alpha1.AIMServiceStatus,
 	ServiceFetchResult,
 	ServiceObservation,
@@ -1136,8 +1502,9 @@ type profileRuntimeTestPipeline = controllerutils.Pipeline[
 
 func newProfileRuntimePipelineFixture(
 	t *testing.T,
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	clusterProfile *aimv1alpha2.AIMClusterProfile,
+	extra ...client.Object,
 ) (client.Client, *profileRuntimeTestPipeline) {
 	t.Helper()
 	scheme := runtime.NewScheme()
@@ -1148,6 +1515,7 @@ func newProfileRuntimePipelineFixture(
 		aimv1alpha2.AddToScheme,
 		kservev1alpha1.AddToScheme,
 		servingv1beta1.AddToScheme,
+		resourcev1.AddToScheme,
 		gatewayapiv1.Install,
 	} {
 		if err := addToScheme(scheme); err != nil {
@@ -1157,11 +1525,11 @@ func newProfileRuntimePipelineFixture(
 
 	c := fake.NewClientBuilder().
 		WithScheme(scheme).
-		WithStatusSubresource(&aimv1alpha1.AIMService{}).
-		WithObjects(service, clusterProfile).
+		WithStatusSubresource(&aimv1alpha2.AIMService{}).
+		WithObjects(append([]client.Object{service, clusterProfile}, extra...)...).
 		Build()
 	recorder := record.NewFakeRecorder(20)
-	reconciler := &ProfileServiceReconciler{Scheme: scheme, Recorder: recorder}
+	reconciler := &ProfileServiceReconciler{Scheme: scheme, Recorder: recorder, DRAAPIServed: true}
 	pipeline := &profileRuntimeTestPipeline{
 		Client:         c,
 		StatusClient:   c.Status(),
@@ -1177,7 +1545,7 @@ func runProfileServicePipelineCycle(
 	t *testing.T,
 	ctx context.Context,
 	pipeline *profileRuntimeTestPipeline,
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 ) time.Duration {
 	t.Helper()
 	result, err := pipeline.Run(ctx, service)
@@ -1192,9 +1560,9 @@ func getProfileServiceForTest(
 	ctx context.Context,
 	c client.Client,
 	key client.ObjectKey,
-) *aimv1alpha1.AIMService {
+) *aimv1alpha2.AIMService {
 	t.Helper()
-	return getObjectForTest(t, ctx, c, key, &aimv1alpha1.AIMService{})
+	return getObjectForTest(t, ctx, c, key, &aimv1alpha2.AIMService{})
 }
 
 func getObjectForTest[T client.Object](
@@ -1231,7 +1599,7 @@ func assertInferenceServiceRuntime(
 // framework env). The ServingRuntime carries all of that; the service only
 // references it.
 func TestBuildInferenceServiceFromProfile_ReferencesRuntime(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -1315,7 +1683,7 @@ func TestBuildInferenceServiceFromProfile_ReferencesRuntime(t *testing.T) {
 func TestBuildInferenceServiceFromProfile_ServiceAccountPrecedence(t *testing.T) {
 	profileSpec := sampleProfileSpec()
 	profileSpec.ServiceAccountName = "profile-sa"
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 	}
 	obs := ServiceObservation{
@@ -1337,11 +1705,77 @@ func TestBuildInferenceServiceFromProfile_ServiceAccountPrecedence(t *testing.T)
 	}
 }
 
+func TestBuildInferenceServiceFromProfile_Tolerations(t *testing.T) {
+	gpuTaint := corev1.Toleration{Key: "amd.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}
+	service := &aimv1alpha2.AIMService{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
+	}
+	obs := ServiceObservation{
+		resolvedProfileSpec:   sampleProfileSpec(),
+		resolvedProfileStatus: &aimv1alpha2.AIMProfileStatus{Status: constants.AIMStatusReady},
+		profileName:           testProfileA,
+		isvcName:              "service-isvc",
+	}
+	if got := buildInferenceServiceFromProfile(service, obs).Spec.Predictor.Tolerations; got != nil {
+		t.Fatalf("tolerations without configuration = %v, want none", got)
+	}
+
+	runtimeConfig := &aimv1alpha1.AIMRuntimeConfigCommon{}
+	runtimeConfig.Tolerations = []corev1.Toleration{gpuTaint}
+	obs.mergedRuntimeConfig = controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]{Value: runtimeConfig}
+	got := buildInferenceServiceFromProfile(service, obs).Spec.Predictor.Tolerations
+	if len(got) != 1 || got[0] != gpuTaint {
+		t.Fatalf("tolerations from the runtime config = %v, want [%v]", got, gpuTaint)
+	}
+}
+
+// The container security context goes on the model overlay, which KServe
+// merges into the kserve-container of the referenced ServingRuntime.
+func TestBuildInferenceServiceFromProfile_SecurityContexts(t *testing.T) {
+	configPod := &corev1.PodSecurityContext{RunAsNonRoot: ptr.To(true), SupplementalGroups: []int64{44, 110}}
+	configContainer := &corev1.SecurityContext{AllowPrivilegeEscalation: ptr.To(false)}
+	serviceContainer := &corev1.SecurityContext{}
+	service := &aimv1alpha2.AIMService{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
+	}
+	obs := ServiceObservation{
+		resolvedProfileSpec:   sampleProfileSpec(),
+		resolvedProfileStatus: &aimv1alpha2.AIMProfileStatus{Status: constants.AIMStatusReady},
+		profileName:           testProfileA,
+		isvcName:              "service-isvc",
+	}
+	predictor := buildInferenceServiceFromProfile(service, obs).Spec.Predictor
+	if predictor.SecurityContext != nil || predictor.Model.SecurityContext != nil {
+		t.Fatalf("security contexts without configuration = %v, %v, want none",
+			predictor.SecurityContext, predictor.Model.SecurityContext)
+	}
+
+	runtimeConfig := &aimv1alpha1.AIMRuntimeConfigCommon{}
+	runtimeConfig.PodSecurityContext = configPod
+	runtimeConfig.SecurityContext = configContainer
+	obs.mergedRuntimeConfig = controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]{Value: runtimeConfig}
+	predictor = buildInferenceServiceFromProfile(service, obs).Spec.Predictor
+	if !reflect.DeepEqual(predictor.SecurityContext, configPod) {
+		t.Fatalf("pod security context from the runtime config = %v, want %v", predictor.SecurityContext, configPod)
+	}
+	if !reflect.DeepEqual(predictor.Model.SecurityContext, configContainer) {
+		t.Fatalf("container security context from the runtime config = %v, want %v",
+			predictor.Model.SecurityContext, configContainer)
+	}
+
+	service.Spec.SecurityContext = serviceContainer
+	predictor = buildInferenceServiceFromProfile(service, obs).Spec.Predictor
+	if predictor.Model.SecurityContext != nil {
+		t.Fatalf("empty service container security context = %v, want it omitted instead of inheriting the runtime config's",
+			predictor.Model.SecurityContext)
+	}
+}
+
 // TestBuildInferenceServiceFromProfile_ConvergesRuntimeReference pins that an
 // existing InferenceService follows the currently resolved profile rather than
 // indefinitely serving through a stale projection.
 func TestBuildInferenceServiceFromProfile_ConvergesRuntimeReference(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -1384,7 +1818,7 @@ func TestBuildInferenceServiceFromProfile_ConvergesRuntimeReference(t *testing.T
 // BOTH scopes: a cluster profile is the cross-scope case, and a namespace
 // profile needs it under Reduced mode (no eager per-profile ServingRuntime).
 func TestBuildInferenceServiceFromProfile_StampsRuntimeProfile(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testClusterProfileName},
@@ -1425,7 +1859,7 @@ func TestBuildInferenceServiceFromProfile_ServiceResourceOverrideOnModel(t *test
 	override := &corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("64Gi")},
 	}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile:   &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -1469,8 +1903,80 @@ func TestBuildInferenceServiceFromProfile_ServiceResourceOverrideOnModel(t *test
 	}
 }
 
+func TestEffectiveResourcesForService_serviceMemoryWinsOverProfileFloor(t *testing.T) {
+	floor := resource.MustParse("256Gi")
+	profileSpec := sampleProfileSpec()
+	profileSpec.MinHostMemory = &floor
+	service := &aimv1alpha2.AIMService{
+		Spec: aimv1alpha1.AIMServiceSpec{
+			Resources: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("64Gi")},
+			},
+		},
+	}
+
+	got := effectiveResourcesForService(service, profileSpec, nil)
+
+	if request := got.Requests.Memory(); request.Cmp(resource.MustParse("64Gi")) != 0 {
+		t.Errorf("memory request = %v, want the service's 64Gi", request)
+	}
+	if limit := got.Limits.Memory(); limit.Cmp(resource.MustParse("264Gi")) != 0 {
+		t.Errorf("memory limit = %v, want the floor-raised profile limit 264Gi (256Gi plus 8Gi /dev/shm)", limit)
+	}
+}
+
+func TestSetHostMemoryFloorCondition(t *testing.T) {
+	floor := resource.MustParse("256Gi")
+	profileSpec := sampleProfileSpec()
+	profileSpec.MinHostMemory = &floor
+	memory := func(side string, qty string) *corev1.ResourceRequirements {
+		list := corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(qty)}
+		if side == "limits" {
+			return &corev1.ResourceRequirements{Limits: list}
+		}
+		return &corev1.ResourceRequirements{Requests: list}
+	}
+	tests := []struct {
+		name      string
+		resources *corev1.ResourceRequirements
+		wantSet   bool
+	}{
+		{name: "no service resources", resources: nil},
+		{name: "service sets only CPU", resources: &corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("2")},
+		}},
+		{name: "request below the floor keeps the floor-raised limit", resources: memory("requests", "64Gi")},
+		{name: "limit below the floor plus /dev/shm", resources: memory("limits", "260Gi"), wantSet: true},
+		{name: "limit covering the floor plus /dev/shm", resources: memory("limits", "264Gi")},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := &aimv1alpha2.AIMService{Spec: aimv1alpha1.AIMServiceSpec{Resources: tt.resources}}
+			obs := ServiceObservation{
+				ServiceFetchResult:  ServiceFetchResult{service: service},
+				resolvedProfileSpec: profileSpec,
+			}
+			if tt.resources != nil {
+				obs.effectiveResources = effectiveResourcesForService(service, profileSpec, nil)
+			}
+			cm := controllerutils.NewConditionManager(nil)
+			setHostMemoryFloorCondition(cm, obs)
+			got := cm.Get(aimv1alpha1.AIMServiceConditionHostMemoryFloorMet)
+			if !tt.wantSet {
+				if got != nil {
+					t.Fatalf("HostMemoryFloorMet = %#v, want no condition", got)
+				}
+				return
+			}
+			if got == nil || got.Status != metav1.ConditionFalse || got.Reason != aimv1alpha1.AIMServiceReasonMemoryLimitBelowFloor {
+				t.Fatalf("HostMemoryFloorMet = %#v, want False/%s", got, aimv1alpha1.AIMServiceReasonMemoryLimitBelowFloor)
+			}
+		})
+	}
+}
+
 func TestPlanResources_serviceOverrideRescuesProfileReadiness(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -1522,11 +2028,11 @@ func TestPlanResources_serviceOverrideRescuesProfileReadiness(t *testing.T) {
 	reconciler := &ProfileServiceReconciler{}
 	obs := reconciler.ComposeState(
 		context.Background(),
-		controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service},
+		controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
 		ServiceFetchResult{
 			service:            service,
 			profile:            controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: profile},
-			resourceMatchNodes: []corev1.Node{node},
+			resourceMatchNodes: aimprofile.NodesOnly([]corev1.Node{node}),
 		},
 	)
 	if obs.serviceResourceMatch.MatchingNodes != 1 {
@@ -1535,7 +2041,7 @@ func TestPlanResources_serviceOverrideRescuesProfileReadiness(t *testing.T) {
 
 	plan := reconciler.PlanResources(
 		context.Background(),
-		controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service},
+		controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
 		obs,
 	)
 
@@ -1559,7 +2065,7 @@ func TestPlanResources_serviceOverrideRescuesProfileReadiness(t *testing.T) {
 }
 
 func TestBuildInferenceServiceFromProfile_NilSpecReturnsNil(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 	}
 	obs := ServiceObservation{
@@ -1582,8 +2088,8 @@ func TestResolvedModelIdFromProfile(t *testing.T) {
 	modelIDWins.ModelSources = []aimv1alpha1.AIMModelSource{
 		{ModelID: "acme/my-finetune-v1", SourceURI: "hf://acme/my-finetune-v1"},
 	}
-	if got := resolvedModelId(modelIDWins); got != testModelIDFP8 {
-		t.Errorf("ModelId set: resolvedModelId() = %q, want ModelId %q", got, testModelIDFP8)
+	if got := serving.ResolvedServedModelID(modelIDWins); got != testModelIDFP8 {
+		t.Errorf("ModelId set: serving.ResolvedServedModelID() = %q, want ModelId %q", got, testModelIDFP8)
 	}
 
 	// ModelId empty falls back to modelSources[0].modelId.
@@ -1592,15 +2098,23 @@ func TestResolvedModelIdFromProfile(t *testing.T) {
 	viaSources.ModelSources = []aimv1alpha1.AIMModelSource{
 		{ModelID: "acme/my-finetune-v1", SourceURI: "hf://acme/my-finetune-v1"},
 	}
-	if got := resolvedModelId(viaSources); got != "acme/my-finetune-v1" {
-		t.Errorf("ModelId empty + modelSources: resolvedModelId() = %q, want %q", got, "acme/my-finetune-v1")
+	if got := serving.ResolvedServedModelID(viaSources); got != "acme/my-finetune-v1" {
+		t.Errorf("ModelId empty + modelSources: serving.ResolvedServedModelID() = %q, want %q", got, "acme/my-finetune-v1")
+	}
+
+	// A model source without a model id also falls back to aimId.
+	sourceWithoutID := sampleProfileSpec()
+	sourceWithoutID.ModelId = ""
+	sourceWithoutID.ModelSources = []aimv1alpha1.AIMModelSource{{SourceURI: "s3://bucket/qwen3-32b"}}
+	if got := serving.ResolvedServedModelID(sourceWithoutID); got != sourceWithoutID.AimId {
+		t.Errorf("modelSources[0] without modelId: ResolvedServedModelID() = %q, want aimId %q", got, sourceWithoutID.AimId)
 	}
 
 	// ModelId and modelSources empty falls back to aimId.
-	viaAimID := sampleProfileSpec() // AimId = qwen/qwen3-32b
+	viaAimID := sampleProfileSpec()
 	viaAimID.ModelId = ""
-	if got := resolvedModelId(viaAimID); got != "qwen/qwen3-32b" {
-		t.Errorf("ModelId + modelSources empty: resolvedModelId() = %q, want aimId %q", got, "qwen/qwen3-32b")
+	if got := serving.ResolvedServedModelID(viaAimID); got != viaAimID.AimId {
+		t.Errorf("ModelId + modelSources empty: serving.ResolvedServedModelID() = %q, want aimId %q", got, viaAimID.AimId)
 	}
 }
 
@@ -1610,7 +2124,7 @@ func TestResolvedModelIdFromProfile(t *testing.T) {
 // controller-owned model-id annotation is stamped from the resolved profile
 // rather than any user-supplied value.
 func TestBuildInferenceServiceFromProfile_AnnotationPropagation(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      testServiceName,
 			Namespace: "ns",
@@ -1696,7 +2210,7 @@ func TestGetConfigHealth_SurfacesInvalidSpec(t *testing.T) {
 }
 
 func TestGetComponentHealth_IncludesConfigAndRouteEntries(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 	}
 	obs := ServiceObservation{
@@ -1722,7 +2236,7 @@ func TestGetComponentHealth_IncludesConfigAndRouteEntries(t *testing.T) {
 // pipeline surfaces the invalid scale-from-zero-without-routing combination as
 // a ConfigValid-driving InvalidSpec error, even before a profile resolves.
 func TestGetComponentHealth_ScaleToZeroRequiresRouting(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec:       aimv1alpha1.AIMServiceSpec{MinReplicas: ptr.To(int32(0))},
 	}
@@ -1758,7 +2272,7 @@ func TestGetComponentHealth_ScaleToZeroRequiresRouting(t *testing.T) {
 // no routing hostnames) as a ConfigValid-driving InvalidSpec error on the
 // HTTPRoute component, sharing the v1alpha1 helper.
 func TestGetComponentHealth_MultiListenerRequiresHostname(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 	}
 	service.Spec.Routing = &aimv1alpha1.AIMRuntimeRoutingConfig{
@@ -1809,7 +2323,7 @@ func TestGetComponentHealth_MultiListenerRequiresHostname(t *testing.T) {
 // users. Only the gating Profile (and RuntimeConfig if observed) component
 // should be reported.
 func TestGetComponentHealth_ProfileNotFound_SuppressesDownstream(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 	}
 	notFound := apierrors.NewNotFound(schema.GroupResource{}, "missing-isvc")
@@ -1847,7 +2361,7 @@ func TestGetComponentHealth_ProfileNotFound_SuppressesDownstream(t *testing.T) {
 // aimId or modelSources. The planner skips downstream creation and the user
 // must fix the profile before anything can progress.
 func TestGetComponentHealth_BaseProfile_SuppressesDownstream(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 	}
 	baseProfileSpec := &aimv1alpha2.AIMProfileSpecCommon{
@@ -1900,7 +2414,7 @@ func TestGetComponentHealth_BaseProfile_SuppressesDownstream(t *testing.T) {
 // even if it's still progressing — downstream conditions remain visible
 // so users can watch cache / ISVC progress.
 func TestGetComponentHealth_ResolvedProfile_KeepsDownstream(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 	}
 	notFound := apierrors.NewNotFound(schema.GroupResource{}, "missing-isvc")
@@ -1934,7 +2448,7 @@ func TestGetComponentHealth_ResolvedProfile_KeepsDownstream(t *testing.T) {
 // the InferenceServicePods and HPA components as Ready/ScaledToZero rather than
 // stalling at "no pods"/"waiting" forever.
 func TestGetComponentHealth_ScaleToZeroIdleReportsReady(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			MinReplicas: ptr.To(int32(0)),
@@ -2043,8 +2557,252 @@ func TestGetInferenceServiceHealth_ReadyPodsOverrideStaleGeneration(t *testing.T
 	}
 }
 
+func TestGetInferenceServiceHealth_PredictorPodCreationFailed(t *testing.T) {
+	const refusal = `pods "svc-predictor-6d8f-abcde" is forbidden: admission policy denied the request`
+	inferenceService := &servingv1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", Generation: 1},
+		Status: servingv1beta1.InferenceServiceStatus{
+			Status: duckv1.Status{
+				ObservedGeneration: 1,
+				Conditions: duckv1.Conditions{{
+					Type:    servingv1beta1.PredictorReady,
+					Status:  corev1.ConditionFalse,
+					Reason:  "FailedCreate",
+					Message: refusal,
+				}},
+			},
+		},
+	}
+	obs := ServiceObservation{ServiceFetchResult: ServiceFetchResult{
+		inferenceService:     controllerutils.FetchResult[*servingv1beta1.InferenceService]{Value: inferenceService},
+		inferenceServicePods: &controllerutils.FetchResult[*corev1.PodList]{Value: &corev1.PodList{}},
+	}}
+
+	health := obs.getInferenceServiceHealth()
+
+	if health.State != constants.AIMStatusFailed ||
+		health.Reason != aimv1alpha1.AIMServiceReasonPodCreationFailed {
+		t.Fatalf("health = %#v, want Failed/PodCreationFailed", health)
+	}
+	if !strings.Contains(health.Message, refusal) {
+		t.Errorf("message = %q, want it to contain %q", health.Message, refusal)
+	}
+}
+
+func TestGetInferenceServiceHealth_PredictorRollout(t *testing.T) {
+	inferenceService := &servingv1beta1.InferenceService{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", Generation: 2},
+		Status: servingv1beta1.InferenceServiceStatus{
+			Status: duckv1.Status{
+				ObservedGeneration: 2,
+				Conditions:         duckv1.Conditions{{Type: "Ready", Status: corev1.ConditionFalse}},
+			},
+		},
+	}
+	readyPod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-predictor-old"},
+		Status: corev1.PodStatus{
+			Phase:      corev1.PodRunning,
+			Conditions: []corev1.PodCondition{{Type: corev1.PodReady, Status: corev1.ConditionTrue}},
+		},
+	}
+	pendingPod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-predictor-new"},
+		Status:     corev1.PodStatus{Phase: corev1.PodPending},
+	}
+	unschedulablePod := *pendingPod.DeepCopy()
+	unschedulablePod.Status.Conditions = []corev1.PodCondition{{
+		Type:    corev1.PodScheduled,
+		Status:  corev1.ConditionFalse,
+		Reason:  corev1.PodReasonUnschedulable,
+		Message: "0/3 nodes are available: 3 Insufficient memory.",
+	}}
+	crashLoopingPod := corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "svc-predictor-new"},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodRunning,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: "kserve-container",
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{
+					Reason:  "CrashLoopBackOff",
+					Message: "back-off 40s restarting failed container=kserve-container",
+				}},
+			}},
+		},
+	}
+	deployment := func(replicas, updated int32, conditions ...appsv1.DeploymentCondition) controllerutils.FetchResult[*appsv1.Deployment] {
+		return controllerutils.FetchResult[*appsv1.Deployment]{Value: &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "svc-predictor"},
+			Status: appsv1.DeploymentStatus{
+				Replicas: replicas, UpdatedReplicas: updated, ReadyReplicas: 1, Conditions: conditions,
+			},
+		}}
+	}
+	deadlineExceeded := appsv1.DeploymentCondition{
+		Type:    appsv1.DeploymentProgressing,
+		Status:  corev1.ConditionFalse,
+		Reason:  "ProgressDeadlineExceeded",
+		Message: `ReplicaSet "svc-predictor-new" has timed out progressing.`,
+	}
+
+	tests := []struct {
+		name            string
+		pods            []corev1.Pod
+		deployment      controllerutils.FetchResult[*appsv1.Deployment]
+		refusal         string
+		isvcReady       bool
+		wantState       constants.AIMStatus
+		wantReason      string
+		wantServing     bool
+		wantUserFixable bool
+		wantMessage     string
+	}{
+		{
+			name:            "progress deadline exceeded on an unschedulable new pod",
+			pods:            []corev1.Pod{readyPod, unschedulablePod},
+			deployment:      deployment(2, 1, deadlineExceeded),
+			wantState:       constants.AIMStatusDegraded,
+			wantReason:      aimv1alpha1.AIMServiceReasonRolloutStalled,
+			wantServing:     true,
+			wantUserFixable: true,
+			wantMessage: `Predictor rollout of Deployment svc-predictor is stalled: ProgressDeadlineExceeded: ` +
+				`ReplicaSet "svc-predictor-new" has timed out progressing.; pod svc-predictor-new is Pending: ` +
+				`Unschedulable: 0/3 nodes are available: 3 Insufficient memory.; 1 pod(s) are ready and serving`,
+		},
+		{
+			name:        "new pod crash-loops next to a ready old pod",
+			pods:        []corev1.Pod{readyPod, crashLoopingPod},
+			deployment:  deployment(2, 1),
+			wantState:   constants.AIMStatusDegraded,
+			wantReason:  aimv1alpha1.AIMServiceReasonRolloutStalled,
+			wantServing: true,
+			wantMessage: "Predictor rollout of Deployment svc-predictor is stalled: pod svc-predictor-new is CrashLoopBackOff: " +
+				"back-off 40s restarting failed container=kserve-container; 1 pod(s) are ready and serving",
+		},
+		{
+			name:        "new pod crash-loops while KServe reports the InferenceService ready",
+			pods:        []corev1.Pod{readyPod, crashLoopingPod},
+			deployment:  deployment(2, 1),
+			isvcReady:   true,
+			wantState:   constants.AIMStatusDegraded,
+			wantReason:  aimv1alpha1.AIMServiceReasonRolloutStalled,
+			wantServing: true,
+		},
+		{
+			name:       "KServe ready with the rollout finished",
+			pods:       []corev1.Pod{readyPod},
+			deployment: deployment(1, 1),
+			isvcReady:  true,
+			wantState:  constants.AIMStatusReady,
+			wantReason: aimv1alpha1.AIMServiceReasonRuntimeReady,
+		},
+		{
+			name:        "old revision serves while new pod is unschedulable",
+			pods:        []corev1.Pod{readyPod, unschedulablePod},
+			deployment:  deployment(2, 1),
+			wantState:   constants.AIMStatusProgressing,
+			wantReason:  aimv1alpha1.AIMServiceReasonRolloutInProgress,
+			wantServing: true,
+			wantMessage: "Predictor rollout in progress: 1 of 2 pods are on the new revision, 1 pod(s) are ready and serving; " +
+				"pod svc-predictor-new is Pending: Unschedulable: 0/3 nodes are available: 3 Insufficient memory.",
+		},
+		{
+			name:        "old revision serves while new pod is pending without a scheduler reason",
+			pods:        []corev1.Pod{readyPod, pendingPod},
+			deployment:  deployment(2, 1),
+			wantState:   constants.AIMStatusProgressing,
+			wantReason:  aimv1alpha1.AIMServiceReasonRolloutInProgress,
+			wantServing: true,
+			wantMessage: "Predictor rollout in progress: 1 of 2 pods are on the new revision, 1 pod(s) are ready and serving; " +
+				"pod svc-predictor-new is Pending",
+		},
+		{
+			name:        "old revision serves while the new pod is refused",
+			pods:        []corev1.Pod{readyPod},
+			deployment:  deployment(1, 0),
+			refusal:     `pods "svc-predictor-new" is forbidden: exceeded quota: compute`,
+			wantState:   constants.AIMStatusProgressing,
+			wantReason:  aimv1alpha1.AIMServiceReasonRolloutInProgress,
+			wantServing: true,
+			wantMessage: "Predictor rollout in progress: 0 of 1 pods are on the new revision, 1 pod(s) are ready and serving; " +
+				`the predictor Deployment cannot create a pod: pods "svc-predictor-new" is forbidden: exceeded quota: compute`,
+		},
+		{
+			name:        "a refused new pod is named once the rollout exceeds its deadline",
+			pods:        []corev1.Pod{readyPod},
+			deployment:  deployment(1, 0, deadlineExceeded),
+			refusal:     `pods "svc-predictor-new" is forbidden: exceeded quota: compute`,
+			wantState:   constants.AIMStatusDegraded,
+			wantReason:  aimv1alpha1.AIMServiceReasonRolloutStalled,
+			wantServing: true,
+			wantMessage: `Predictor rollout of Deployment svc-predictor is stalled: ProgressDeadlineExceeded: ` +
+				`ReplicaSet "svc-predictor-new" has timed out progressing.; 1 pod(s) are ready and serving; ` +
+				`the predictor Deployment cannot create a pod: pods "svc-predictor-new" is forbidden: exceeded quota: compute`,
+		},
+		{
+			name:       "scale-up on the current revision stays ready",
+			pods:       []corev1.Pod{readyPod, unschedulablePod},
+			deployment: deployment(2, 2),
+			wantState:  constants.AIMStatusReady,
+			wantReason: aimv1alpha1.AIMServiceReasonRuntimeScaling,
+		},
+		{
+			name: "missing predictor deployment keeps ready pods authoritative",
+			pods: []corev1.Pod{readyPod},
+			deployment: controllerutils.FetchResult[*appsv1.Deployment]{
+				Error: apierrors.NewNotFound(schema.GroupResource{Group: "apps", Resource: "deployments"}, "svc-predictor"),
+			},
+			wantState:  constants.AIMStatusReady,
+			wantReason: aimv1alpha1.AIMServiceReasonRuntimeScaling,
+		},
+		{
+			name:       "predictor deployment fetch error is reported",
+			pods:       []corev1.Pod{readyPod},
+			deployment: controllerutils.FetchResult[*appsv1.Deployment]{Error: errors.New("cache unavailable")},
+			wantState:  constants.AIMStatusFailed,
+			wantReason: reasonFetchError,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isvc := inferenceService
+			if tt.isvcReady {
+				isvc = inferenceService.DeepCopy()
+				isvc.Status.Conditions = duckv1.Conditions{{Type: "Ready", Status: corev1.ConditionTrue}}
+			}
+			if tt.refusal != "" {
+				isvc = inferenceService.DeepCopy()
+				isvc.Status.Conditions = append(isvc.Status.Conditions, duckv1.Conditions{{
+					Type:    servingv1beta1.PredictorReady,
+					Status:  corev1.ConditionFalse,
+					Reason:  "FailedCreate",
+					Message: tt.refusal,
+				}}...)
+			}
+			obs := ServiceObservation{ServiceFetchResult: ServiceFetchResult{
+				inferenceService: controllerutils.FetchResult[*servingv1beta1.InferenceService]{Value: isvc},
+				inferenceServicePods: &controllerutils.FetchResult[*corev1.PodList]{
+					Value: &corev1.PodList{Items: tt.pods},
+				},
+				predictorDeployment: tt.deployment,
+			}}
+
+			health := obs.getInferenceServiceHealth()
+			if health.State != tt.wantState || health.Reason != tt.wantReason || health.Serving != tt.wantServing ||
+				health.UserFixable != tt.wantUserFixable {
+				t.Fatalf("health = %s/%s serving=%t userFixable=%t, want %s/%s serving=%t userFixable=%t",
+					health.State, health.Reason, health.Serving, health.UserFixable,
+					tt.wantState, tt.wantReason, tt.wantServing, tt.wantUserFixable)
+			}
+			if tt.wantMessage != "" && health.Message != tt.wantMessage {
+				t.Errorf("message = %q, want %q", health.Message, tt.wantMessage)
+			}
+		})
+	}
+}
+
 func TestPlanProfileCache_SkipsWhenExisting(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -2070,7 +2828,7 @@ func buildTestISVC(t *testing.T, spec aimv1alpha1.AIMServiceSpec) *servingv1beta
 	t.Helper()
 	spec.Profile = &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA}
 
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec:       spec,
 	}
@@ -2153,7 +2911,7 @@ func TestBuildInferenceServiceFromProfile_Replicas_AutoScalingHandsOffToExternal
 // ServingRuntime mounts it instead, so overlaying it would duplicate the
 // ServingRuntime's volume.
 func TestBuildInferenceServiceFromProfile_SharedCacheNotOverlaid(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -2191,7 +2949,7 @@ func TestBuildInferenceServiceFromProfile_SharedCacheNotOverlaid(t *testing.T) {
 // model volume mount, and the framework redirect environment (overriding
 // same-named entries from the ServingRuntime container).
 func TestBuildInferenceServiceFromProfile_DedicatedCacheOverlaid(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -2246,7 +3004,7 @@ func TestComposeProfileRuntimeProjection_DedicatedServiceUsesSharedProjectionCac
 			Deployable: true,
 		},
 	}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -2308,7 +3066,7 @@ func TestComposeProfileRuntimeProjection_DedicatedServiceUsesSharedProjectionCac
 }
 
 func TestBuildInferenceServiceFromProfile_DedicatedCacheOverridesDirectVLLMModelReference(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Caching: &aimv1alpha1.AIMServiceCachingConfig{Mode: aimv1alpha1.CachingModeDedicated},
@@ -2363,6 +3121,134 @@ func readyCacheFixture() *aimv1alpha2.AIMProfileCache {
 	}
 }
 
+// TestPlanResources_AddsAdapterDiskToParentArtifact verifies that only an
+// adapter-enabled service with a valid adapter configuration adds the adapter disk
+// to its diskless base model artifact, and that it does so before the profile
+// cache is Ready, so the disk provisions while the model downloads.
+func TestPlanResources_AddsAdapterDiskToParentArtifact(t *testing.T) {
+	dynamic := func() *aimv1alpha2.AIMService {
+		return &aimv1alpha2.AIMService{
+			ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "svc-uid"},
+			Spec:       aimv1alpha1.AIMServiceSpec{AdapterMode: aimv1alpha1.AdapterModeDynamic},
+		}
+	}
+	plain := &aimv1alpha2.AIMService{ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "svc-uid"}}
+	tests := []struct {
+		name          string
+		service       *aimv1alpha2.AIMService
+		parentErr     error
+		wantDiskApply bool
+	}{
+		{name: "dynamic-adapter service", service: dynamic(), wantDiskApply: true},
+		{name: "invalid adapter configuration", service: dynamic(), parentErr: errors.New("ambiguous base model")},
+		{name: "service without adapters", service: plain},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			parent := &aimv1alpha1.AIMArtifact{
+				ObjectMeta: metav1.ObjectMeta{Name: "weights", Namespace: "ns", UID: "weights-uid"},
+				Spec:       aimv1alpha1.AIMArtifactSpec{Type: aimv1alpha1.ArtifactTypeModel, ModelID: "org/model"},
+				Status:     aimv1alpha1.AIMArtifactStatus{Status: constants.AIMStatusProgressing},
+			}
+			cache := readyCacheFixture()
+			cache.Status.Status = constants.AIMStatusProgressing
+			fetch := ServiceFetchResult{
+				service:      tt.service,
+				profileCache: controllerutils.FetchResult[*aimv1alpha2.AIMProfileCache]{Value: cache},
+			}
+			if aimadapter.IsActive(tt.service) {
+				fetch.adapterDeps = aimadapter.Dependencies{
+					ParentArtifact:      &controllerutils.FetchResult[*aimv1alpha1.AIMArtifact]{Value: parent},
+					PublishedParentUID:  parent.UID,
+					ParentResolutionErr: tt.parentErr,
+				}
+			}
+			obs := ServiceObservation{
+				ServiceFetchResult:  fetch,
+				resolvedProfileSpec: profileSpecWithModelSources(),
+				resolvedProfileStatus: &aimv1alpha2.AIMProfileStatus{
+					Status:     constants.AIMStatusReady,
+					Deployable: true,
+				},
+				profileName:      testProfileA,
+				profileScope:     aimv1alpha1.AIMResolutionScopeNamespace,
+				profileAssembled: true,
+				hasModelSources:  true,
+			}
+			if aimadapter.IsActive(tt.service) {
+				obs.adapterState = aimadapter.Compose(tt.service, fetch.adapterDeps)
+			}
+
+			plan := (&ProfileServiceReconciler{}).PlanResources(context.Background(),
+				controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: tt.service}, obs)
+
+			applies := plan.GetToApplyFields()
+			if !tt.wantDiskApply {
+				if len(applies) != 0 {
+					t.Fatalf("planned %d field applies, want none", len(applies))
+				}
+				return
+			}
+			if len(applies) != 1 || applies[0].Object.GetName() != "weights" || applies[0].Object.GetUID() != "weights-uid" {
+				t.Fatalf("field applies = %#v, want one on weights pinned to weights-uid", applies)
+			}
+		})
+	}
+}
+
+// TestPlanProfileCache_LeavesRequiresAdapterDiskUnset verifies that an
+// adapter-enabled service creates its profile cache like any other service; it
+// adds the adapter disk to the resolved base model artifact instead.
+func TestPlanProfileCache_LeavesRequiresAdapterDiskUnset(t *testing.T) {
+	service := &aimv1alpha2.AIMService{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "svc-uid"},
+		Spec:       aimv1alpha1.AIMServiceSpec{AdapterMode: aimv1alpha1.AdapterModeDynamic},
+	}
+	obs := ServiceObservation{
+		resolvedProfileSpec: profileSpecWithModelSources(),
+		profileName:         testProfileA,
+		profileScope:        aimv1alpha1.AIMResolutionScopeNamespace,
+	}
+	cache := planProfileCache(service, obs)
+	if cache == nil {
+		t.Fatal("planProfileCache returned nil, want a new cache")
+	}
+	if cache.Spec.RequiresAdapterDisk {
+		t.Error("requiresAdapterDisk = true, want unset")
+	}
+}
+
+func TestPlanProfileCache_SkipsStaleSharedCache(t *testing.T) {
+	stale := &profilecache.StatusStaleError{Namespace: "ns", Name: "cache-a", Generation: 2, ObservedGeneration: 1}
+	for _, tt := range []struct {
+		mode     aimv1alpha1.AIMCachingMode
+		wantPlan bool
+	}{
+		{mode: aimv1alpha1.CachingModeShared, wantPlan: false},
+		{mode: aimv1alpha1.CachingModeDedicated, wantPlan: true},
+	} {
+		t.Run(string(tt.mode), func(t *testing.T) {
+			service := &aimv1alpha2.AIMService{
+				ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "svc-uid"},
+				Spec: aimv1alpha1.AIMServiceSpec{
+					Caching: &aimv1alpha1.AIMServiceCachingConfig{Mode: tt.mode},
+				},
+			}
+			obs := ServiceObservation{
+				resolvedProfileSpec: profileSpecWithModelSources(),
+				profileName:         testProfileA,
+				profileScope:        aimv1alpha1.AIMResolutionScopeNamespace,
+				ServiceFetchResult: ServiceFetchResult{
+					runtimeProfileCache: controllerutils.FetchResult[*aimv1alpha2.AIMProfileCache]{Error: stale},
+				},
+			}
+			if got := planProfileCache(service, obs) != nil; got != tt.wantPlan {
+				t.Fatalf("planProfileCache planned = %v, want %v", got, tt.wantPlan)
+			}
+		})
+	}
+}
+
 func volumeRefsPVC(volumes []corev1.Volume, claimName string) bool {
 	for _, v := range volumes {
 		if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName == claimName {
@@ -2381,7 +3267,7 @@ func envMap(vars []corev1.EnvVar) map[string]string {
 }
 
 func TestPlanProfileCache_CreatesSharedCache(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -2419,9 +3305,9 @@ func TestPlanProfileCache_CreatesSharedCache(t *testing.T) {
 }
 
 // TestPlanProfileCache_ServiceCachingEnvReachesCache locks the regression fix:
-// for a cluster-scoped (or overlay) profile there is no profile caching.env, so
-// the service's spec.caching.env is the only credential source that reaches the
-// download Job. obs.profile.Value is nil here to model the cluster-scoped path.
+// a cluster-scoped profile has no caching.env, so the service's
+// spec.caching.env is the only credential source that reaches the download
+// Job. obs.profile.Value is nil here to model the cluster-scoped path.
 func TestPlanProfileCache_ServiceCachingEnvReachesCache(t *testing.T) {
 	token := corev1.EnvVar{
 		Name: "HF_TOKEN",
@@ -2432,7 +3318,7 @@ func TestPlanProfileCache_ServiceCachingEnvReachesCache(t *testing.T) {
 			},
 		},
 	}
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -2468,7 +3354,7 @@ func TestPlanProfileCache_ServiceCachingEnvReachesCache(t *testing.T) {
 // precedence: when both the namespace profile and the service set caching.env,
 // the service value wins on conflicting names.
 func TestPlanProfileCache_ServiceCachingEnvOverridesProfile(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -2513,12 +3399,95 @@ func TestPlanProfileCache_ServiceCachingEnvOverridesProfile(t *testing.T) {
 	}
 }
 
+// TestPlanProfileCache_OverlayUsesSeedProfileCachingEnv pins that the cache of
+// a service overlay gets the caching.env of a namespace seed profile, under the
+// service spec.caching.env. The overlay AIMProfile itself has no caching
+// field, and a cluster seed has none either.
+func TestPlanProfileCache_OverlayUsesSeedProfileCachingEnv(t *testing.T) {
+	seedSpec := profileSpecWithModelSources()
+	service := &aimv1alpha2.AIMService{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "service-uid"},
+		Spec: aimv1alpha1.AIMServiceSpec{
+			Profile: &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
+			ProfileOverrides: &aimv1alpha1.AIMServiceProfileOverrides{
+				ContainerEnv: []corev1.EnvVar{{Name: "HOME", Value: "/tmp"}},
+			},
+			Caching: &aimv1alpha1.AIMServiceCachingConfig{
+				Env: []corev1.EnvVar{{Name: "HF_TOKEN", Value: "from-service"}},
+			},
+		},
+	}
+	tests := []struct {
+		name  string
+		fetch ServiceFetchResult
+		want  map[string]string
+	}{
+		{
+			name: "namespace seed profile",
+			fetch: ServiceFetchResult{
+				service: service,
+				profile: controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: &aimv1alpha2.AIMProfile{
+					ObjectMeta: metav1.ObjectMeta{Name: testProfileA, Namespace: "ns"},
+					Spec: aimv1alpha2.AIMProfileSpec{
+						AIMProfileSpecCommon: *seedSpec,
+						Caching: &aimv1alpha2.AIMProfileCachingConfig{Env: []corev1.EnvVar{
+							{Name: "HF_TOKEN", Value: "from-profile"},
+							{Name: "HF_ENDPOINT", Value: "https://huggingface.example.com"},
+						}},
+					},
+				}},
+			},
+			want: map[string]string{
+				"HF_TOKEN":    "from-service",
+				"HF_ENDPOINT": "https://huggingface.example.com",
+			},
+		},
+		{
+			name: "cluster seed profile",
+			fetch: ServiceFetchResult{
+				service: service,
+				clusterProfile: controllerutils.FetchResult[*aimv1alpha2.AIMClusterProfile]{Value: &aimv1alpha2.AIMClusterProfile{
+					ObjectMeta: metav1.ObjectMeta{Name: testProfileA},
+					Spec:       aimv1alpha2.AIMClusterProfileSpec{AIMProfileSpecCommon: *seedSpec},
+				}},
+			},
+			want: map[string]string{"HF_TOKEN": "from-service"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			obs := (&ProfileServiceReconciler{}).ComposeState(
+				context.Background(),
+				controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{},
+				tt.fetch,
+			)
+			if obs.configErr != nil {
+				t.Fatalf("ComposeState: %v", obs.configErr)
+			}
+			if obs.desiredOverlayProfile == nil || obs.desiredOverlayProfile.Spec.Caching != nil {
+				t.Fatalf("want an overlay profile without a caching field, got %+v", obs.desiredOverlayProfile)
+			}
+
+			cache := planProfileCache(service, obs)
+			if cache == nil {
+				t.Fatalf("expected profile cache to be planned")
+			}
+			if cache.Spec.ProfileName != obs.desiredOverlayProfile.Name {
+				t.Errorf("cache profile = %q, want the overlay %q", cache.Spec.ProfileName, obs.desiredOverlayProfile.Name)
+			}
+			if got := envMap(cache.Spec.Env); !equality.Semantic.DeepEqual(got, tt.want) {
+				t.Errorf("cache env = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestPlanProfileCache_PropagatesRuntimeConfigRef verifies the service's
 // AIMRuntimeConfig reference flows onto the AIMProfileCache so a named
 // AIMRuntimeConfig's env can feed the download Job (instead of always the
 // default-named config).
 func TestPlanProfileCache_PropagatesRuntimeConfigRef(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile:          &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -2550,7 +3519,7 @@ func TestPlanProfileCache_PropagatesRuntimeConfigRef(t *testing.T) {
 func TestPlanResources_ScaleToZeroEmitsScaledObject(t *testing.T) {
 	t.Setenv(constants.EnvAIMGatewayActivationScope, constants.GatewayActivationScopeHTTPRoute)
 
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Profile:     &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
@@ -2598,7 +3567,7 @@ func TestPlanResources_ScaleToZeroEmitsScaledObject(t *testing.T) {
 	}
 
 	pr := r.PlanResources(context.Background(),
-		controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service},
+		controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
 		obs,
 	)
 
@@ -2614,9 +3583,155 @@ func TestPlanResources_ScaleToZeroEmitsScaledObject(t *testing.T) {
 	}
 }
 
+// TestPlanResources_PodMetricsEmitOTelCollector verifies the v1alpha2
+// pipeline wires the shared collector planner for InferenceService-served
+// services when AIM Engine manages the predictor collector: a new
+// InferenceService waits for the collector, an existing one keeps being
+// applied, and a missing OpenTelemetryCollector API surfaces as an invalid
+// spec instead.
+func TestPlanResources_PodMetricsEmitOTelCollector(t *testing.T) {
+	service := &aimv1alpha2.AIMService{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
+		Spec: aimv1alpha1.AIMServiceSpec{
+			Profile:     &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
+			MinReplicas: ptr.To(int32(1)),
+			MaxReplicas: ptr.To(int32(3)),
+			AutoScaling: &aimv1alpha1.AIMServiceAutoScaling{
+				Metrics: []aimv1alpha1.AIMServiceMetricsSpec{{
+					Type: "PodMetric",
+					PodMetric: &aimv1alpha1.AIMServicePodMetricSource{
+						Metric: &aimv1alpha1.AIMServicePodMetric{
+							Backend:     "opentelemetry",
+							MetricNames: []string{"vllm:num_requests_running"},
+							Query:       "vllm:num_requests_running",
+						},
+						Target: &aimv1alpha1.AIMServiceMetricTarget{Type: "Value", Value: "1"},
+					},
+				}},
+			},
+		},
+	}
+	collectorGVK := v1alpha1service.OpenTelemetryCollectorGVK()
+	notFound := controllerutils.FetchResult[*metav1.PartialObjectMetadata]{
+		Error: apierrors.NewNotFound(schema.GroupResource{Group: collectorGVK.Group, Resource: "opentelemetrycollectors"}, "x"),
+	}
+	existing := &metav1.PartialObjectMetadata{}
+	existing.SetGroupVersionKind(collectorGVK)
+	present := controllerutils.FetchResult[*metav1.PartialObjectMetadata]{Value: existing}
+	isvcNotFound := controllerutils.FetchResult[*servingv1beta1.InferenceService]{
+		Error: apierrors.NewNotFound(schema.GroupResource{Group: "serving.kserve.io", Resource: "inferenceservices"}, "x"),
+	}
+	isvcExists := controllerutils.FetchResult[*servingv1beta1.InferenceService]{
+		Value: &servingv1beta1.InferenceService{ObjectMeta: metav1.ObjectMeta{Name: "x", Namespace: "ns"}},
+	}
+	observation := func(
+		managed, served bool,
+		collector controllerutils.FetchResult[*metav1.PartialObjectMetadata],
+		isvc controllerutils.FetchResult[*servingv1beta1.InferenceService],
+	) ServiceObservation {
+		obs := ServiceObservation{
+			ServiceFetchResult: ServiceFetchResult{
+				service:              service,
+				otelCollectorServed:  served,
+				managesOTelCollector: managed,
+				otelCollector:        collector,
+				inferenceService:     isvc,
+			},
+			resolvedProfileSpec: sampleProfileSpec(),
+			resolvedProfileStatus: &aimv1alpha2.AIMProfileStatus{
+				Status:     constants.AIMStatusReady,
+				Deployable: true,
+			},
+			profileName:      testProfileA,
+			profileScope:     aimv1alpha1.AIMResolutionScopeNamespace,
+			profileAssembled: true,
+		}
+		(&ProfileServiceReconciler{}).composeDerivedNames(context.Background(), &obs)
+		if obs.configErr != nil {
+			t.Fatalf("composeDerivedNames: %v", obs.configErr)
+		}
+		obs.otelCollectorName = obs.isvcName + constants.PredictorServiceSuffix
+		return obs
+	}
+	plan := func(obs ServiceObservation) (collectors, isvcs int) {
+		pr := (&ProfileServiceReconciler{}).PlanResources(context.Background(),
+			controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
+			obs,
+		)
+		for _, obj := range pr.GetToApplyWithForceBestEffort() {
+			if obj.GetObjectKind().GroupVersionKind() == collectorGVK {
+				collectors++
+			}
+		}
+		for _, obj := range pr.GetToApply() {
+			if isvc, ok := obj.(*servingv1beta1.InferenceService); ok {
+				isvcs++
+				// KServe creates its own collector from these metrics.
+				if declared := isvc.Spec.Predictor.AutoScaling != nil; declared == obs.managesOTelCollector {
+					t.Errorf("InferenceService declares the metrics to KServe = %v, want %v", declared, !obs.managesOTelCollector)
+				}
+			}
+		}
+		return collectors, isvcs
+	}
+
+	tests := []struct {
+		name           string
+		obs            ServiceObservation
+		wantCollectors int
+		wantISVCs      int
+	}{
+		{"new InferenceService waits for the collector", observation(true, true, notFound, isvcNotFound), 1, 0},
+		{"new InferenceService follows its collector", observation(true, true, present, isvcNotFound), 1, 1},
+		{"existing InferenceService does not wait", observation(true, true, notFound, isvcExists), 1, 1},
+		{"KServe creates the collector unless AIM Engine manages it", observation(false, true, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, isvcNotFound), 0, 1},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			collectors, isvcs := plan(tt.obs)
+			if collectors != tt.wantCollectors || isvcs != tt.wantISVCs {
+				t.Errorf("planned collectors = %d, InferenceServices = %d; want %d, %d",
+					collectors, isvcs, tt.wantCollectors, tt.wantISVCs)
+			}
+		})
+	}
+
+	waiting := observation(true, true, notFound, isvcNotFound)
+	var pending bool
+	for _, health := range waiting.GetComponentHealth(context.Background(), nil) {
+		if health.Component == v1alpha1service.ComponentOpenTelemetryCollector {
+			pending = health.Reason == aimv1alpha1.AIMServiceReasonOpenTelemetryCollectorPending
+		}
+	}
+	if !pending {
+		t.Error("a new InferenceService waiting for its collector must be reported")
+	}
+
+	unserved := observation(true, false, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, isvcNotFound)
+	var found bool
+	for _, health := range unserved.GetComponentHealth(context.Background(), nil) {
+		if health.Component == v1alpha1service.ComponentOpenTelemetryCollector {
+			found = true
+			if health.Reason != aimv1alpha1.AIMServiceReasonOpenTelemetryCollectorUnavailable {
+				t.Errorf("reason = %q", health.Reason)
+			}
+		}
+	}
+	if !found {
+		t.Error("a missing OpenTelemetryCollector API must be reported")
+	}
+
+	unmanaged := observation(false, false, controllerutils.FetchResult[*metav1.PartialObjectMetadata]{}, isvcNotFound)
+	for _, health := range unmanaged.GetComponentHealth(context.Background(), nil) {
+		if health.Component == v1alpha1service.ComponentOpenTelemetryCollector {
+			t.Errorf("a collector that KServe creates must not be reported, got %+v", health)
+		}
+	}
+}
+
 func TestPlanResourcesSchedulesActivationMetricGraceDeadline(t *testing.T) {
 	t.Setenv(constants.EnvAIMGatewayActivationScope, constants.GatewayActivationScopeHTTPRoute)
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			MinReplicas: ptr.To(int32(0)),
@@ -2656,7 +3771,7 @@ func TestPlanResourcesSchedulesActivationMetricGraceDeadline(t *testing.T) {
 
 	plan := (&ProfileServiceReconciler{}).PlanResources(
 		context.Background(),
-		controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service},
+		controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
 		obs,
 	)
 	const gracePeriod = 3 * time.Minute
@@ -2666,7 +3781,7 @@ func TestPlanResourcesSchedulesActivationMetricGraceDeadline(t *testing.T) {
 }
 
 func TestResolveEffectiveResourcesFromProfile(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 	}
 	profileSpec := sampleProfileSpec()
@@ -2723,7 +3838,7 @@ func TestResolveEffectiveResourcesFromProfile(t *testing.T) {
 // service-level Resources override takes precedence over the profile's
 // computed resources (matching resolveResourcesFromProfile's precedence).
 func TestResolveEffectiveResourcesFromProfile_ServiceOverrideWins(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns"},
 		Spec: aimv1alpha1.AIMServiceSpec{
 			Resources: &corev1.ResourceRequirements{
@@ -2822,7 +3937,7 @@ func TestMergeResourceRequirements_oneSidedOverrideKeepsValidPair(t *testing.T) 
 }
 
 func TestPlanProfileCache_DedicatedHonorsServiceCachingMode(t *testing.T) {
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      testServiceName,
 			Namespace: "ns",
@@ -2965,11 +4080,11 @@ func TestPlanResources_LegacyProfileConfigMapCleanupSafetyGuards(t *testing.T) {
 	}
 }
 
-func legacyProfileConfigMapCleanupFixture(t *testing.T) (*aimv1alpha1.AIMService, *corev1.ConfigMap) {
+func legacyProfileConfigMapCleanupFixture(t *testing.T) (*aimv1alpha2.AIMService, *corev1.ConfigMap) {
 	t.Helper()
 
 	const serviceUID = "svc-uid-legacy-1"
-	service := &aimv1alpha1.AIMService{
+	service := &aimv1alpha2.AIMService{
 		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: serviceUID},
 	}
 	legacyName, err := legacyProfileConfigMapName(service.Name)
@@ -3030,7 +4145,7 @@ func currentReadyInferenceService(namespace string, configMapNames ...string) *s
 }
 
 func planLegacyProfileConfigMapCleanupForTest(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	configMap *corev1.ConfigMap,
 	inferenceService controllerutils.FetchResult[*servingv1beta1.InferenceService],
 ) controllerutils.PlanResult {
@@ -3044,7 +4159,7 @@ func planLegacyProfileConfigMapCleanupForTest(
 	}
 	return reconciler.PlanResources(
 		context.Background(),
-		controllerutils.ReconcileContext[*aimv1alpha1.AIMService]{Object: service},
+		controllerutils.ReconcileContext[*aimv1alpha2.AIMService]{Object: service},
 		obs,
 	)
 }
@@ -3069,4 +4184,187 @@ func legacyConfigMapDeleteCount(
 		count++
 	}
 	return count
+}
+
+func TestPlanStaleChildCleanup(t *testing.T) {
+	service := &aimv1alpha2.AIMService{ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: "svc-uid"}}
+	owner := []metav1.OwnerReference{{Kind: "AIMService", Name: testServiceName, UID: service.UID, Controller: ptr.To(true)}}
+	otherOwner := []metav1.OwnerReference{{Kind: "AIMService", Name: "other", UID: "other-uid", Controller: ptr.To(true)}}
+	labeled := func(profile string) metav1.ObjectMeta {
+		return metav1.ObjectMeta{Labels: map[string]string{constants.LabelProfile: profile}}
+	}
+	cache := func(name, profile string, owners []metav1.OwnerReference) aimv1alpha2.AIMProfileCache {
+		return aimv1alpha2.AIMProfileCache{
+			ObjectMeta: metav1.ObjectMeta{Name: name, OwnerReferences: owners},
+			Spec:       aimv1alpha2.AIMProfileCacheSpec{ProfileName: profile},
+		}
+	}
+	overlay := func(name string) aimv1alpha2.AIMProfile {
+		return aimv1alpha2.AIMProfile{ObjectMeta: metav1.ObjectMeta{Name: name, OwnerReferences: owner}}
+	}
+	pods := func(profiles ...string) *controllerutils.FetchResult[*corev1.PodList] {
+		list := &corev1.PodList{}
+		for _, profile := range profiles {
+			list.Items = append(list.Items, corev1.Pod{ObjectMeta: labeled(profile)})
+		}
+		return &controllerutils.FetchResult[*corev1.PodList]{Value: list}
+	}
+	deployment := func(desired, available int32) *appsv1.Deployment {
+		return &appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Generation: 2},
+			Spec:       appsv1.DeploymentSpec{Replicas: ptr.To(desired)},
+			Status: appsv1.DeploymentStatus{
+				ObservedGeneration: 2, Replicas: desired, UpdatedReplicas: desired, AvailableReplicas: available,
+			},
+		}
+	}
+	rolledOut := deployment(1, 1)
+
+	tests := []struct {
+		name        string
+		isvcProfile string
+		pods        *controllerutils.FetchResult[*corev1.PodList]
+		deployment  *appsv1.Deployment
+		want        []string
+	}{
+		{name: "rollout onto profile-b finished", isvcProfile: "profile-b", pods: pods("profile-b"), deployment: rolledOut, want: []string{"cache-a", "profile-a"}},
+		{name: "InferenceService still on profile-a", isvcProfile: "profile-a", pods: pods("profile-a"), deployment: rolledOut},
+		{name: "InferenceService on profile-a and no pods observed", isvcProfile: "profile-a", pods: pods(), deployment: rolledOut},
+		{name: "pod on profile-a still running", isvcProfile: "profile-b", pods: pods("profile-b", "profile-a"), deployment: rolledOut},
+		{name: "old ReplicaSet scaled to 0 and the new pod Pending", isvcProfile: "profile-b", pods: pods("profile-b"), deployment: deployment(1, 0)},
+		{name: "scaled to zero on profile-b", isvcProfile: "profile-b", pods: pods(), deployment: deployment(0, 0)},
+		{name: "predictor Deployment not observed", isvcProfile: "profile-b", pods: pods("profile-b")},
+		{name: "pods not observed", isvcProfile: "profile-b", deployment: rolledOut},
+		{name: "pod list failed", isvcProfile: "profile-b", pods: &controllerutils.FetchResult[*corev1.PodList]{Error: errors.New("boom")}, deployment: rolledOut},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			isvc := currentReadyInferenceService("ns")
+			isvc.Labels = labeled(tt.isvcProfile).Labels
+			obs := ServiceObservation{
+				ServiceFetchResult: ServiceFetchResult{
+					service:              service,
+					inferenceService:     controllerutils.FetchResult[*servingv1beta1.InferenceService]{Value: isvc},
+					inferenceServicePods: tt.pods,
+					predictorDeployment:  controllerutils.FetchResult[*appsv1.Deployment]{Value: tt.deployment},
+					serviceProfileCaches: controllerutils.FetchResult[*aimv1alpha2.AIMProfileCacheList]{Value: &aimv1alpha2.AIMProfileCacheList{
+						Items: []aimv1alpha2.AIMProfileCache{
+							cache("cache-a", "profile-a", owner),
+							cache("cache-b", "profile-b", owner),
+							cache("cache-a-other-service", "profile-a", otherOwner),
+						},
+					}},
+					serviceOverlayProfiles: controllerutils.FetchResult[*aimv1alpha2.AIMProfileList]{Value: &aimv1alpha2.AIMProfileList{
+						Items: []aimv1alpha2.AIMProfile{overlay("profile-a"), overlay("profile-b")},
+					}},
+				},
+				profileName: "profile-b",
+			}
+
+			plan := controllerutils.PlanResult{}
+			planStaleChildCleanup(&plan, obs, logr.Discard())
+
+			var got []string
+			for _, obj := range plan.GetToDelete() {
+				got = append(got, obj.GetName())
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Errorf("deleted %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestGetProfileCacheHealth_pausedCache(t *testing.T) {
+	pausedNote := "; AIMProfileCache reconciliation is paused by the " +
+		constants.AnnotationReconciliationPaused + " annotation, so its status will not change until the annotation is removed"
+	pc := &aimv1alpha2.AIMProfileCache{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "cache-a",
+			Namespace:   "ns",
+			Annotations: map[string]string{constants.AnnotationReconciliationPaused: "true"},
+		},
+		Status: aimv1alpha2.AIMProfileCacheStatus{
+			Status: constants.AIMStatusProgressing,
+			Conditions: []metav1.Condition{{
+				Type: controllerutils.ConditionTypeReady, Status: metav1.ConditionFalse, Message: "Downloading",
+			}},
+		},
+	}
+	notFound := apierrors.NewNotFound(schema.GroupResource{Group: "aim.eai.amd.com", Resource: "aimprofilecaches"}, "")
+	stale := &profilecache.StatusStaleError{
+		Namespace: "ns", Name: "cache-a", Generation: 2, ObservedGeneration: 1, Paused: true,
+	}
+
+	for _, tt := range []struct {
+		name        string
+		cachingMode aimv1alpha1.AIMCachingMode
+		fetch       ServiceFetchResult
+		wantReason  string
+		wantMessage string
+	}{
+		{
+			name:        "not ready",
+			fetch:       ServiceFetchResult{profileCache: controllerutils.FetchResult[*aimv1alpha2.AIMProfileCache]{Value: pc}},
+			wantReason:  "ProfileCacheNotReady",
+			wantMessage: "Profile cache cache-a is Progressing: Downloading" + pausedNote,
+		},
+		{
+			name: "stale Shared cache",
+			fetch: ServiceFetchResult{
+				profileCache:        controllerutils.FetchResult[*aimv1alpha2.AIMProfileCache]{Error: notFound},
+				runtimeProfileCache: controllerutils.FetchResult[*aimv1alpha2.AIMProfileCache]{Error: stale},
+			},
+			wantReason:  "ProfileCacheNotReady",
+			wantMessage: "Shared " + stale.Error(),
+		},
+		{
+			name:        "Dedicated service ignores the stale Shared cache",
+			cachingMode: aimv1alpha1.CachingModeDedicated,
+			fetch: ServiceFetchResult{
+				profileCache:        controllerutils.FetchResult[*aimv1alpha2.AIMProfileCache]{Error: notFound},
+				runtimeProfileCache: controllerutils.FetchResult[*aimv1alpha2.AIMProfileCache]{Error: stale},
+			},
+			wantReason:  "ProfileCacheNotFound",
+			wantMessage: "Profile cache not yet created",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			fetch := tt.fetch
+			fetch.service = &aimv1alpha2.AIMService{Spec: aimv1alpha1.AIMServiceSpec{
+				Caching: &aimv1alpha1.AIMServiceCachingConfig{Mode: tt.cachingMode},
+			}}
+			health := ServiceObservation{ServiceFetchResult: fetch}.getProfileCacheHealth()
+			if health.State != constants.AIMStatusProgressing || len(health.Errors) != 0 ||
+				health.Reason != tt.wantReason || health.Message != tt.wantMessage {
+				t.Errorf("health = %s/%s: %q (errors %v), want Progressing/%s: %q",
+					health.State, health.Reason, health.Message, health.Errors, tt.wantReason, tt.wantMessage)
+			}
+		})
+	}
+}
+
+func TestProfileRuntimeHealth_StaleSharedCacheIsConverging(t *testing.T) {
+	stale := &profilecache.StatusStaleError{Namespace: "ns", Name: "cache-a", Generation: 2, ObservedGeneration: 1}
+	runtimeName := serving.RuntimeName(testClusterProfileName)
+	obs := ServiceObservation{
+		resolvedProfileSpec:   sampleProfileSpec(),
+		resolvedProfileStatus: &aimv1alpha2.AIMProfileStatus{Status: constants.AIMStatusReady},
+		ServiceFetchResult: ServiceFetchResult{
+			runtimeProfileCache: controllerutils.FetchResult[*aimv1alpha2.AIMProfileCache]{Error: stale},
+			profileRuntime: controllerutils.FetchResult[*kservev1alpha1.ServingRuntime]{
+				Error: apierrors.NewNotFound(schema.GroupResource{Resource: "servingruntimes"}, runtimeName),
+			},
+			profileRuntimeConfigMap: controllerutils.FetchResult[*corev1.ConfigMap]{
+				Error: apierrors.NewNotFound(schema.GroupResource{Resource: "configmaps"}, runtimeName),
+			},
+		},
+	}
+
+	health := obs.getProfileRuntimeHealth()
+	if health.State != constants.AIMStatusProgressing || len(health.Errors) != 0 ||
+		health.Reason != reasonProfileRuntimeConverging || !strings.Contains(health.Message, stale.Error()) {
+		t.Fatalf("health = %s/%s: %q (errors %v), want Progressing/%s naming the stale cache",
+			health.State, health.Reason, health.Message, health.Errors, reasonProfileRuntimeConverging)
+	}
 }

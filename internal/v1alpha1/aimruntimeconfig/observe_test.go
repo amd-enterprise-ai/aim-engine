@@ -26,8 +26,12 @@ package aimruntimeconfig
 
 import (
 	"context"
+	"reflect"
 	"testing"
 
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
@@ -165,6 +169,52 @@ func TestFetchRuntimeConfig_MergeNamespaceOverridesCluster(t *testing.T) {
 	// Cluster value should be preserved where namespace didn't override
 	if result.Value.Storage.DefaultStorageClassName == nil || *result.Value.Storage.DefaultStorageClassName != "cluster-sc" {
 		t.Error("expected DefaultStorageClassName from cluster to be preserved")
+	}
+}
+
+// Named runtime configs do not inherit the default cluster config, so a
+// service that selects one deploys aim-base from the model image's registry
+// unless the named config sets baseImageRegistry itself.
+func TestFetchRuntimeConfig_NamedDoesNotInheritDefaultBaseImageRegistry(t *testing.T) {
+	defaultClusterConfig := &aimv1alpha1.AIMClusterRuntimeConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: DefaultRuntimeConfigName},
+		Spec: aimv1alpha1.AIMClusterRuntimeConfigSpec{
+			AIMRuntimeConfigCommon: aimv1alpha1.AIMRuntimeConfigCommon{
+				BaseImageRegistry: "registry.example.com/amdenterpriseai",
+			},
+		},
+	}
+	namedNamespaceConfig := &aimv1alpha1.AIMRuntimeConfig{
+		ObjectMeta: metav1.ObjectMeta{Name: "routing", Namespace: "test-ns"},
+		Spec: aimv1alpha1.AIMRuntimeConfigSpec{
+			AIMRuntimeConfigCommon: aimv1alpha1.AIMRuntimeConfigCommon{
+				AIMServiceRuntimeConfig: aimv1alpha1.AIMServiceRuntimeConfig{
+					Routing: &aimv1alpha1.AIMRuntimeRoutingConfig{
+						Enabled: ptr.To(true),
+					},
+				},
+			},
+		},
+	}
+
+	result := FetchMergedRuntimeConfig(
+		context.Background(),
+		newFakeClient(defaultClusterConfig, namedNamespaceConfig),
+		"routing",
+		"test-ns",
+	)
+
+	if result.HasError() {
+		t.Fatalf("unexpected error: %v", result.Error)
+	}
+	if result.Value == nil {
+		t.Fatal("expected merged config")
+	}
+	if result.Value.Routing == nil || result.Value.Routing.Enabled == nil || !*result.Value.Routing.Enabled {
+		t.Fatal("expected routing from named namespace config")
+	}
+	if got := BaseImageRegistry(result.Value); got != "" {
+		t.Fatalf("BaseImageRegistry = %q, want unset; the default cluster config must not leak into a named config", got)
 	}
 }
 
@@ -324,6 +374,71 @@ func TestMergeRuntimeConfigsReplacesS3ConnectionAtomically(t *testing.T) {
 	if merged.Artifact.S3.Auth == nil ||
 		merged.Artifact.S3.Auth.Mode != aimv1alpha1.S3AuthModeAnonymous {
 		t.Errorf("auth = %#v, want namespace anonymous auth", merged.Artifact.S3.Auth)
+	}
+}
+
+func TestMergeRuntimeConfigs_DownloadJobResourcesNamespacePrecedence(t *testing.T) {
+	newCluster := func() *aimv1alpha1.AIMRuntimeConfigCommon {
+		return &aimv1alpha1.AIMRuntimeConfigCommon{
+			Artifact: &aimv1alpha1.AIMArtifactConfig{
+				ModelDownloadImage: "registry.example.com/downloader:v1",
+				DownloadJobResources: &corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{
+						corev1.ResourceCPU:    resource.MustParse("1"),
+						corev1.ResourceMemory: resource.MustParse("2Gi"),
+					},
+					Limits: corev1.ResourceList{
+						corev1.ResourceCPU:    resource.MustParse("4"),
+						corev1.ResourceMemory: resource.MustParse("8Gi"),
+					},
+				},
+			},
+		}
+	}
+	memoryLimitOnly := &corev1.ResourceRequirements{
+		Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("16Gi")},
+	}
+
+	tests := []struct {
+		name      string
+		namespace *aimv1alpha1.AIMArtifactConfig
+		cluster   *aimv1alpha1.AIMRuntimeConfigCommon
+		want      *corev1.ResourceRequirements
+	}{
+		{
+			name:    "unset keeps cluster's",
+			cluster: newCluster(),
+			want:    newCluster().Artifact.DownloadJobResources,
+		},
+		{
+			name:      "set value replaces cluster's without merging keys",
+			namespace: &aimv1alpha1.AIMArtifactConfig{DownloadJobResources: memoryLimitOnly},
+			cluster:   newCluster(),
+			want:      memoryLimitOnly,
+		},
+		{
+			name:      "empty value replaces cluster's",
+			namespace: &aimv1alpha1.AIMArtifactConfig{DownloadJobResources: &corev1.ResourceRequirements{}},
+			cluster:   newCluster(),
+			want:      &corev1.ResourceRequirements{},
+		},
+		{
+			name:      "set value applies when cluster has no artifact config",
+			namespace: &aimv1alpha1.AIMArtifactConfig{DownloadJobResources: &corev1.ResourceRequirements{}},
+			cluster:   &aimv1alpha1.AIMRuntimeConfigCommon{},
+			want:      &corev1.ResourceRequirements{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			namespace := &aimv1alpha1.AIMRuntimeConfigCommon{Artifact: tt.namespace}
+
+			merged := mergeRuntimeConfigs(namespace, tt.cluster)
+
+			if !equality.Semantic.DeepEqual(merged.Artifact.DownloadJobResources, tt.want) {
+				t.Errorf("downloadJobResources = %v, want %v", merged.Artifact.DownloadJobResources, tt.want)
+			}
+		})
 	}
 }
 
@@ -678,5 +793,170 @@ func TestMergeRuntimeConfigs_AdditionalCABundleNamespacePrecedence(t *testing.T)
 	}
 	if got := merged.AdditionalCABundleRef.Key; got != "bundle.pem" {
 		t.Errorf("key = %q, want bundle.pem", got)
+	}
+}
+
+func TestMergeRuntimeConfigs_TolerationsNamespacePrecedence(t *testing.T) {
+	gpuTaint := corev1.Toleration{Key: "amd.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}
+	poolTaint := corev1.Toleration{Key: "pool", Operator: corev1.TolerationOpEqual, Value: "inference", Effect: corev1.TaintEffectNoSchedule}
+	withTolerations := func(tolerations []corev1.Toleration) *aimv1alpha1.AIMRuntimeConfigCommon {
+		config := &aimv1alpha1.AIMRuntimeConfigCommon{}
+		config.Tolerations = tolerations
+		return config
+	}
+	cluster := withTolerations([]corev1.Toleration{gpuTaint, poolTaint})
+
+	tests := []struct {
+		name      string
+		namespace []corev1.Toleration
+		want      []corev1.Toleration
+	}{
+		{name: "unset keeps cluster's", namespace: nil, want: []corev1.Toleration{gpuTaint, poolTaint}},
+		{name: "list replaces cluster's", namespace: []corev1.Toleration{poolTaint}, want: []corev1.Toleration{poolTaint}},
+		{name: "empty list removes cluster's", namespace: []corev1.Toleration{}, want: []corev1.Toleration{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			merged := mergeRuntimeConfigs(withTolerations(tt.namespace), cluster)
+			if !reflect.DeepEqual(merged.Tolerations, tt.want) {
+				t.Errorf("tolerations = %v, want %v", merged.Tolerations, tt.want)
+			}
+		})
+	}
+}
+
+func TestMergeRuntimeConfigs_CachingEnvNamespaceOverClusterByName(t *testing.T) {
+	withCachingEnv := func(env []corev1.EnvVar) *aimv1alpha1.AIMRuntimeConfigCommon {
+		config := &aimv1alpha1.AIMRuntimeConfigCommon{}
+		if env != nil {
+			config.Caching = &aimv1alpha1.AIMRuntimeConfigCachingConfig{Env: env}
+		}
+		return config
+	}
+	clusterEnv := []corev1.EnvVar{
+		{Name: "HTTPS_PROXY", Value: "http://cluster-proxy:3128"},
+		{Name: "AIM_DOWNLOADER_PROTOCOL", Value: "HTTP"},
+	}
+
+	tests := []struct {
+		name         string
+		clusterEnv   []corev1.EnvVar
+		namespaceEnv []corev1.EnvVar
+		want         []corev1.EnvVar
+	}{
+		{
+			name:       "namespace unset keeps cluster's",
+			clusterEnv: clusterEnv,
+			want:       clusterEnv,
+		},
+		{
+			name:         "cluster unset keeps namespace's",
+			namespaceEnv: []corev1.EnvVar{{Name: "HF_TOKEN", Value: "namespace-token"}},
+			want:         []corev1.EnvVar{{Name: "HF_TOKEN", Value: "namespace-token"}},
+		},
+		{
+			name:       "namespace wins by name and cluster-only names stay",
+			clusterEnv: clusterEnv,
+			namespaceEnv: []corev1.EnvVar{
+				{Name: "HTTPS_PROXY", Value: "http://namespace-proxy:3128"},
+				{Name: "HF_TOKEN", Value: "namespace-token"},
+			},
+			want: []corev1.EnvVar{
+				{Name: "HTTPS_PROXY", Value: "http://namespace-proxy:3128"},
+				{Name: "AIM_DOWNLOADER_PROTOCOL", Value: "HTTP"},
+				{Name: "HF_TOKEN", Value: "namespace-token"},
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			merged := mergeRuntimeConfigs(withCachingEnv(tt.namespaceEnv), withCachingEnv(tt.clusterEnv))
+
+			if got := CachingEnv(merged); !reflect.DeepEqual(got, tt.want) {
+				t.Errorf("caching env = %v, want %v", got, tt.want)
+			}
+			if len(merged.Env) != 0 {
+				t.Errorf("spec.env = %v, want caching env kept out of it", merged.Env)
+			}
+		})
+	}
+}
+
+func TestCachingEnv(t *testing.T) {
+	env := []corev1.EnvVar{{Name: "HF_TOKEN", Value: "token"}}
+	if got := CachingEnv(nil); got != nil {
+		t.Errorf("CachingEnv(nil) = %v, want nil", got)
+	}
+	if got := CachingEnv(&aimv1alpha1.AIMRuntimeConfigCommon{}); got != nil {
+		t.Errorf("CachingEnv(no caching) = %v, want nil", got)
+	}
+	config := &aimv1alpha1.AIMRuntimeConfigCommon{
+		AIMServiceRuntimeConfig: aimv1alpha1.AIMServiceRuntimeConfig{
+			Env: []corev1.EnvVar{{Name: "INFERENCE_ONLY", Value: "1"}},
+		},
+		Caching: &aimv1alpha1.AIMRuntimeConfigCachingConfig{Env: env},
+	}
+	if got := CachingEnv(config); !reflect.DeepEqual(got, env) {
+		t.Errorf("CachingEnv = %v, want %v", got, env)
+	}
+}
+
+func TestMergeRuntimeConfigs_SecurityContextsNamespacePrecedence(t *testing.T) {
+	newCluster := func() *aimv1alpha1.AIMRuntimeConfigCommon {
+		config := &aimv1alpha1.AIMRuntimeConfigCommon{}
+		config.PodSecurityContext = &corev1.PodSecurityContext{
+			RunAsNonRoot:       ptr.To(true),
+			FSGroup:            ptr.To(int64(1000)),
+			SupplementalGroups: []int64{44, 110},
+		}
+		config.SecurityContext = &corev1.SecurityContext{
+			AllowPrivilegeEscalation: ptr.To(false),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		}
+		return config
+	}
+	namespacePod := &corev1.PodSecurityContext{RunAsUser: ptr.To(int64(2000))}
+	namespaceContainer := &corev1.SecurityContext{ReadOnlyRootFilesystem: ptr.To(true)}
+
+	tests := []struct {
+		name               string
+		namespacePod       *corev1.PodSecurityContext
+		namespaceContainer *corev1.SecurityContext
+		wantPod            *corev1.PodSecurityContext
+		wantContainer      *corev1.SecurityContext
+	}{
+		{
+			name:          "unset keeps cluster's",
+			wantPod:       newCluster().PodSecurityContext,
+			wantContainer: newCluster().SecurityContext,
+		},
+		{
+			name:               "set object replaces cluster's without merging fields",
+			namespacePod:       namespacePod,
+			namespaceContainer: namespaceContainer,
+			wantPod:            namespacePod,
+			wantContainer:      namespaceContainer,
+		},
+		{
+			name:               "empty object replaces cluster's",
+			namespacePod:       &corev1.PodSecurityContext{},
+			namespaceContainer: &corev1.SecurityContext{},
+			wantPod:            &corev1.PodSecurityContext{},
+			wantContainer:      &corev1.SecurityContext{},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			namespace := &aimv1alpha1.AIMRuntimeConfigCommon{}
+			namespace.PodSecurityContext = tt.namespacePod
+			namespace.SecurityContext = tt.namespaceContainer
+			merged := mergeRuntimeConfigs(namespace, newCluster())
+			if !reflect.DeepEqual(merged.PodSecurityContext, tt.wantPod) {
+				t.Errorf("podSecurityContext = %v, want %v", merged.PodSecurityContext, tt.wantPod)
+			}
+			if !reflect.DeepEqual(merged.SecurityContext, tt.wantContainer) {
+				t.Errorf("securityContext = %v, want %v", merged.SecurityContext, tt.wantContainer)
+			}
+		})
 	}
 }

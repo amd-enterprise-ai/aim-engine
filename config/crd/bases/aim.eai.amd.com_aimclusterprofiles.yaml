@@ -172,6 +172,13 @@ spec:
                 - optimized
                 - any
                 type: string
+              baseImageRef:
+                description: |-
+                  BaseImageRef is the clean AIM runtime image to use when a derivation or
+                  service overlay replaces this deployable profile's modelSources. Image
+                  discovery populates it from AIM_BASE_IMAGE_REF.
+                minLength: 1
+                type: string
               containerEnv:
                 description: ContainerEnv specifies container-level env vars for the
                   AIM runtime process (K8s pod spec).
@@ -199,7 +206,9 @@ spec:
                           description: Selects a key of a ConfigMap.
                           properties:
                             key:
-                              description: The key to select.
+                              description: |-
+                                The key to select from the ConfigMap's Data field.
+                                Keys in the BinaryData field are not currently propagated to container env vars.
                               type: string
                             name:
                               default: ""
@@ -391,6 +400,20 @@ spec:
                   - throughput
                 description: Metric is the optimization target for this profile.
                 type: string
+              minHostMemory:
+                anyOf:
+                - type: integer
+                - type: string
+                description: |-
+                  MinHostMemory is the minimum host RAM per replica, excluding /dev/shm,
+                  e.g. 256Gi. It raises the memory request and limit AIM Engine generates.
+                  Explicit memory in spec.resources or AIMService spec.resources wins.
+                pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                x-kubernetes-int-or-string: true
+                x-kubernetes-validations:
+                - message: minHostMemory must be at least 1Mi; write it with a unit,
+                    e.g. 256Gi
+                  rule: '!quantity(string(self)).isLessThan(quantity(''1Mi''))'
               modelId:
                 description: |-
                   ModelId is the specific model / HuggingFace URI (e.g., "qwen/qwen3-32b-fp8").
@@ -406,6 +429,30 @@ spec:
                     AIMModelSource describes a model artifact that must be downloaded for inference.
                     Discovery extracts these from the container's configuration to enable caching and validation.
                   properties:
+                    downloadFilter:
+                      description: |-
+                        DownloadFilter declares which files of this source to download, overriding the
+                        runtime config filter and the hf:// subdirectory-exclude default.
+                        An empty object downloads every file.
+                      properties:
+                        exclude:
+                          description: |-
+                            Exclude specifies glob patterns for files to skip.
+                            Files matching any exclude pattern are removed after include filtering.
+                            Patterns use fnmatch syntax (e.g., ["*/*", "*.bin"]).
+                          items:
+                            type: string
+                          type: array
+                        include:
+                          description: |-
+                            Include specifies glob patterns for files to download.
+                            Only files matching at least one pattern are considered.
+                            If empty, all files pass the include check.
+                            Patterns use fnmatch syntax (e.g., ["*.safetensors", "config.json"]).
+                          items:
+                            type: string
+                          type: array
+                      type: object
                     env:
                       description: |-
                         Env specifies per-source credential overrides.
@@ -435,7 +482,9 @@ spec:
                                 description: Selects a key of a ConfigMap.
                                 properties:
                                   key:
-                                    description: The key to select.
+                                    description: |-
+                                      The key to select from the ConfigMap's Data field.
+                                      Keys in the BinaryData field are not currently propagated to container env vars.
                                     type: string
                                   name:
                                     default: ""
@@ -747,8 +796,10 @@ spec:
             properties:
               baseImage:
                 description: |-
-                  BaseImage is the AIM_BASE_IMAGE_REF the inspector extracted from the
-                  source image when this profile was materialised by AIMModel discovery.
+                  BaseImage is the canonical runtime lineage: spec.baseImageRef when set,
+                  otherwise the AIM_BASE_IMAGE_REF that AIMModel discovery extracted from
+                  the source image, as recorded. Derivations that replace model sources
+                  deploy it as described on spec.
                 type: string
               conditions:
                 description: Conditions represent the latest observations of profile
@@ -822,10 +873,34 @@ spec:
                 type: string
               matchingNodes:
                 description: |-
-                  MatchingNodes is the count of cluster nodes matching both the accelerator
-                  model label and status.resources requests. Zero means NotAvailable.
+                  MatchingNodes is the count of cluster nodes that can serve the profile:
+                  nodes matching the accelerator labels and status.resources requests, and
+                  nodes whose AMD GPU DRA devices match the profile. Zero means
+                  NotAvailable.
                 format: int32
                 type: integer
+              matchingNodesByAllocation:
+                description: |-
+                  MatchingNodesByAllocation counts the nodes matching a GPU profile by how
+                  they present their GPUs: as device-plugin resources, or through the AMD
+                  GPU DRA driver. Unset for profiles without a GPU requirement.
+                properties:
+                  devicePlugin:
+                    description: |-
+                      DevicePlugin is the number of matching nodes that advertise their GPUs as
+                      device-plugin resources, such as amd.com/gpu.
+                    format: int32
+                    type: integer
+                  dra:
+                    description: |-
+                      DRA is the number of matching nodes whose GPUs are published by the AMD
+                      GPU DRA driver in gpu.amd.com ResourceSlices.
+                    format: int32
+                    type: integer
+                required:
+                - devicePlugin
+                - dra
+                type: object
               observedGeneration:
                 description: ObservedGeneration is the most recent generation observed
                   by the controller.

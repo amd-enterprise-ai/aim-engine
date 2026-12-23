@@ -53,7 +53,7 @@ const (
 	ConditionTypeConfigValid           = "ConfigValid"
 	ConditionTypeReady                 = "Ready"
 
-	// Component condition suffix (e.g., "ModelReady", "TemplateReady")
+	// Component condition suffix (e.g., "ProfileReady", "ProfileCacheReady")
 	ComponentConditionSuffix = "Ready"
 
 	// DependenciesReachable condition reasons
@@ -84,6 +84,14 @@ const (
 	MessageComponentsNotReady = "Some components are not ready"
 	MessageProgressing        = "Waiting for components to become ready"
 	MessageInfraError         = "Infrastructure error - waiting for retry"
+
+	// ReasonApplyFailed marks the condition of a best-effort object whose
+	// apply failed (see PlanResult.ApplyWithForceBestEffort).
+	ReasonApplyFailed = "ApplyFailed"
+
+	// BestEffortApplyRetryInterval is how soon a reconcile with a failed
+	// best-effort apply is retried.
+	BestEffortApplyRetryInterval = 30 * time.Second
 )
 
 // PlanResult contains the desired state changes from the PlanResources phase.
@@ -110,6 +118,18 @@ type PlanResult struct {
 	// are garbage collected with the owner.
 	toApplyWithForce []client.Object
 
+	// toApplyAs are objects applied without owner references under another
+	// controller's field manager. See ApplyAs.
+	toApplyAs []FieldManagerApply
+
+	// toApplyFields are partial objects applied without owner references under a
+	// field manager of their own. See ApplyFields.
+	toApplyFields []FieldApply
+	// toApplyWithForceBestEffort are owned objects force-applied after every
+	// other bucket succeeded, without failing the reconcile. See
+	// ApplyWithForceBestEffort.
+	toApplyWithForceBestEffort []bestEffortApply
+
 	// toDelete are objects to delete
 	toDelete []client.Object
 
@@ -126,6 +146,28 @@ type PlanResult struct {
 	// after the specified duration. Use this when the reconciler cannot proceed
 	// (e.g., blocked by a rate limit) but should retry later.
 	RequeueAfter time.Duration
+}
+
+// FieldManagerApply is an object queued by PlanResult.ApplyAs.
+type FieldManagerApply struct {
+	Object       client.Object
+	FieldManager string
+}
+
+// FieldApply is a partial object queued by PlanResult.ApplyFields.
+type FieldApply struct {
+	Object             client.Object
+	FieldManagerSuffix string
+	Event              *FieldApplyEvent
+}
+
+// FieldApplyEvent is a Normal event recorded on Target once its FieldApply
+// succeeds. Target is the observed object, not the partial one, so the event
+// carries the UID that `kubectl describe` matches events by.
+type FieldApplyEvent struct {
+	Target  client.Object
+	Reason  string
+	Message string
 }
 
 // Create adds an owned object using atomic create-only semantics.
@@ -153,6 +195,62 @@ func (pr *PlanResult) ApplyWithoutOwnerRef(obj client.Object) {
 // and stops on the first apply error.
 func (pr *PlanResult) ApplyWithForce(obj client.Object) {
 	pr.toApplyWithForce = append(pr.toApplyWithForce, obj)
+}
+
+// ApplyAs force-applies obj via Server-Side Apply under fieldManager instead of
+// this controller's field manager, without an owner reference. Use it for an
+// object another controller is authoritative over and applies under
+// fieldManager: with a single field manager, that controller's next apply
+// removes the fields it no longer sets, which a second manager's ownership
+// would keep. Each manager's objects are applied ConfigMaps first, stopping on
+// the first error, after the unowned bucket.
+func (pr *PlanResult) ApplyAs(obj client.Object, fieldManager string) {
+	pr.toApplyAs = append(pr.toApplyAs, FieldManagerApply{Object: obj, FieldManager: fieldManager})
+}
+
+// ApplyFields sets individual fields on an object another controller (or another
+// planning path of this one) also manages. obj is force-applied via Server-Side
+// Apply under the field manager "<controller field manager>-<fieldManagerSuffix>",
+// without an owner reference, label propagation or controller labels.
+//
+// obj must be an unstructured object carrying only its identity and the fields
+// being set: a typed object also serializes its non-pointer structs and
+// quantities. Every field it carries becomes owned by that dedicated manager, so
+// the fields survive a later apply that omits them when that apply's manager
+// never owned them, and the main manager never becomes a co-owner of the rest of
+// the object. Force takes these fields from any other manager that owns them, so
+// callers must only set fields their controller is authoritative for.
+//
+// Set obj's UID to the observed object's: the API server then rejects the apply
+// when the object is missing or was recreated under the same name, instead of
+// creating it from the partial fields or setting them on the new object. Field
+// applies run after the other applies, and only when they all succeeded. event,
+// when non-nil, is recorded after the apply succeeds.
+func (pr *PlanResult) ApplyFields(obj client.Object, fieldManagerSuffix string, event *FieldApplyEvent) {
+	pr.toApplyFields = append(pr.toApplyFields, FieldApply{
+		Object:             obj,
+		FieldManagerSuffix: fieldManagerSuffix,
+		Event:              event,
+	})
+}
+
+// bestEffortApply is an optional object and the condition its apply failure
+// is reported on.
+type bestEffortApply struct {
+	obj           client.Object
+	conditionType string
+}
+
+// ApplyWithForceBestEffort adds an owned object that is force-applied like
+// ApplyWithForce, but only after every other bucket succeeded, and whose
+// failure does not fail the reconcile: conditionType is set False with
+// ReasonApplyFailed, a Warning event is emitted on the transition, and the
+// reconcile is requeued after BestEffortApplyRetryInterval. Use it only for
+// optional projections that no other reconciler depends on, so an outage of
+// their API (for example a failing admission webhook) cannot hold back the
+// owner's status.
+func (pr *PlanResult) ApplyWithForceBestEffort(obj client.Object, conditionType string) {
+	pr.toApplyWithForceBestEffort = append(pr.toApplyWithForceBestEffort, bestEffortApply{obj: obj, conditionType: conditionType})
 }
 
 // Delete adds an object to be deleted
@@ -201,6 +299,11 @@ func (pr *PlanResult) GetToApply() []client.Object {
 	return pr.toApply
 }
 
+// GetToApplyAs returns the objects to be applied under another field manager (for testing).
+func (pr *PlanResult) GetToApplyAs() []FieldManagerApply {
+	return pr.toApplyAs
+}
+
 // GetToApplyWithoutOwnerRef returns the objects to be applied without owner references (for testing)
 func (pr *PlanResult) GetToApplyWithoutOwnerRef() []client.Object {
 	return pr.toApplyWithoutOwnerRef
@@ -209,6 +312,20 @@ func (pr *PlanResult) GetToApplyWithoutOwnerRef() []client.Object {
 // GetToApplyWithForce returns the objects to be force-applied with owner references (for testing)
 func (pr *PlanResult) GetToApplyWithForce() []client.Object {
 	return pr.toApplyWithForce
+}
+
+// GetToApplyFields returns the partial objects queued by ApplyFields (for testing)
+func (pr *PlanResult) GetToApplyFields() []FieldApply {
+	return pr.toApplyFields
+}
+
+// GetToApplyWithForceBestEffort returns the best-effort force-applied objects (for testing)
+func (pr *PlanResult) GetToApplyWithForceBestEffort() []client.Object {
+	objects := make([]client.Object, 0, len(pr.toApplyWithForceBestEffort))
+	for _, item := range pr.toApplyWithForceBestEffort {
+		objects = append(objects, item.obj)
+	}
+	return objects
 }
 
 // GetToDelete returns the objects to be deleted (for testing)
@@ -227,15 +344,14 @@ func (pr *PlanResult) RequestRequeueAfter(duration time.Duration) {
 // Merge appends every object queued in `other` into this plan. RequeueAfter
 // adopts the smaller non-zero of the two values so the controller wakes up
 // as soon as either contributing pipeline asks to.
-//
-// Used by composite reconcilers that drive several independent sub-plans on
-// the same parent object (e.g. v1alpha1 + v1alpha2 AIMModel pipelines that
-// both produce children).
 func (pr *PlanResult) Merge(other PlanResult) {
 	pr.toCreate = append(pr.toCreate, other.toCreate...)
 	pr.toApply = append(pr.toApply, other.toApply...)
 	pr.toApplyWithoutOwnerRef = append(pr.toApplyWithoutOwnerRef, other.toApplyWithoutOwnerRef...)
+	pr.toApplyAs = append(pr.toApplyAs, other.toApplyAs...)
 	pr.toApplyWithForce = append(pr.toApplyWithForce, other.toApplyWithForce...)
+	pr.toApplyFields = append(pr.toApplyFields, other.toApplyFields...)
+	pr.toApplyWithForceBestEffort = append(pr.toApplyWithForceBestEffort, other.toApplyWithForceBestEffort...)
 	pr.toDelete = append(pr.toDelete, other.toDelete...)
 	for obj, labels := range other.labelExclusions {
 		for label := range labels {
@@ -250,7 +366,8 @@ func (pr *PlanResult) Merge(other PlanResult) {
 
 // StateEngineDecision contains the state engine's analysis and reconciliation directives.
 type StateEngineDecision struct {
-	// ShouldApply is false if ConfigValid/AuthValid/DependenciesReachable is False
+	// ShouldApply is false if a blocking component reports an infrastructure,
+	// auth, invalid-spec or missing-upstream error
 	ShouldApply bool
 
 	// ShouldRequeue is true if infrastructure errors are present (triggers exponential backoff)
@@ -496,6 +613,14 @@ func (p *Pipeline[T, S, F, Obs]) Run(ctx context.Context, obj T) (ctrl.Result, e
 			}
 		}
 
+		// Apply objects under the field managers of the controllers authoritative over them
+		if applyErr == nil && len(planResult.toApplyAs) > 0 {
+			applyErr = applyAs(ctx, p.Client, p.Scheme, planResult.toApplyAs)
+			if applyErr != nil {
+				applyErr = fmt.Errorf("failed to apply resources under another field manager: %w", applyErr)
+			}
+		}
+
 		// Apply force-owned resources (with owner references, SSA + ForceOwnership)
 		if applyErr == nil && len(planResult.toApplyWithForce) > 0 {
 			applyErr = ApplyDesiredStateWithForceFailFast(
@@ -504,6 +629,18 @@ func (p *Pipeline[T, S, F, Obs]) Run(ctx context.Context, obj T) (ctrl.Result, e
 			if applyErr != nil {
 				applyErr = fmt.Errorf("failed to force-apply owned resources: %w", applyErr)
 			}
+		}
+
+		// Apply partial objects under their dedicated field managers
+		if applyErr == nil && len(planResult.toApplyFields) > 0 {
+			applyErr = ApplyFieldsState(ctx, p.Client, p.Recorder, p.GetFullName(), p.Scheme, planResult.toApplyFields)
+			if applyErr != nil {
+				applyErr = fmt.Errorf("failed to apply fields: %w", applyErr)
+			}
+		}
+
+		if applyErr == nil {
+			p.applyBestEffort(ctx, cm, &planResult, obj)
 		}
 	}
 
@@ -568,10 +705,38 @@ func (p *Pipeline[T, S, F, Obs]) Run(ctx context.Context, obj T) (ctrl.Result, e
 	return ctrl.Result{}, nil
 }
 
+// applyBestEffort force-applies each best-effort object independently. A
+// failure is reported on the object's condition and requeues the reconcile
+// instead of failing it.
+func (p *Pipeline[T, S, F, Obs]) applyBestEffort(ctx context.Context, cm *ConditionManager, planResult *PlanResult, owner T) {
+	failed := map[string][]string{}
+	var order []string
+	for _, item := range planResult.toApplyWithForceBestEffort {
+		err := ApplyDesiredStateWithForce(ctx, p.Client, p.GetFullName(), p.Scheme, []client.Object{item.obj}, owner)
+		if err == nil {
+			continue
+		}
+		if _, seen := failed[item.conditionType]; !seen {
+			order = append(order, item.conditionType)
+		}
+		gvk := item.obj.GetObjectKind().GroupVersionKind()
+		failed[item.conditionType] = append(failed[item.conditionType], fmt.Sprintf("%s %s/%s: %v",
+			gvk.Kind, item.obj.GetNamespace(), item.obj.GetName(), err))
+	}
+	for _, conditionType := range order {
+		cm.Set(conditionType, metav1.ConditionFalse, ReasonApplyFailed,
+			"Failed to apply "+strings.Join(failed[conditionType], "; "), AsWarning())
+	}
+	if len(order) > 0 {
+		planResult.RequestRequeueAfter(BestEffortApplyRetryInterval)
+	}
+}
+
 // errorCategories holds the results of error categorization from component health.
 type errorCategories struct {
 	hasInfra                bool
 	hasAuth                 bool
+	hasNonBlockingAuth      bool // Reported on AuthValid without gating readiness or apply
 	hasMissingDownstreamDep bool // Missing dependencies that will self-heal (e.g., resources being created)
 	hasMissingUpstreamDep   bool // Missing dependencies that will not self-heal (e.g., required secret or config)
 	hasInvalidSpec          bool
@@ -579,18 +744,21 @@ type errorCategories struct {
 }
 
 // categorizeComponentErrors collects and categorizes all errors from component health.
+// NonBlocking components contribute only their auth errors, which AuthValid
+// reports without gating.
 func categorizeComponentErrors(componentHealth []ComponentHealth) errorCategories {
 	var result errorCategories
 	for _, h := range componentHealth {
-		if h.NonBlocking {
-			continue
-		}
 		for _, err := range h.Errors {
 			if err == nil {
 				continue
 			}
-			categorized := CategorizeError(err)
-			switch categorized.Category() {
+			category := CategorizeError(err).Category()
+			if h.NonBlocking {
+				result.hasNonBlockingAuth = result.hasNonBlockingAuth || category == ErrorCategoryAuth
+				continue
+			}
+			switch category {
 			case ErrorCategoryInfrastructure:
 				result.hasInfra = true
 				result.infraErrors = append(result.infraErrors, err)
@@ -676,7 +844,11 @@ func setComponentConditions(cm *ConditionManager, componentHealth []ComponentHea
 			}
 		}
 
-		cm.Set(conditionType, statusToCondition(state), reason, message, statusToObsLevel(state))
+		obsLevel := statusToObsLevel(state)
+		if h.UserFixable && isErrorState(state) {
+			obsLevel = AsUserWarning()
+		}
+		cm.Set(conditionType, statusToCondition(state), reason, message, obsLevel)
 	}
 }
 
@@ -696,6 +868,8 @@ func preserveGracePeriodState(oldStatus metav1.ConditionStatus) (constants.AIMSt
 func setErrorCategoryConditions(cm *ConditionManager, cats errorCategories) {
 	if cats.hasAuth {
 		cm.Set(ConditionTypeAuthValid, metav1.ConditionFalse, ReasonAuthError, MessageAuthError, AsError())
+	} else if cats.hasNonBlockingAuth {
+		cm.Set(ConditionTypeAuthValid, metav1.ConditionFalse, ReasonAuthError, MessageAuthError, AsUserWarning())
 	} else if oldAuthValid := cm.Get(ConditionTypeAuthValid); oldAuthValid != nil && oldAuthValid.Status == metav1.ConditionFalse {
 		cm.Set(ConditionTypeAuthValid, metav1.ConditionTrue, ReasonAuthValid, MessageAuthValid, AsInfo())
 	}
@@ -721,10 +895,10 @@ func deriveStatusAndSetReadyCondition(cm *ConditionManager, cats errorCategories
 	}
 
 	// Build lookup maps for component states, dependency types, and gating policy.
-	componentStates, componentDepTypes, nonBlockingComponents := buildComponentMaps(componentHealth)
+	componentStates, componentDepTypes, nonBlockingComponents, servingComponents := buildComponentMaps(componentHealth)
 
 	// Scan all gating component conditions and aggregate results.
-	scanResult := scanComponentConditions(cm, componentStates, componentDepTypes, nonBlockingComponents)
+	scanResult := scanComponentConditions(cm, componentStates, componentDepTypes, nonBlockingComponents, servingComponents)
 
 	// Set Ready condition based on scan results
 	setReadyConditionFromScan(cm, scanResult, cats)
@@ -758,16 +932,18 @@ func handleErrorCategories(cm *ConditionManager, cats errorCategories) (constant
 }
 
 // buildComponentMaps creates lookup maps for component states, dependency types, and gating policy.
-func buildComponentMaps(componentHealth []ComponentHealth) (map[string]constants.AIMStatus, map[string]DependencyType, map[string]bool) {
+func buildComponentMaps(componentHealth []ComponentHealth) (map[string]constants.AIMStatus, map[string]DependencyType, map[string]bool, map[string]bool) {
 	componentStates := make(map[string]constants.AIMStatus)
 	componentDepTypes := make(map[string]DependencyType)
 	nonBlockingComponents := make(map[string]bool)
+	servingComponents := make(map[string]bool)
 	for _, h := range componentHealth {
 		componentStates[h.Component] = h.GetState()
 		componentDepTypes[h.Component] = h.DependencyType
 		nonBlockingComponents[h.Component] = h.NonBlocking
+		servingComponents[h.Component] = h.Serving
 	}
-	return componentStates, componentDepTypes, nonBlockingComponents
+	return componentStates, componentDepTypes, nonBlockingComponents, servingComponents
 }
 
 // componentScanResult holds the aggregated results from scanning component conditions.
@@ -777,6 +953,11 @@ type componentScanResult struct {
 	firstErrorComponent string
 	firstErrorReason    string
 	firstErrorMessage   string
+	// The first not-ready component that still serves explains Ready=False
+	// when no component is in an error state.
+	servingComponent string
+	servingReason    string
+	servingMessage   string
 }
 
 // scanComponentConditions scans all gating component Ready conditions and aggregates their status.
@@ -785,6 +966,7 @@ func scanComponentConditions(
 	componentStates map[string]constants.AIMStatus,
 	componentDepTypes map[string]DependencyType,
 	nonBlockingComponents map[string]bool,
+	servingComponents map[string]bool,
 ) componentScanResult {
 	result := componentScanResult{
 		allReady:    true,
@@ -809,6 +991,15 @@ func scanComponentConditions(
 
 		// Process the component status
 		processComponentStatus(cond, componentName, componentStatus, &result)
+
+		if servingComponents[componentName] && componentStatus != constants.AIMStatusReady {
+			if result.servingComponent == "" {
+				result.servingComponent = componentName
+				result.servingReason = cond.Reason
+				result.servingMessage = cond.Message
+			}
+			continue
+		}
 
 		// Keep the worst status
 		if constants.CompareAIMStatus(componentStatus, result.worstStatus) < 0 {
@@ -894,6 +1085,10 @@ func setReadyConditionFromScan(cm *ConditionManager, result componentScanResult,
 
 	// Determine reason for Ready=False
 	reason, message, obsLevel := determineReadyFalseReason(result, cats)
+	if result.firstErrorComponent != "" &&
+		cm.ConfigFor(result.firstErrorComponent+ComponentConditionSuffix).logAsInfo {
+		obsLevel = AsUserWarning()
+	}
 	cm.Set(ConditionTypeReady, metav1.ConditionFalse, reason, message, obsLevel)
 }
 
@@ -906,6 +1101,10 @@ func determineReadyFalseReason(result componentScanResult, cats errorCategories)
 	}
 	if cats.hasInfra {
 		return ReasonDependenciesNotReachable, MessageInfraError, AsError()
+	}
+	if result.servingComponent != "" {
+		message := fmt.Sprintf("Component %s is not ready: %s", result.servingComponent, result.servingMessage)
+		return result.servingReason, message, AsInfo()
 	}
 	return ReasonProgressing, MessageProgressing, AsInfo()
 }

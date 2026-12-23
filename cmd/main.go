@@ -25,9 +25,11 @@ package main
 import (
 	"crypto/tls"
 	"flag"
+	"fmt"
 	"os"
 
 	"go.uber.org/zap/zapcore"
+	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/kubernetes"
 
 	sharedcontroller "github.com/amd-enterprise-ai/aim-engine/internal/controller"
@@ -39,8 +41,12 @@ import (
 	_ "k8s.io/client-go/plugin/pkg/client/auth"
 
 	kservev1alpha1 "github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
+	kservev1alpha2 "github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	kservev1beta1 "github.com/kserve/kserve/pkg/apis/serving/v1beta1"
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/fields"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -59,6 +65,9 @@ import (
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
+	"github.com/amd-enterprise-ai/aim-engine/internal/utils"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha1/aimservice"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/serving"
 	// +kubebuilder:scaffold:imports
 )
 
@@ -78,12 +87,12 @@ func init() {
 
 	// Register KServe schemes
 	utilruntime.Must(kservev1alpha1.AddToScheme(scheme))
+	utilruntime.Must(kservev1alpha2.AddToScheme(scheme))
 	utilruntime.Must(kservev1beta1.AddToScheme(scheme))
 
 	// +kubebuilder:scaffold:scheme
 }
 
-// nolint:gocyclo
 func main() {
 	var metricsAddr string
 	var metricsCertPath, metricsCertName, metricsCertKey string
@@ -93,6 +102,8 @@ func main() {
 	var secureMetrics bool
 	var enableHTTP2 bool
 	var runtimeProjectionModeFlag string
+	var enableLLMInferenceService bool
+	var kserveNamespace string
 	var tlsOpts []func(*tls.Config)
 	flag.StringVar(&metricsAddr, "metrics-bind-address", "0", "The address the metrics endpoint binds to. "+
 		"Use :8443 for HTTPS or :8080 for HTTP, or leave as 0 to disable the metrics service.")
@@ -116,6 +127,14 @@ func main() {
 			"Exhaustive (one scope-appropriate ServingRuntime or ClusterServingRuntime per projectable profile, autoSelect off), "+
 			"Reduced (one model-slug primary ServingRuntime or ClusterServingRuntime per model, autoSelect off), or Both. "+
 			"The lazy namespaced ServingRuntime-keyed projection is always on and not governed by this knob.")
+	flag.BoolVar(&enableLLMInferenceService, "enable-llm-inference-service", true,
+		"Manage KServe LLMInferenceService resources when the serving.kserve.io/v1alpha2 LLMInferenceService "+
+			"and LLMInferenceServiceConfig CRDs are installed: project LLMInferenceServiceConfigs from AIM profiles "+
+			"and serve AIMServices that set spec.servingAPI=LLMInferenceService. Has no effect when the CRDs are absent.")
+	flag.StringVar(&kserveNamespace, "kserve-namespace", "kserve-system",
+		"Namespace of the KServe control plane. KServe's LLMInferenceService controller resolves spec.baseRefs there "+
+			"when they are absent from the service's namespace, so AIMClusterProfiles project their "+
+			"LLMInferenceServiceConfigs into it.")
 	opts := zap.Options{
 		Development: false,
 		// Disable stack traces for errors - they're noisy for expected infrastructure errors.
@@ -138,9 +157,9 @@ func main() {
 	setupLog.Info("KServe ServingRuntime/ClusterServingRuntime projection configured", "mode", runtimeProjectionMode)
 
 	// Install-time override for the artifact-downloader image. The binary bakes
-	// in the public docker.io/amdenterpriseai mirror at build time (via LDFLAGS),
-	// so the promoted public operator is self-sufficient. Private installs that
-	// pull the downloader from a different registry (e.g. docker.io/silogenai)
+	// in the public docker.io/amdenterpriseai org at build time (via LDFLAGS),
+	// so the released operator is self-sufficient. Private installs that
+	// pull the downloader from a different registry (e.g. a private mirror)
 	// set this via the chart's manager.artifactDownloaderImage value, mirroring
 	// how manager.image.repository overrides the operator image itself. An
 	// explicit value here always wins over the compiled-in default.
@@ -227,13 +246,10 @@ func main() {
 		metricsServerOptions.KeyName = metricsCertKey
 	}
 
-	// Deduplicate API-server warning headers so each unique deprecation
-	// warning (notably "aim.eai.amd.com/v1alpha1 AIMService is
-	// deprecated; ...") is logged once per process lifetime instead of
-	// once per reconcile. F9 in the v1alpha2 validation walk recorded
-	// 2055 occurrences over a single ~3h controller lifetime against a
-	// single v1alpha1 AIMService — pure log spam since the actionable
-	// info doesn't change between reconciles.
+	// Deduplicate API-server warning headers so each unique warning, such
+	// as a deprecated API version, is logged once per process lifetime
+	// instead of once per reconcile; its content doesn't change between
+	// reconciles.
 	//
 	// Use controller-runtime's KubeAPIWarningLogger (a
 	// rest.WarningHandlerWithContext) so the warning still benefits from
@@ -246,6 +262,20 @@ func main() {
 	restConfig.WarningHandlerWithContext = logf.NewKubeAPIWarningLogger(logf.KubeAPIWarningLoggerOptions{
 		Deduplicate: true,
 	})
+
+	discoveryClient, err := discovery.NewDiscoveryClientForConfig(restConfig)
+	if err != nil {
+		setupLog.Error(err, "unable to create discovery client")
+		os.Exit(1)
+	}
+	// The cache and the DRA watches need the same answer: the cache fails to
+	// start with an entry for a kind the cluster does not serve.
+	draAPIServed, err := utils.DRAAPIServed(discoveryClient)
+	if err != nil {
+		setupLog.Error(err, "unable to detect DRA support")
+		os.Exit(1)
+	}
+	setupLog.Info("Resolved DRA API support", "groupVersion", resourcev1.SchemeGroupVersion.String(), "served", draAPIServed)
 
 	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
 		Scheme:  scheme,
@@ -260,7 +290,9 @@ func main() {
 		// ServingRuntime's colocated ConfigMap, and an administrator CA bundle —
 		// go through the uncached APIReader instead. User-managed inputs are read
 		// on demand, but their edits do not create a live watch event.
-		Cache:                  configMapCacheOptions(),
+		// Deployments are scoped the same way: the operator only reads predictor
+		// Deployments, which KServe labels with their InferenceService's labels.
+		Cache:                  cacheOptions(draAPIServed),
 		WebhookServer:          webhookServer,
 		HealthProbeBindAddress: probeAddr,
 		LeaderElection:         enableLeaderElection,
@@ -282,150 +314,22 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Create Kubernetes clientset for controllers that need direct API access (e.g., registry operations)
-	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+	llmInferenceService, err := resolveLLMInferenceServiceSupport(
+		discoveryClient, enableLLMInferenceService, kserveNamespace,
+	)
 	if err != nil {
-		setupLog.Error(err, "unable to create Kubernetes clientset")
+		setupLog.Error(err, "unable to detect KServe LLMInferenceService support")
 		os.Exit(1)
 	}
+	setupLog.Info("KServe LLMInferenceService support resolved",
+		"requested", enableLLMInferenceService,
+		"enabled", llmInferenceService.Enabled,
+		"kserveNamespace", llmInferenceService.KServeNamespace)
 
-	if err := (&v1alpha1controller.AIMRuntimeConfigReconciler{
-		Client:   mgr.GetClient(),
-		Recorder: mgr.GetEventRecorderFor("aimruntimeconfig"),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMRuntimeConfig")
+	if err := setupControllers(mgr, runtimeProjectionMode, llmInferenceService, draAPIServed); err != nil {
+		setupLog.Error(err, "unable to set up controllers")
 		os.Exit(1)
 	}
-
-	if err := (&v1alpha1controller.AIMClusterRuntimeConfigReconciler{
-		Client:   mgr.GetClient(),
-		Recorder: mgr.GetEventRecorderFor("aimclusterruntimeconfig"),
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMClusterRuntimeConfig")
-		os.Exit(1)
-	}
-
-	// Setup AIMClusterModelSource controller
-	if err = (&v1alpha1controller.AIMClusterModelSourceReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Clientset: clientset,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMClusterModelSource")
-		os.Exit(1)
-	}
-
-	if err := (&v1alpha1controller.AIMArtifactReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Clientset: clientset,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMArtifact")
-		os.Exit(1)
-	}
-
-	if err := (&v1alpha1controller.AIMTemplateCacheReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Clientset: clientset,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMTemplateCache")
-		os.Exit(1)
-	}
-
-	if err := (&v1alpha1controller.AIMServiceTemplateReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Clientset: clientset,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMServiceTemplate")
-		os.Exit(1)
-	}
-
-	if err := (&v1alpha1controller.AIMClusterServiceTemplateReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Clientset: clientset,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMClusterServiceTemplate")
-		os.Exit(1)
-	}
-
-	if err := (&sharedcontroller.AIMServiceReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Clientset: clientset,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMService")
-		os.Exit(1)
-	}
-	if err := (&v1alpha2controller.AIMProfileReconciler{
-		Client:         mgr.GetClient(),
-		Scheme:         mgr.GetScheme(),
-		Clientset:      clientset,
-		ProjectionMode: runtimeProjectionMode,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMProfile")
-		os.Exit(1)
-	}
-	if err := (&v1alpha2controller.AIMClusterProfileReconciler{
-		Client:         mgr.GetClient(),
-		Scheme:         mgr.GetScheme(),
-		Clientset:      clientset,
-		ProjectionMode: runtimeProjectionMode,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMClusterProfile")
-		os.Exit(1)
-	}
-	if err := (&v1alpha2controller.AIMProfileCacheReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Clientset: clientset,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMProfileCache")
-		os.Exit(1)
-	}
-	if err := (&v1alpha2controller.AIMModelReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Clientset: clientset,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMModel")
-		os.Exit(1)
-	}
-	if err := (&v1alpha2controller.AIMClusterModelReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Clientset: clientset,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMClusterModel")
-		os.Exit(1)
-	}
-	if err := (&v1alpha2controller.AIMProfileSetReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Clientset: clientset,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMProfileSet")
-		os.Exit(1)
-	}
-	if err := (&v1alpha2controller.AIMClusterProfileSetReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Clientset: clientset,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "AIMClusterProfileSet")
-		os.Exit(1)
-	}
-	if err := (&v1alpha2controller.RuntimeProjectionReconciler{
-		Client:    mgr.GetClient(),
-		Scheme:    mgr.GetScheme(),
-		Clientset: clientset,
-	}).SetupWithManager(mgr); err != nil {
-		setupLog.Error(err, "unable to create controller", "controller", "RuntimeProjection")
-		os.Exit(1)
-	}
-	// +kubebuilder:scaffold:builder
 
 	if err := mgr.AddHealthzCheck("healthz", healthz.Ping); err != nil {
 		setupLog.Error(err, "unable to set up health check")
@@ -443,14 +347,183 @@ func main() {
 	}
 }
 
-func configMapCacheOptions() cache.Options {
-	return cache.Options{
-		ByObject: map[client.Object]cache.ByObject{
-			&corev1.ConfigMap{}: {
-				Label: labels.SelectorFromSet(labels.Set{
-					constants.LabelK8sManagedBy: constants.LabelValueManagedBy,
-				}),
-			},
-		},
+// setupControllers registers every AIM controller with the manager.
+func setupControllers(
+	mgr ctrl.Manager,
+	runtimeProjectionMode aimv1alpha2.RuntimeProjectionMode,
+	llmInferenceService serving.LLMInferenceServiceSupport,
+	draAPIServed bool,
+) error {
+	// Create Kubernetes clientset for controllers that need direct API access (e.g., registry operations)
+	clientset, err := kubernetes.NewForConfig(mgr.GetConfig())
+	if err != nil {
+		return fmt.Errorf("create Kubernetes clientset: %w", err)
 	}
+
+	if err := (&v1alpha1controller.AIMRuntimeConfigReconciler{
+		Client:   mgr.GetClient(),
+		Recorder: mgr.GetEventRecorderFor("aimruntimeconfig"), //nolint:staticcheck // SA1019: migrating to events.k8s.io/v1 (GetEventRecorder) requires RBAC and call-site changes.
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("AIMRuntimeConfig: %w", err)
+	}
+
+	if err := (&v1alpha1controller.AIMClusterRuntimeConfigReconciler{
+		Client:   mgr.GetClient(),
+		Recorder: mgr.GetEventRecorderFor("aimclusterruntimeconfig"), //nolint:staticcheck // SA1019: migrating to events.k8s.io/v1 (GetEventRecorder) requires RBAC and call-site changes.
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("AIMClusterRuntimeConfig: %w", err)
+	}
+
+	// Setup AIMClusterModelSource controller
+	if err = (&v1alpha1controller.AIMClusterModelSourceReconciler{
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		Clientset: clientset,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("AIMClusterModelSource: %w", err)
+	}
+
+	if err := (&v1alpha1controller.AIMArtifactReconciler{
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		Clientset: clientset,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("AIMArtifact: %w", err)
+	}
+
+	// Autoscaled AIMServices feed KEDA through an OpenTelemetry Operator
+	// collector sidecar. The API is optional: without it, the services whose
+	// collector AIM Engine creates report ConfigValid=False. Installing it
+	// later requires a restart.
+	otelCollectorServed, err := aimservice.DetectOpenTelemetryCollectorAPI(clientset.Discovery())
+	if err != nil {
+		return fmt.Errorf("discover the OpenTelemetryCollector API: %w", err)
+	}
+	setupLog.Info("Resolved OpenTelemetryCollector API support",
+		"groupVersionKind", aimservice.OpenTelemetryCollectorGVK().String(),
+		"served", otelCollectorServed)
+
+	if err := (&sharedcontroller.AIMServiceReconciler{
+		DRAAPIServed:                 draAPIServed,
+		Client:                       mgr.GetClient(),
+		Scheme:                       mgr.GetScheme(),
+		Clientset:                    clientset,
+		LLMInferenceService:          llmInferenceService,
+		OpenTelemetryCollectorServed: otelCollectorServed,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("AIMService: %w", err)
+	}
+	if err := (&v1alpha2controller.AIMProfileReconciler{
+		DRAAPIServed:        draAPIServed,
+		Client:              mgr.GetClient(),
+		Scheme:              mgr.GetScheme(),
+		Clientset:           clientset,
+		ProjectionMode:      runtimeProjectionMode,
+		LLMInferenceService: llmInferenceService,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("AIMProfile: %w", err)
+	}
+	if err := (&v1alpha2controller.AIMClusterProfileReconciler{
+		DRAAPIServed:        draAPIServed,
+		Client:              mgr.GetClient(),
+		Scheme:              mgr.GetScheme(),
+		Clientset:           clientset,
+		ProjectionMode:      runtimeProjectionMode,
+		LLMInferenceService: llmInferenceService,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("AIMClusterProfile: %w", err)
+	}
+	if err := (&v1alpha2controller.AIMProfileCacheReconciler{
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		Clientset: clientset,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("AIMProfileCache: %w", err)
+	}
+	if err := (&v1alpha2controller.AIMModelReconciler{
+		DRAAPIServed: draAPIServed,
+		Client:       mgr.GetClient(),
+		Scheme:       mgr.GetScheme(),
+		Clientset:    clientset,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("AIMModel: %w", err)
+	}
+	if err := (&v1alpha2controller.AIMClusterModelReconciler{
+		DRAAPIServed: draAPIServed,
+		Client:       mgr.GetClient(),
+		Scheme:       mgr.GetScheme(),
+		Clientset:    clientset,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("AIMClusterModel: %w", err)
+	}
+	if err := (&v1alpha2controller.AIMProfileSetReconciler{
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		Clientset: clientset,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("AIMProfileSet: %w", err)
+	}
+	if err := (&v1alpha2controller.AIMClusterProfileSetReconciler{
+		Client:    mgr.GetClient(),
+		Scheme:    mgr.GetScheme(),
+		Clientset: clientset,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("AIMClusterProfileSet: %w", err)
+	}
+	if err := (&v1alpha2controller.RuntimeProjectionReconciler{
+		Client:              mgr.GetClient(),
+		Scheme:              mgr.GetScheme(),
+		Clientset:           clientset,
+		LLMInferenceService: llmInferenceService,
+	}).SetupWithManager(mgr); err != nil {
+		return fmt.Errorf("RuntimeProjection: %w", err)
+	}
+	// +kubebuilder:scaffold:builder
+
+	return nil
+}
+
+// resolveLLMInferenceServiceSupport combines the operator flag with API
+// discovery. Support stays off when the flag disables it or the CRDs are not
+// installed; a discovery failure is returned rather than read as "not
+// installed" so a transient API error cannot silently disable the feature.
+func resolveLLMInferenceServiceSupport(
+	client discovery.DiscoveryInterface,
+	requested bool,
+	kserveNamespace string,
+) (serving.LLMInferenceServiceSupport, error) {
+	support := serving.LLMInferenceServiceSupport{KServeNamespace: kserveNamespace}
+	if !requested {
+		return support, nil
+	}
+	if kserveNamespace == "" {
+		return support, fmt.Errorf("--kserve-namespace must not be empty when --enable-llm-inference-service is set")
+	}
+	served, err := serving.DetectLLMInferenceServiceAPI(client)
+	if err != nil {
+		return support, err
+	}
+	support.Enabled = served
+	return support, nil
+}
+
+// cacheOptions scopes the manager's informers. The ResourceSlice entry is
+// added only when the cluster serves resource.k8s.io/v1: the cache resolves
+// every entry's kind when it starts.
+func cacheOptions(draAPIServed bool) cache.Options {
+	managedByAIM := labels.SelectorFromSet(labels.Set{
+		constants.LabelK8sManagedBy: constants.LabelValueManagedBy,
+	})
+	byObject := map[client.Object]cache.ByObject{
+		&corev1.ConfigMap{}:  {Label: managedByAIM},
+		&appsv1.Deployment{}: {Label: managedByAIM},
+	}
+	if draAPIServed {
+		// Node matching reads only the AMD GPU DRA driver's slices.
+		byObject[&resourcev1.ResourceSlice{}] = cache.ByObject{
+			Field: fields.OneTermEqualSelector(resourcev1.ResourceSliceSelectorDriver, constants.AMDGPUDRADriverName),
+		}
+		byObject[&resourcev1.ResourceClaimTemplate{}] = cache.ByObject{Label: managedByAIM}
+	}
+	return cache.Options{ByObject: byObject}
 }

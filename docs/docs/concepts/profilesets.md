@@ -37,7 +37,7 @@ With `spec.sourceRef` omitted, a selector evaluates a combined logical pool:
 
 | Source | Available definitions |
 |---|---|
-| Image-backed `AIMModel` / `AIMClusterModel` | All definitions in the current discovered catalog, including hardware-unsupported entries. Discovery-disabled and legacy custom/derivation models continue to use resource-backed sources. |
+| Image-backed `AIMModel` / `AIMClusterModel` | All definitions in the current discovered catalog, including hardware-unsupported entries. Discovery-disabled and derivation models continue to use resource-backed sources. |
 | Direct `AIMProfile` / `AIMClusterProfile` | Existing resources marked `aim.eai.amd.com/profile-copyable: "true"`, including hand-authored profiles. |
 | Generated or other derived profiles | Existing copyable resources, subject to the same selector and eligibility rules. Profile-set outputs are copyable when their producer sets `outputPolicy.copyable: true`. |
 
@@ -46,6 +46,8 @@ Use any combination of source filters: accelerator model, partitioning mode, cou
 Each model definition and its corresponding materialised resource represent one logical source. Independent model definitions and direct profiles remain distinct even when they share a `profileId` or identical runtime settings. Hardware changes and source materialisation leave logical source identity and derived names stable.
 
 Derived names preserve the previous release's naming inputs. The controller carries an internal `aim.eai.amd.com/legacy-catalog-naming` annotation through catalog-derived profiles so newly decoded vendor metadata does not rename downstream, explicitly opted-in derivations. Explicit vendor overrides retain their existing naming behavior. This marker is regenerated from source lineage if children are recreated; it is not an adopted-name map and should not be edited by users.
+
+`spec.aimId` is immutable on `AIMProfile` and `AIMClusterProfile`. Changing `overrides.aimId` on an existing set therefore replaces each affected derived profile under the same name: the controller deletes the old profile, then creates the new one once the deletion has finished. Between the two, the profile does not exist, and services that pin it by `spec.profile.name` report `ProfileNotFound`. Once it is recreated, those services resolve it again and pick up the new `aimId` without any change to their spec.
 
 Current, valid discovery makes image definitions available independently of the source model's overall `Ready` status. Selected outputs are materialised with the requested overrides and evaluated against their target hardware. Source hardware availability does not filter the derivation pool.
 
@@ -128,7 +130,7 @@ Versions describe the selected sources, before overrides. Use `all` to include v
 | Field | Merge semantics |
 |---|---|
 | `aimId`, `modelId`, `profileId` | Replace source identity fields. An explicit `modelId` wins over derivation from `modelSources`. |
-| `modelSources` | Replaces source `modelSources` entirely. The first source's `modelId` supplies the derived profile's `spec.modelId` when no explicit `modelId` override is set. |
+| `modelSources` | Replaces source `modelSources` entirely. The first source's `modelId` supplies the derived profile's `spec.modelId` when no explicit `modelId` override is set. Each replacing source keeps only the `downloadFilter` it declares; the source profile's filter is not inherited, because the replacement can point at a different repository. See [Download filters on replaced sources](#download-filters-on-replaced-sources). |
 | `image` | Replaces the runtime image; takes precedence over top-level `spec.image`. |
 | `acceleratorModel` | Replaces source `acceleratorModel`. |
 | `acceleratorVendor` | Replaces source `acceleratorVendor`. |
@@ -153,13 +155,67 @@ With neither `spec.image` nor `spec.overrides.image` set, the derived image depe
 
 | Source profile | Override replaces weights? | Resulting image |
 |---|---|---|
-| Deployable (`role=deployable`, a model-optimized image) | **Yes** (`modelSources` set) | Resolves back to the source's `status.baseImage` (`AIM_BASE_IMAGE_REF`), normalised to `MAJOR.MINOR` and rebased onto the source image's registry+org. The new weights load onto the clean aim-base runtime. |
+| Deployable (`role=deployable`, a model-optimized image) | **Yes** (`modelSources` set) | Resolves back to the source's `status.baseImage` (`AIM_BASE_IMAGE_REF`), deployed from the merged `default` RuntimeConfig's `baseImageRegistry`, or from the source image's registry and org when that is unset. Tags and digests are kept, except that a `-rcN`, `-prN-rcN`, or `-preview` tag of the `MAJOR.MINOR` aim-base scheme becomes its `MAJOR.MINOR` rolling tag (see [aim-base registry for derived images](runtime-config.md#aim-base-registry-for-derived-images)). The new weights load onto the clean AIM runtime selected by the image producer. |
 | Deployable | **No** (partitioning-only / env-only / engineArgs-only override) | Keeps the optimized source image. |
 | Base (`role=base`, an aim-base image used for [Custom Models](../guides/custom-models.md)) | — | Keeps the source image unchanged. A base profile already *is* the runtime image; weights come from `overrides.modelSources`. |
 
 An explicit image override selects the deployment image; `overrides.image` takes precedence over top-level `spec.image`, preserving existing behavior.
 
-Derived profiles inherit the source profile's `status.baseImage` so subsequent derivations or overlays can rebase consistently.
+For a deployable source, a weight-replacing derivation retains the producer's
+canonical `baseImageRef` as lineage; only the deployment image takes the
+resolved registry and tag. Subsequent copies therefore resolve the recorded
+reference against their own RuntimeConfig rather than an already-resolved one.
+For a base-role source, the source image itself becomes the lineage. An
+explicit image override establishes the selected image as lineage when it
+replaces a base-role runtime or accompanies replaced weights.
+Configuration-only copies of a deployable source retain the source lineage
+unchanged, even with an image override, because that image is model-optimized
+rather than a clean runtime. This keeps
+chains such as base profile → custom model → fine-tune on the effective AIM
+runtime instead of descending to that runtime image's own upstream base.
+
+If a deployable source does not expose `AIM_BASE_IMAGE_REF`, profile derivation
+reports a controlled error and retains existing managed profiles instead of
+guessing a runtime image from the source image's tag.
+
+For a hand-authored deployable source, declare that lineage in the profile
+itself:
+
+```yaml
+spec:
+  image: ghcr.io/company/optimized-model:1.0
+  baseImageRef: ghcr.io/company/aim-base:0.11.2
+  aimId: company/model
+  modelSources:
+    - modelId: company/model
+      sourceUri: hf://company/model
+```
+
+`spec.baseImageRef` supplies the aim-base image name and tag. The registry and
+org come from the RuntimeConfig's `baseImageRegistry`, or from `spec.image`
+when that is unset, so a `baseImageRef` in another registry is deployed from
+the model image's registry. Set `baseImageRegistry`, or an explicit
+`overrides.image` on the derivation, when the two registries differ.
+
+`spec.baseImageRef` is required only when the deployable profile will seed a
+copy that replaces `modelSources`. A base-role profile already names its
+runtime in `spec.image`, and a configuration-only copy keeps the source image.
+
+### Download filters on replaced sources
+
+A derivation that does not set `overrides.modelSources` keeps the source profile's model sources, including each source's `downloadFilter`.
+
+A derivation that sets `overrides.modelSources` replaces the whole list, and each replacing source uses only the `downloadFilter` it declares. The source profile's filter is not carried over, because the replacement can point at a repository with a different layout. A replacing source without a filter falls back to the runtime config filter, then to the default for its scheme: `hf://` sources skip every file in a nested directory, and `s3://` sources download the whole prefix.
+
+Set the filter on the replacing source when its repository needs nested files. For example, a fine-tune of a Diffusers model such as Wan2.2 keeps the base model's nested layout, and without a filter it downloads only the top-level files:
+
+```yaml
+overrides:
+  modelSources:
+    - modelId: acme/wan2.2-finetune
+      sourceUri: hf://acme/wan2.2-finetune
+      downloadFilter: {}
+```
 
 ### Profile YAML contract inheritance
 
@@ -347,8 +403,16 @@ Profiles produced by an `AIMProfileSet` carry this metadata:
 | Annotation | `aim.eai.amd.com/profile-yaml-contract` | Inherited source codec, field presence, and runtime extensions |
 | Label | `aim.eai.amd.com/profile-role` | `deployable` (or `base` if the derivation was authored to produce base profiles, which is unusual) |
 | Label | `aim.eai.amd.com/profile-origin` | `derived` |
-| Label | `aim.eai.amd.com/source-model` | Name of the AIM(Cluster)Model that owns the profile set (when applicable) |
+| Label | `aim.eai.amd.com/source-model` | Name of the AIM(Cluster)Model that owns the profile set. For a standalone set, the model the source profile came from when it has the same scope as the derived profile and the set doesn't override `aimId`, `modelId` or `modelSources` |
 | Label | `aim.eai.amd.com/source-model-scope` | `namespace` or `cluster` |
+
+The `source-model` label is what an AIMService with only `spec.model.name` selects on. A standalone set that derives hardware variants of a model's profiles therefore produces profiles that services naming that model can use: an `AIMClusterProfileSet` with `overrides.acceleratorModel: MI308X` over an AIMClusterModel's `MI300X` profiles, or an `AIMProfileSet` over an AIMModel in its namespace. Its profiles carry no `source-model` label in three cases:
+
+- **The set overrides `aimId`, `modelId` or `modelSources`.** The profiles serve different weights. Label the set itself, or select them by `aimId`.
+- **An `AIMProfileSet` copies an AIMClusterModel's profiles.** An AIMService picks from matching AIMProfiles in its namespace before it looks at AIMClusterProfiles, whatever their status, so the copies would replace the model's own AIMClusterProfiles for every service in the namespace that names the model, even on hardware the cluster doesn't have. Use an `AIMClusterProfileSet` for hardware variants of a cluster model.
+- **The set uses `spec.sourceRef`.** The set reads a ConfigMap, not a model, so its profiles aren't attributed even when the ConfigMap is a model's discovery cache. Use `selector.modelRef` instead: it reads the same catalog and applies these rules, but renames the set's profiles. For other catalogs, label the set itself with `aim.eai.amd.com/source-model` and `aim.eai.amd.com/source-model-scope`.
+
+A label on the set goes onto every profile it derives, without the scope and override checks above. Name a model of the set's scope: an AIMModel in its namespace for an `AIMProfileSet`, or an AIMClusterModel for an `AIMClusterProfileSet`. Services match on the name alone, so an `AIMProfileSet` labelled with an AIMClusterModel's name replaces that model's AIMClusterProfiles in its namespace.
 
 Derived profiles are non-copyable by default. Set `spec.outputPolicy.copyable: true` on a standalone profile set, or `spec.profiles.outputPolicy.copyable: true` on a model-managed derivation, to publish its outputs as eligible sources for a later derivation:
 

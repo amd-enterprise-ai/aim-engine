@@ -27,8 +27,11 @@ import (
 	"strings"
 
 	corev1 "k8s.io/api/core/v1"
+	resourcev1 "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
@@ -42,9 +45,11 @@ import (
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
-	servicepolicy "github.com/amd-enterprise-ai/aim-engine/internal/aimservice"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
+	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
+	"github.com/amd-enterprise-ai/aim-engine/internal/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/aimprofile"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/profilecache"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/profileyaml"
 )
 
@@ -106,9 +111,7 @@ const (
 )
 
 // RegisterWatches installs the field indexers and watches that feed the
-// profile-based AIMService pipeline. The top-level controller composes this
-// with the v1alpha1 equivalent (template-based pipeline) to assemble the
-// full watch graph.
+// profile-based AIMService pipeline.
 //
 // Indexes:
 //   - ServiceProfileIndex (existing): name-driven services.
@@ -120,16 +123,35 @@ const (
 //
 // Watch sources:
 //   - Node -> services whose merged service resources need node matching
-//   - AIMProfile  -> namespace profile events (name + source-model label + spec.aimId)
+//   - AIMProfile  -> namespace profile events (name + source-model label and
+//     its image + spec.aimId)
 //   - AIMClusterProfile -> cluster profile events fan out across all namespaces
 //   - AIMProfileCache -> downstream cache state
 //   - AIMModel / AIMClusterModel -> upstream model state for model-driven
 //     services (status.managedProfiles drives downstream profile readiness).
-func RegisterWatches(ctx context.Context, mgr manager.Manager, b *builder.Builder, c client.Client) (*builder.Builder, error) {
+//   - AIMRuntimeConfig / AIMClusterRuntimeConfig -> services that read the
+//     merged runtime config (routing, label propagation).
+//   - ResourceClaimTemplate -> the owning DRA service, when the cluster
+//     serves resource.k8s.io/v1.
+func RegisterWatches(
+	ctx context.Context,
+	mgr manager.Manager,
+	b *builder.Builder,
+	c client.Client,
+	draAPIServed bool,
+) (*builder.Builder, error) {
 	if err := registerServiceIndexes(ctx, mgr); err != nil {
 		return nil, err
 	}
 
+	// Services with resource overrides match nodes themselves, so the DRA
+	// inventory changes which nodes match, like node changes.
+	b = utils.WatchAMDGPUDRAInventory(b, draAPIServed, handler.EnqueueRequestsFromMapFunc(findServicesForResourceNodeChange(c)))
+	// The ResourceClaimTemplates DRA services claim GPUs from. Reconcile lists
+	// them through the cache, so the informer must be started here.
+	if draAPIServed {
+		b = b.Owns(&resourcev1.ResourceClaimTemplate{})
+	}
 	return b.
 		Watches(
 			&corev1.Node{},
@@ -165,6 +187,14 @@ func RegisterWatches(ctx context.Context, mgr manager.Manager, b *builder.Builde
 			&aimv1alpha2.AIMClusterModel{},
 			handler.EnqueueRequestsFromMapFunc(findServicesForClusterModel(c)),
 			builder.WithPredicates(modelRelevantChangePredicate()),
+		).
+		Watches(
+			&aimv1alpha1.AIMRuntimeConfig{},
+			handler.EnqueueRequestsFromMapFunc(findServicesForRuntimeConfig(c)),
+		).
+		Watches(
+			&aimv1alpha1.AIMClusterRuntimeConfig{},
+			handler.EnqueueRequestsFromMapFunc(findServicesForClusterRuntimeConfig(c)),
 		), nil
 }
 
@@ -195,13 +225,8 @@ func registerServiceIndexes(ctx context.Context, mgr manager.Manager) error {
 	return nil
 }
 
-func profilePipelineService(obj client.Object) (*aimv1alpha2.AIMService, bool) {
-	svc, ok := obj.(*aimv1alpha2.AIMService)
-	return svc, ok && usesProfilePipeline(svc)
-}
-
 func indexServiceProfileName(obj client.Object) []string {
-	svc, ok := profilePipelineService(obj)
+	svc, ok := obj.(*aimv1alpha2.AIMService)
 	if !ok || svc.Spec.Profile == nil || svc.Spec.Profile.Name == "" {
 		return nil
 	}
@@ -209,7 +234,7 @@ func indexServiceProfileName(obj client.Object) []string {
 }
 
 func indexServiceModelName(obj client.Object) []string {
-	svc, ok := profilePipelineService(obj)
+	svc, ok := obj.(*aimv1alpha2.AIMService)
 	if !ok || svc.Spec.Model == nil || svc.Spec.Model.Name == nil || *svc.Spec.Model.Name == "" {
 		return nil
 	}
@@ -217,7 +242,7 @@ func indexServiceModelName(obj client.Object) []string {
 }
 
 func indexServiceSelectorModelRef(obj client.Object) []string {
-	svc, ok := profilePipelineService(obj)
+	svc, ok := obj.(*aimv1alpha2.AIMService)
 	if !ok || svc.Spec.Profile == nil || svc.Spec.Profile.Selector == nil ||
 		svc.Spec.Profile.Selector.ModelRef == nil || svc.Spec.Profile.Selector.ModelRef.Name == "" {
 		return nil
@@ -226,7 +251,7 @@ func indexServiceSelectorModelRef(obj client.Object) []string {
 }
 
 func indexServiceSelectorAimID(obj client.Object) []string {
-	svc, ok := profilePipelineService(obj)
+	svc, ok := obj.(*aimv1alpha2.AIMService)
 	if !ok || svc.Spec.Profile == nil || svc.Spec.Profile.Selector == nil ||
 		svc.Spec.Profile.Selector.AimId == "" {
 		return nil
@@ -235,7 +260,7 @@ func indexServiceSelectorAimID(obj client.Object) []string {
 }
 
 func indexServiceModelImage(obj client.Object) []string {
-	svc, ok := profilePipelineService(obj)
+	svc, ok := obj.(*aimv1alpha2.AIMService)
 	if !ok || svc.Spec.Model == nil || svc.Spec.Model.Image == nil || *svc.Spec.Model.Image == "" {
 		return nil
 	}
@@ -243,7 +268,7 @@ func indexServiceModelImage(obj client.Object) []string {
 }
 
 func indexServiceResolvedProfile(obj client.Object) []string {
-	svc, ok := profilePipelineService(obj)
+	svc, ok := obj.(*aimv1alpha2.AIMService)
 	if !ok || svc.Status.ResolvedProfile == nil || svc.Status.ResolvedProfile.Name == "" {
 		return nil
 	}
@@ -257,15 +282,14 @@ func resolvedProfileKey(scope aimv1alpha1.AIMResolutionScope, name string) strin
 }
 
 func indexServiceResourceNodeMatch(obj client.Object) []string {
-	svc, ok := profilePipelineService(obj)
+	svc, ok := obj.(*aimv1alpha2.AIMService)
 	if !ok || svc.Spec.Resources == nil {
 		return nil
 	}
 	return []string{serviceResourceNodeMatchIndexValue}
 }
 
-// indexServiceAdapterArtifacts indexes adapter dependencies shared by both
-// reconciliation pipelines.
+// indexServiceAdapterArtifacts indexes adapter dependencies.
 func indexServiceAdapterArtifacts(obj client.Object) []string {
 	svc, ok := obj.(*aimv1alpha2.AIMService)
 	if !ok || len(svc.Spec.Adapters) == 0 {
@@ -278,12 +302,6 @@ func indexServiceAdapterArtifacts(obj client.Object) []string {
 		}
 	}
 	return names
-}
-
-// usesProfilePipeline applies the same authoritative selection contract as
-// controller dispatch.
-func usesProfilePipeline(service *aimv1alpha2.AIMService) bool {
-	return servicepolicy.UsesPipeline(servicepolicy.LegacyView(service), servicepolicy.PipelineProfile)
 }
 
 // serviceResourceNodeChangePredicate fires only when data consumed by
@@ -340,7 +358,9 @@ func acceleratorNodeLabelsChanged(oldLabels, newLabels map[string]string) bool {
 // matching rather than to every AIMService in the cluster.
 func findServicesForResourceNodeChange(c client.Client) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
-		if _, ok := obj.(*corev1.Node); !ok {
+		switch obj.(type) {
+		case *corev1.Node, *resourcev1.ResourceSlice, *resourcev1.DeviceClass:
+		default:
 			return nil
 		}
 		requests := map[types.NamespacedName]struct{}{}
@@ -395,6 +415,11 @@ func profileRelevantChangePredicate() predicate.Predicate {
 			if !equality.Semantic.DeepEqual(oldAff, newAff) {
 				return true
 			}
+			oldCount, oldByAllocation := profileNodeCounts(e.ObjectOld)
+			newCount, newByAllocation := profileNodeCounts(e.ObjectNew)
+			if oldCount != newCount || !equality.Semantic.DeepEqual(oldByAllocation, newByAllocation) {
+				return true
+			}
 			return provenanceLabelsChanged(e.ObjectOld.GetLabels(), e.ObjectNew.GetLabels())
 		},
 	}
@@ -403,10 +428,12 @@ func profileRelevantChangePredicate() predicate.Predicate {
 // profileCacheRelevantChangePredicate fires when any field the AIMService
 // consumes from the cache changes: high-level Status (Ready / Progressing /
 // Failed), ObservedGeneration (the cache controller has reprocessed a spec
-// change), or the resolved Artifacts list (PVC names or mount points that
-// feed the InferenceService volume mounts). Cosmetic status writes that
-// don't move any of these fields are filtered out to avoid reconcile
-// hot-loops.
+// change), the resolved Artifacts list (PVC names or mount points that feed
+// the InferenceService volume mounts), and the Ready and error conditions and
+// reconciliation-paused annotation that the service reports. A
+// metadata.generation change fires only on a paused cache, whose status will
+// not catch up to it. Cosmetic status writes that don't move any of these
+// fields are filtered out to avoid reconcile hot-loops.
 func profileCacheRelevantChangePredicate() predicate.Predicate {
 	return predicate.Funcs{
 		CreateFunc:  func(_ event.CreateEvent) bool { return true },
@@ -424,14 +451,37 @@ func profileCacheRelevantChangePredicate() predicate.Predicate {
 			if oldCache.Status.ObservedGeneration != newCache.Status.ObservedGeneration {
 				return true
 			}
+			paused := controllerutils.IsReconciliationPaused(newCache)
+			if paused != controllerutils.IsReconciliationPaused(oldCache) ||
+				(paused && oldCache.Generation != newCache.Generation) {
+				return true
+			}
+			for _, conditionType := range append(profilecache.ErrorConditionTypes(), controllerutils.ConditionTypeReady) {
+				if conditionChanged(oldCache.Status.Conditions, newCache.Status.Conditions, conditionType) {
+					return true
+				}
+			}
 			return !equality.Semantic.DeepEqual(oldCache.Status.Artifacts, newCache.Status.Artifacts)
 		},
 	}
 }
 
+// conditionChanged reports whether the condition's presence, status, reason or
+// message differs. lastTransitionTime is ignored: services don't report it, and
+// the framework rewrites it on every failed apply retry, which would hot-loop.
+func conditionChanged(oldConds, newConds []metav1.Condition, conditionType string) bool {
+	oldCond := meta.FindStatusCondition(oldConds, conditionType)
+	newCond := meta.FindStatusCondition(newConds, conditionType)
+	if oldCond == nil || newCond == nil {
+		return (oldCond == nil) != (newCond == nil)
+	}
+	return oldCond.Status != newCond.Status || oldCond.Reason != newCond.Reason || oldCond.Message != newCond.Message
+}
+
 // modelRelevantChangePredicate fires when an AIMModel / AIMClusterModel's
-// managedProfiles set or readiness changes — those are the signals that
-// move the set of profiles a model-driven AIMService can resolve to.
+// managedProfiles set, readiness or ProfilesAvailable condition changes —
+// those are the signals that move the set of profiles a model-driven
+// AIMService can resolve to, or the reason it reports when none match.
 // Cosmetic status writes (e.g. observedGeneration nudges without a real
 // change) are filtered.
 func modelRelevantChangePredicate() predicate.Predicate {
@@ -440,12 +490,13 @@ func modelRelevantChangePredicate() predicate.Predicate {
 		DeleteFunc:  func(_ event.DeleteEvent) bool { return true },
 		GenericFunc: func(_ event.GenericEvent) bool { return false },
 		UpdateFunc: func(e event.UpdateEvent) bool {
-			oldStatus, oldGen, oldManaged := modelRelevantFields(e.ObjectOld)
-			newStatus, newGen, newManaged := modelRelevantFields(e.ObjectNew)
+			oldStatus, oldGen, oldManaged, oldProfiles := modelRelevantFields(e.ObjectOld)
+			newStatus, newGen, newManaged, newProfiles := modelRelevantFields(e.ObjectNew)
 			if oldStatus != newStatus || oldGen != newGen {
 				return true
 			}
-			return !equality.Semantic.DeepEqual(oldManaged, newManaged)
+			return !equality.Semantic.DeepEqual(oldManaged, newManaged) ||
+				!equality.Semantic.DeepEqual(oldProfiles, newProfiles)
 		},
 	}
 }
@@ -469,17 +520,36 @@ func profileRelevantFields(obj client.Object) (
 	}
 }
 
+// profileNodeCounts extracts the profile's matching-node counts. They can
+// change while the profile stays Ready, for example when DRA nodes join a
+// profile that already has device-plugin nodes, and services read them to
+// check that nodes exist for their GPU allocation mode.
+func profileNodeCounts(obj client.Object) (int32, *aimv1alpha2.AIMProfileMatchingNodes) {
+	switch p := obj.(type) {
+	case *aimv1alpha2.AIMProfile:
+		return p.Status.MatchingNodes, p.Status.MatchingNodesByAllocation
+	case *aimv1alpha2.AIMClusterProfile:
+		return p.Status.MatchingNodes, p.Status.MatchingNodesByAllocation
+	default:
+		return 0, nil
+	}
+}
+
 // modelRelevantFields extracts the model status fields the predicate cares
-// about (status, observedGeneration, and the managedProfiles summary).
-func modelRelevantFields(obj client.Object) (constants.AIMStatus, int64, any) {
+// about (status, observedGeneration, the managedProfiles summary and the
+// ProfilesAvailable condition).
+func modelRelevantFields(obj client.Object) (constants.AIMStatus, int64, any, *metav1.Condition) {
+	var status *aimv1alpha1.AIMModelStatus
 	switch m := obj.(type) {
 	case *aimv1alpha2.AIMModel:
-		return m.Status.Status, m.Status.ObservedGeneration, m.Status.ManagedProfiles
+		status = &m.Status
 	case *aimv1alpha2.AIMClusterModel:
-		return m.Status.Status, m.Status.ObservedGeneration, m.Status.ManagedProfiles
+		status = &m.Status
 	default:
-		return "", 0, nil
+		return "", 0, nil, nil
 	}
+	return status.Status, status.ObservedGeneration, status.ManagedProfiles,
+		meta.FindStatusCondition(status.Conditions, aimv1alpha1.AIMModelConditionProfilesAvailable)
 }
 
 // provenanceLabelsChanged returns true when any of the
@@ -529,11 +599,51 @@ func findServicesForProfile(c client.Client) handler.MapFunc {
 			collectServicesByField(ctx, c, requests, ServiceModelNameIndex, sourceModel, profile.Namespace)
 			collectServicesByField(ctx, c, requests, ServiceSelectorModelRefIndex, sourceModel, profile.Namespace)
 		}
+		addSourceModelImageRequests(ctx, c, requests, profile.Labels, profile.Namespace, profile.Namespace)
 		if profile.Spec.AimId != "" {
 			collectServicesByField(ctx, c, requests, ServiceSelectorAimIdIndex, profile.Spec.AimId, profile.Namespace)
 		}
 		return requestsFromSet(requests)
 	}
+}
+
+// addSourceModelImageRequests adds the services whose spec.model.image is
+// the image of the profile's source model. A service without a resolved
+// profile, for example one waiting for nodes for its allocation mode, is
+// found only this way when the profile's node counts change, because its
+// model does not change.
+//
+// profileNamespace is the namespace of a namespaced profile's source model;
+// namespace == "" widens the service lookup to all namespaces.
+func addSourceModelImageRequests(
+	ctx context.Context,
+	c client.Client,
+	requests map[types.NamespacedName]struct{},
+	profileLabels map[string]string,
+	profileNamespace, namespace string,
+) {
+	name := profileLabels[constants.LabelKeySourceModel]
+	if name == "" {
+		return
+	}
+	var (
+		model client.Object
+		image *string
+	)
+	if profileLabels[constants.LabelKeySourceModelScope] == constants.LabelValueSourceModelScopeCluster || profileNamespace == "" {
+		m := &aimv1alpha2.AIMClusterModel{}
+		model, image = m, &m.Spec.Image
+	} else {
+		m := &aimv1alpha2.AIMModel{}
+		model, image = m, &m.Spec.Image
+	}
+	if err := c.Get(ctx, types.NamespacedName{Name: name, Namespace: profileNamespace}, model); err != nil {
+		if !isNotFoundLike(err) {
+			log.FromContext(ctx).Error(err, "failed to fetch the source model for profile watch", "model", name)
+		}
+		return
+	}
+	collectServicesByField(ctx, c, requests, ServiceModelImageIndex, *image, namespace)
 }
 
 func findServicesForClusterProfile(c client.Client) handler.MapFunc {
@@ -552,6 +662,7 @@ func findServicesForClusterProfile(c client.Client) handler.MapFunc {
 			collectServicesByField(ctx, c, requests, ServiceModelNameIndex, sourceModel, "")
 			collectServicesByField(ctx, c, requests, ServiceSelectorModelRefIndex, sourceModel, "")
 		}
+		addSourceModelImageRequests(ctx, c, requests, profile.Labels, "", "")
 		if profile.Spec.AimId != "" {
 			collectServicesByField(ctx, c, requests, ServiceSelectorAimIdIndex, profile.Spec.AimId, "")
 		}
@@ -603,10 +714,67 @@ func findServicesForClusterModel(c client.Client) handler.MapFunc {
 	}
 }
 
+func findServicesForRuntimeConfig(c client.Client) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		config, ok := obj.(*aimv1alpha1.AIMRuntimeConfig)
+		if !ok {
+			return nil
+		}
+		requests := map[types.NamespacedName]struct{}{}
+		collectServicesForRuntimeConfig(ctx, c, requests, config.Name, config.Namespace)
+		return requestsFromSet(requests)
+	}
+}
+
+func findServicesForClusterRuntimeConfig(c client.Client) handler.MapFunc {
+	return func(ctx context.Context, obj client.Object) []reconcile.Request {
+		config, ok := obj.(*aimv1alpha1.AIMClusterRuntimeConfig)
+		if !ok {
+			return nil
+		}
+		// Cluster runtime configs merge into services in every namespace.
+		requests := map[types.NamespacedName]struct{}{}
+		collectServicesForRuntimeConfig(ctx, c, requests, config.Name, "")
+		return requestsFromSet(requests)
+	}
+}
+
+// collectServicesForRuntimeConfig adds the profile-pipeline services that name
+// the runtime config, or name none, to requests. Services that name none read
+// the default runtime config but are matched on every config name; runtime
+// config edits are rare, so the extra reconciles are cheap.
+//
+// namespace == "" widens the lookup to all namespaces.
+func collectServicesForRuntimeConfig(
+	ctx context.Context,
+	c client.Client,
+	requests map[types.NamespacedName]struct{},
+	configName, namespace string,
+) {
+	var opts []client.ListOption
+	if namespace != "" {
+		opts = append(opts, client.InNamespace(namespace))
+	}
+	var services aimv1alpha2.AIMServiceList
+	if err := c.List(ctx, &services, opts...); err != nil {
+		log.FromContext(ctx).Error(err, "failed to list AIMServices for runtime config",
+			"config", configName, "namespace", namespace)
+		return
+	}
+	for i := range services.Items {
+		service := &services.Items[i]
+		if service.Spec.Name == configName || service.Spec.Name == "" {
+			requests[types.NamespacedName{Name: service.Name, Namespace: service.Namespace}] = struct{}{}
+		}
+	}
+}
+
 // adapterArtifactRelevantChangePredicate fires on adapter/model artifact events
 // that can change a service's adapter staging or gating: type, overall status,
-// adapterPath, canonical modelId, rank, and the model's
-// adapterPersistentVolumeClaim.
+// adapterPath, canonical modelId, rank, the model's adapterDisk and
+// adapterPersistentVolumeClaim, and the DependenciesReachable condition that
+// service messages report. An adapter-enabled service adds a removed
+// spec.adapterDisk back, so that removal must enqueue it too.
 //
 // spec.rank is mutable and feeds the resolved AIM_ADAPTER_MAX_RANK for static
 // services, so a rank edit must enqueue consumers or the workload keeps serving
@@ -630,7 +798,9 @@ func adapterArtifactRelevantChangePredicate() predicate.Predicate {
 				oldA.Spec.ModelID != newA.Spec.ModelID ||
 				!ptr.Equal(oldA.Spec.Rank, newA.Spec.Rank) ||
 				oldA.Status.AdapterPath != newA.Status.AdapterPath ||
-				oldA.Status.AdapterPersistentVolumeClaim != newA.Status.AdapterPersistentVolumeClaim
+				(oldA.Spec.AdapterDisk == nil) != (newA.Spec.AdapterDisk == nil) ||
+				oldA.Status.AdapterPersistentVolumeClaim != newA.Status.AdapterPersistentVolumeClaim ||
+				conditionChanged(oldA.Status.Conditions, newA.Status.Conditions, controllerutils.ConditionTypeDependenciesReachable)
 		},
 	}
 }
@@ -640,7 +810,8 @@ func adapterArtifactRelevantChangePredicate() predicate.Predicate {
 // name are enqueued directly. For model artifacts, the change is hopped through
 // both the exact parent-name index and logical compatible-model-ID index, then
 // to services, so a model gaining or replacing its adapter disk re-triggers
-// staging in either compatibility mode.
+// staging in either compatibility mode. A model artifact also reaches the
+// adapter-enabled services of the profile caches that resolved it.
 func findServicesForAdapterArtifact(c client.Client) handler.MapFunc {
 	return func(ctx context.Context, obj client.Object) []reconcile.Request {
 		artifact, ok := obj.(*aimv1alpha1.AIMArtifact)
@@ -651,8 +822,13 @@ func findServicesForAdapterArtifact(c client.Client) handler.MapFunc {
 
 		switch artifact.Spec.Type {
 		case aimv1alpha1.ArtifactTypeAdapter:
-			collectAllServicesByField(ctx, c, requests, aimv1alpha1.AIMServiceAdapterArtifactIndexKey, artifact.Name, artifact.Namespace)
+			collectServicesByField(ctx, c, requests, aimv1alpha1.AIMServiceAdapterArtifactIndexKey, artifact.Name, artifact.Namespace)
 		default:
+			// A dynamic service with no declared adapters references no adapter
+			// artifact, so it is reached through the profile caches that resolved
+			// this model artifact.
+			collectServicesForResolvedArtifact(ctx, c, requests, artifact)
+
 			// Exact-binding adapters whose parent is this concrete artifact.
 			var adapters aimv1alpha1.AIMArtifactList
 			if err := c.List(ctx, &adapters,
@@ -664,7 +840,7 @@ func findServicesForAdapterArtifact(c client.Client) handler.MapFunc {
 				return nil
 			}
 			for i := range adapters.Items {
-				collectAllServicesByField(ctx, c, requests, aimv1alpha1.AIMServiceAdapterArtifactIndexKey, adapters.Items[i].Name, artifact.Namespace)
+				collectServicesByField(ctx, c, requests, aimv1alpha1.AIMServiceAdapterArtifactIndexKey, adapters.Items[i].Name, artifact.Namespace)
 			}
 
 			// Logical adapters compatible with this canonical model ID. A model
@@ -680,12 +856,53 @@ func findServicesForAdapterArtifact(c client.Client) handler.MapFunc {
 					return requestsFromSet(requests)
 				}
 				for i := range adapters.Items {
-					collectAllServicesByField(ctx, c, requests, aimv1alpha1.AIMServiceAdapterArtifactIndexKey, adapters.Items[i].Name, artifact.Namespace)
+					collectServicesByField(ctx, c, requests, aimv1alpha1.AIMServiceAdapterArtifactIndexKey, adapters.Items[i].Name, artifact.Namespace)
 				}
 			}
 		}
 
 		return requestsFromSet(requests)
+	}
+}
+
+// collectServicesForResolvedArtifact adds the adapter-enabled services of every
+// profile cache whose status.artifacts lists the given model artifact. The field
+// index it queries is registered by the AIMProfileCache controller
+// (aimprofilecache_controller.go), which shares this manager's cache.
+func collectServicesForResolvedArtifact(
+	ctx context.Context,
+	c client.Client,
+	requests map[types.NamespacedName]struct{},
+	artifact *aimv1alpha1.AIMArtifact,
+) {
+	logger := log.FromContext(ctx)
+	var caches aimv1alpha2.AIMProfileCacheList
+	if err := c.List(ctx, &caches,
+		client.InNamespace(artifact.Namespace),
+		client.MatchingFields{aimv1alpha2.ProfileCacheArtifactNameIndexKey: artifact.Name},
+	); err != nil {
+		logger.Error(err, "failed to list profile caches for model artifact",
+			"artifact", artifact.Name, "namespace", artifact.Namespace)
+		return
+	}
+	servicesForCache := findServicesForProfileCache(c)
+	for i := range caches.Items {
+		for _, request := range servicesForCache(ctx, &caches.Items[i]) {
+			if _, seen := requests[request.NamespacedName]; seen {
+				continue
+			}
+			var service aimv1alpha2.AIMService
+			if err := c.Get(ctx, request.NamespacedName, &service); err != nil {
+				if !isNotFoundLike(err) {
+					logger.Error(err, "failed to get service for model artifact fan-out",
+						"service", request.NamespacedName, "artifact", artifact.Name)
+				}
+				continue
+			}
+			if service.Spec.AdaptersEnabled() {
+				requests[request.NamespacedName] = struct{}{}
+			}
+		}
 	}
 }
 
@@ -793,9 +1010,7 @@ func addProfileServiceRequest(
 		}
 		return
 	}
-	if usesProfilePipeline(&service) {
-		requests[key] = struct{}{}
-	}
+	requests[key] = struct{}{}
 }
 
 // collectServicesByField runs a field-indexed list against the controller-
@@ -812,27 +1027,6 @@ func collectServicesByField(
 	requests map[types.NamespacedName]struct{},
 	indexKey, value, namespace string,
 ) {
-	collectServicesByFieldForPipeline(ctx, c, requests, indexKey, value, namespace, true)
-}
-
-// collectAllServicesByField is reserved for watches shared by both pipelines,
-// such as adapter artifacts.
-func collectAllServicesByField(
-	ctx context.Context,
-	c client.Client,
-	requests map[types.NamespacedName]struct{},
-	indexKey, value, namespace string,
-) {
-	collectServicesByFieldForPipeline(ctx, c, requests, indexKey, value, namespace, false)
-}
-
-func collectServicesByFieldForPipeline(
-	ctx context.Context,
-	c client.Client,
-	requests map[types.NamespacedName]struct{},
-	indexKey, value, namespace string,
-	profileOnly bool,
-) {
 	if value == "" {
 		return
 	}
@@ -848,9 +1042,6 @@ func collectServicesByFieldForPipeline(
 	}
 	for i := range services.Items {
 		service := &services.Items[i]
-		if profileOnly && !usesProfilePipeline(service) {
-			continue
-		}
 		requests[types.NamespacedName{Name: service.Name, Namespace: service.Namespace}] = struct{}{}
 	}
 }

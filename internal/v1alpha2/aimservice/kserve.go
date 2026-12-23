@@ -29,6 +29,7 @@ import (
 	"sort"
 	"strings"
 
+	kservev1alpha1 "github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
 	servingv1beta1 "github.com/kserve/kserve/pkg/apis/serving/v1beta1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,6 +38,7 @@ import (
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
+	servicepolicy "github.com/amd-enterprise-ai/aim-engine/internal/aimservice"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/trust"
@@ -54,7 +56,7 @@ import (
 func fetchInferenceService(
 	ctx context.Context,
 	c client.Client,
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 ) controllerutils.FetchResult[*servingv1beta1.InferenceService] {
 	isvcName, err := v1alpha1svc.GenerateInferenceServiceName(service.Name, service.Namespace)
 	if err != nil {
@@ -76,7 +78,7 @@ func fetchInferenceService(
 func fetchLegacyProfileConfigMap(
 	ctx context.Context,
 	c client.Client,
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 ) controllerutils.FetchResult[*corev1.ConfigMap] {
 	name, err := legacyProfileConfigMapName(service.Name)
 	if err != nil {
@@ -101,9 +103,10 @@ func fetchLegacyProfileConfigMap(
 //
 // The overlay carries only service-owned bits: replicas/autoscaling, auth
 // annotations, service-level resource / pull-secret / service-account
-// overrides, and a service-owned (Dedicated) cache.
+// overrides, the runtime config and service env, and a service-owned
+// (Dedicated) cache.
 func buildInferenceServiceFromProfile(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	obs ServiceObservation,
 ) *servingv1beta1.InferenceService {
 	profileSpec := obs.resolvedProfileSpec
@@ -117,6 +120,9 @@ func buildInferenceServiceFromProfile(
 	if obs.isvcName == "" {
 		return nil
 	}
+	if obs.allocation.dra() && obs.desiredClaimTemplate == nil {
+		return nil
+	}
 
 	// The model overlay references the runtime by name. When the service carries
 	// a resource override, write the fully merged block rather than the partial
@@ -124,15 +130,24 @@ func buildInferenceServiceFromProfile(
 	// could otherwise leave a service request above the retained runtime limit.
 	model := &servingv1beta1.ModelSpec{
 		ModelFormat: servingv1beta1.ModelFormat{Name: serving.RuntimeModelFormat},
-		Runtime:     ptr.To(serving.RuntimeName(obs.profileName)),
+		Runtime:     ptr.To(obs.inferenceServiceRuntimeName()),
 	}
+	model.Env = runtimeConfigEnv(service, obs.mergedRuntimeConfig.Value, profileSpec, obs.desiredProfileRuntime)
 	if service.Spec.Resources != nil {
 		if obs.effectiveResources != nil {
 			model.Resources = *obs.effectiveResources.DeepCopy()
 		} else {
 			model.Resources = resolveResourcesFromProfile(service, profileSpec, profileStatus)
 		}
+		if obs.allocation.dra() {
+			model.Resources = withoutDevicePluginGPU(model.Resources)
+		}
 	}
+
+	// KServe merges the model overlay into the kserve-container of the
+	// referenced ServingRuntime, so the container security context goes there.
+	podSecurityContext, containerSecurityContext := servicepolicy.InferenceSecurityContexts(service, obs.mergedRuntimeConfig.Value)
+	model.SecurityContext = containerSecurityContext
 
 	serviceAccountName := service.Spec.ServiceAccountName
 	if serviceAccountName == "" {
@@ -156,16 +171,21 @@ func buildInferenceServiceFromProfile(
 					ImagePullSecrets:   utils.CopyPullSecrets(service.Spec.ImagePullSecrets),
 					ServiceAccountName: serviceAccountName,
 					PriorityClassName:  service.Spec.PriorityClassName,
+					Tolerations:        servicepolicy.InferenceTolerations(service, obs.mergedRuntimeConfig.Value),
+					SecurityContext:    podSecurityContext,
 				},
 				Model: model,
 			},
 		},
 	}
 
-	// Wire replicas, KEDA autoscaling, and autoscaler annotations. Shared with
-	// the v1alpha1 template pipeline so both paths produce the same HPA shape
-	// and semantics for Spec.Replicas / MinReplicas / MaxReplicas / AutoScaling.
-	v1alpha1svc.ConfigureReplicasAndAutoscaling(isvc, service)
+	// Wire replicas, KEDA autoscaling, and autoscaler annotations for
+	// Spec.Replicas / MinReplicas / MaxReplicas / AutoScaling.
+	v1alpha1svc.ConfigureReplicasAndAutoscaling(isvc, service, obs.managesOTelCollector)
+
+	if obs.desiredClaimTemplate != nil {
+		applyDRAClaim(isvc, obs.desiredClaimTemplate)
+	}
 
 	// A service-owned (Dedicated) cache is overlaid onto the referenced runtime;
 	// a profile-owned (Shared) cache is mounted by the runtime itself.
@@ -179,21 +199,120 @@ func buildInferenceServiceFromProfile(
 	return isvc
 }
 
+// runtimeConfigEnv returns the runtime config env and the AIMService spec.env
+// for the model container. KServe merges the model env over the
+// ServingRuntime container env by name, which gives the inference container
+// this order, highest first: the operator-owned env
+// (serving.OperatorOwnedEnvNames), the AIMService spec.env, the AIMProfile
+// containerEnv, then the runtime config spec.env (namespace over cluster). The
+// env added to the InferenceService after this (CA trust, a Dedicated cache,
+// adapters) stays above all of them. Download Jobs read the runtime config
+// spec.caching.env instead.
+//
+// A runtime config entry or a spec.env entry is left out when the name is
+// operator-owned, even when the operator leaves it unset, as it leaves
+// AIM_MODEL_ID unset for a profile without modelSources. A runtime config
+// entry is also left out when the ServingRuntime sets the name, and a
+// spec.env entry when the ServingRuntime sets the name and KServe can't
+// replace that entry with it (kserveReplacesEnvVar); the profile value stays
+// then. AIM_ENGINE_ARGS is merged per JSON key in the same order
+// (engineArgsOverProfile).
+//
+// Without a desired ServingRuntime nothing is added: the InferenceService is
+// planned only after it is current.
+func runtimeConfigEnv(
+	service *aimv1alpha2.AIMService,
+	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
+	profileSpec *aimv1alpha2.AIMProfileSpecCommon,
+	servingRuntime *kservev1alpha1.ServingRuntime,
+) []corev1.EnvVar {
+	if servingRuntime == nil {
+		return nil
+	}
+	runtimeEnv := map[string]corev1.EnvVar{}
+	for _, container := range servingRuntime.Spec.Containers {
+		for _, env := range container.Env {
+			runtimeEnv[env.Name] = env
+		}
+	}
+	operatorOwned := serving.OperatorOwnedEnvNames(profileSpec)
+
+	var configEnv, configOnlyEnv []corev1.EnvVar
+	if runtimeConfig != nil {
+		configEnv = runtimeConfig.Env
+	}
+	for _, item := range configEnv {
+		if _, set := runtimeEnv[item.Name]; !set && !operatorOwned[item.Name] {
+			configOnlyEnv = append(configOnlyEnv, item)
+		}
+	}
+	var serviceEnv []corev1.EnvVar
+	for _, item := range service.Spec.Env {
+		runtimeItem, set := runtimeEnv[item.Name]
+		if operatorOwned[item.Name] || (set && !kserveReplacesEnvVar(runtimeItem, item)) {
+			continue
+		}
+		serviceEnv = append(serviceEnv, item)
+	}
+	env := utils.MergeEnvVars(configOnlyEnv, serviceEnv, utils.EnvVarAIMEngineArgs)
+
+	profileArgs, profileSetsArgs := runtimeEnv[utils.EnvVarAIMEngineArgs]
+	if profileSetsArgs && profileArgs.ValueFrom == nil && !operatorOwned[utils.EnvVarAIMEngineArgs] {
+		if args, ok := engineArgsOverProfile(configEnv, profileArgs.Value, serviceEnv); ok {
+			env = upsertEnvVars(env, []corev1.EnvVar{args})
+		}
+	}
+	return env
+}
+
+// kserveReplacesEnvVar reports whether KServe's merge of the InferenceService
+// entry over the ServingRuntime entry of the same name is sure to give the
+// InferenceService entry. KServe merges the two field by field, so only a
+// non-empty value replaces a value: a value and a valueFrom, or two kinds of
+// valueFrom, end up in one invalid entry, and an empty value leaves the
+// ServingRuntime value in place.
+func kserveReplacesEnvVar(runtimeItem, isvcItem corev1.EnvVar) bool {
+	return runtimeItem.ValueFrom == nil && isvcItem.ValueFrom == nil && isvcItem.Value != ""
+}
+
+// engineArgsOverProfile returns AIM_ENGINE_ARGS for a profile whose
+// containerEnv sets it: the runtime config value, then profileValue, then the
+// spec.env value, merged per JSON key with the later value winning. It reports
+// false when neither the runtime config nor spec.env sets AIM_ENGINE_ARGS, so
+// the ServingRuntime keeps the profile value.
+func engineArgsOverProfile(
+	configEnv []corev1.EnvVar,
+	profileValue string,
+	serviceEnv []corev1.EnvVar,
+) (corev1.EnvVar, bool) {
+	configValue, configSets := envVarValue(configEnv, utils.EnvVarAIMEngineArgs)
+	serviceValue, serviceSets := envVarValue(serviceEnv, utils.EnvVarAIMEngineArgs)
+	if !configSets && !serviceSets {
+		return corev1.EnvVar{}, false
+	}
+	value := utils.MergeJSONEnvVarValues(configValue, profileValue)
+	value = utils.MergeJSONEnvVarValues(value, serviceValue)
+	return corev1.EnvVar{Name: utils.EnvVarAIMEngineArgs, Value: value}, true
+}
+
+func envVarValue(env []corev1.EnvVar, name string) (string, bool) {
+	for _, item := range env {
+		if item.Name == name {
+			return item.Value, true
+		}
+	}
+	return "", false
+}
+
 func addRuntimeTrustOverlay(
 	isvc *servingv1beta1.InferenceService,
 	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
 	caConfigMap *corev1.ConfigMap,
 ) {
-	if runtimeConfig == nil ||
-		runtimeConfig.AdditionalCABundleRef == nil ||
-		caConfigMap == nil ||
-		isvc.Spec.Predictor.Model == nil {
+	if isvc.Spec.Predictor.Model == nil {
 		return
 	}
-	projection := trust.BuildProjection(trust.Options{
-		AdditionalCABundleRef: runtimeConfig.AdditionalCABundleRef,
-		Image:                 aimartifact.ResolveDownloadImage(nil, runtimeConfig),
-	})
+	projection := runtimeTrustProjection(runtimeConfig, caConfigMap)
 	if projection == nil {
 		return
 	}
@@ -204,10 +323,25 @@ func addRuntimeTrustOverlay(
 	predictor.Model.Env = trust.UpsertEnv(predictor.Model.Env, projection.Env)
 }
 
+// runtimeTrustProjection returns the additional-CA trust projection for the
+// serving pod, or nil when no CA bundle is configured or available.
+func runtimeTrustProjection(
+	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
+	caConfigMap *corev1.ConfigMap,
+) *trust.Projection {
+	if runtimeConfig == nil || runtimeConfig.AdditionalCABundleRef == nil || caConfigMap == nil {
+		return nil
+	}
+	return trust.BuildProjection(trust.Options{
+		AdditionalCABundleRef: runtimeConfig.AdditionalCABundleRef,
+		Image:                 aimartifact.ResolveDownloadImage(nil, runtimeConfig),
+	})
+}
+
 // buildInferenceServiceLabels builds the correlator labels stamped on the
 // overlay ISVC so it can be traced back to its service and profile.
 func buildInferenceServiceLabels(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	obs ServiceObservation,
 	profileSpec *aimv1alpha2.AIMProfileSpecCommon,
 ) map[string]string {
@@ -241,12 +375,12 @@ func buildInferenceServiceLabels(
 // service's namespace from this annotation. The native managed-CSR flow still
 // needs no annotation.
 func buildInferenceServiceAnnotations(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	obs ServiceObservation,
 	profileSpec *aimv1alpha2.AIMProfileSpecCommon,
 ) map[string]string {
 	annotations := utils.FilterAnnotationsByPrefix(service.Annotations, constants.AnnotationPrefixClusterAuth)
-	if modelId := resolvedModelId(profileSpec); modelId != "" {
+	if modelId := serving.ResolvedServedModelID(profileSpec); modelId != "" {
 		annotations[constants.AnnotationModelId] = modelId
 	}
 	if obs.profileName != "" {
@@ -288,27 +422,47 @@ func upsertEnvVars(base, overrides []corev1.EnvVar) []corev1.EnvVar {
 // duplicate the runtime's volume and is skipped.
 func addServiceOwnedCacheOverlay(
 	isvc *servingv1beta1.InferenceService,
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	obs ServiceObservation,
 ) {
-	if service.Spec.GetCachingMode() != aimv1alpha1.CachingModeDedicated {
-		return
-	}
-	if !obs.profileCacheReady || obs.profileCache.Value == nil {
-		return
-	}
 	model := isvc.Spec.Predictor.Model
 	if model == nil {
 		return
 	}
+	env, volumes, mounts := serviceOwnedCacheOverlay(service, obs)
+	if env == nil {
+		return
+	}
+	model.Env = upsertEnvVars(model.Env, env)
+	isvc.Spec.Predictor.Volumes = append(isvc.Spec.Predictor.Volumes, volumes...)
+	model.VolumeMounts = append(model.VolumeMounts, mounts...)
+}
 
-	model.Env = upsertEnvVars(model.Env, buildFrameworkEnvVars(obs.resolvedProfileSpec, obs.profileYAMLName))
-	model.Env = upsertEnvVars(model.Env, serving.BuildDirectVLLMCacheEnv(obs.resolvedProfileSpec, obs.profileCache.Value))
+// serviceOwnedCacheOverlay returns the env, volumes, and mounts that point
+// model loading at a ready service-owned (Dedicated) cache. All are nil when
+// the service does not own a ready cache.
+func serviceOwnedCacheOverlay(
+	service *aimv1alpha2.AIMService,
+	obs ServiceObservation,
+) ([]corev1.EnvVar, []corev1.Volume, []corev1.VolumeMount) {
+	if service.Spec.GetCachingMode() != aimv1alpha1.CachingModeDedicated {
+		return nil, nil, nil
+	}
+	if !obs.profileCacheReady || obs.profileCache.Value == nil {
+		return nil, nil, nil
+	}
 
+	env := upsertEnvVars(
+		buildFrameworkEnvVars(obs.resolvedProfileSpec, obs.profileYAMLName),
+		serving.BuildDirectVLLMCacheEnv(obs.resolvedProfileSpec, obs.profileCache.Value),
+	)
+
+	var volumes []corev1.Volume
+	var mounts []corev1.VolumeMount
 	for _, resolved := range sortedReadyArtifacts(obs.profileCache.Value) {
 		volumeName := strings.ReplaceAll(utils.MakeRFC1123Compliant(resolved.Name), ".", "-")
 
-		isvc.Spec.Predictor.Volumes = append(isvc.Spec.Predictor.Volumes, corev1.Volume{
+		volumes = append(volumes, corev1.Volume{
 			Name: volumeName,
 			VolumeSource: corev1.VolumeSource{
 				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
@@ -326,11 +480,12 @@ func addServiceOwnedCacheOverlay(
 			mountPath = filepath.Join(constants.AIMCacheBasePath, safeModelName)
 		}
 
-		model.VolumeMounts = append(model.VolumeMounts, corev1.VolumeMount{
+		mounts = append(mounts, corev1.VolumeMount{
 			Name:      volumeName,
 			MountPath: mountPath,
 		})
 	}
+	return env, volumes, mounts
 }
 
 // sortedReadyArtifacts returns the cache's ready, PVC-backed artifacts in name
@@ -366,7 +521,7 @@ func buildFrameworkEnvVars(profileSpec *aimv1alpha2.AIMProfileSpecCommon, profil
 // ResourceRequirements, or nil until the profile has produced status.
 // PlanScaledObject uses this to derive a memory-aware cooldown.
 func resolveEffectiveResourcesFromProfile(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	profileSpec *aimv1alpha2.AIMProfileSpecCommon,
 	profileStatus *aimv1alpha2.AIMProfileStatus,
 ) *corev1.ResourceRequirements {
@@ -380,20 +535,8 @@ func resolveEffectiveResourcesFromProfile(
 	return &rr
 }
 
-// resolvedModelId returns the model id the runtime serves under, mirroring its
-// resolution order: ModelId, else modelSources[0].modelId, else aimId.
-func resolvedModelId(profileSpec *aimv1alpha2.AIMProfileSpecCommon) string {
-	if profileSpec.ModelId != "" {
-		return profileSpec.ModelId
-	}
-	if len(profileSpec.ModelSources) > 0 {
-		return profileSpec.ModelSources[0].ModelID
-	}
-	return profileSpec.AimId
-}
-
 func resolveResourcesFromProfile(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	profileSpec *aimv1alpha2.AIMProfileSpecCommon,
 	profileStatus *aimv1alpha2.AIMProfileStatus,
 ) corev1.ResourceRequirements {
@@ -413,7 +556,7 @@ func resolveResourcesFromProfile(
 // effectiveResourcesForService resolves profile defaults directly when status
 // has not populated resources yet, then applies the service's per-key overlay.
 func effectiveResourcesForService(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	profileSpec *aimv1alpha2.AIMProfileSpecCommon,
 	profileStatus *aimv1alpha2.AIMProfileStatus,
 ) *corev1.ResourceRequirements {
@@ -427,6 +570,40 @@ func effectiveResourcesForService(
 	base := aimprofile.ResolveProfileResources(*profileSpec)
 	merged := mergeResourceRequirements(base, service.Spec.Resources)
 	return &merged
+}
+
+// setHostMemoryFloorCondition warns when the service's own memory values
+// leave the container a limit below the resolved profile's host memory floor
+// plus /dev/shm. The override still applies.
+func setHostMemoryFloorCondition(cm *controllerutils.ConditionManager, obs ServiceObservation) {
+	if cm == nil {
+		return
+	}
+	condType := aimv1alpha1.AIMServiceConditionHostMemoryFloorMet
+	if obs.resolvedProfileSpec == nil || obs.effectiveResources == nil || !setsServiceMemory(obs.service) {
+		cm.Delete(condType)
+		return
+	}
+	floor := aimprofile.MinHostMemoryLimit(*obs.resolvedProfileSpec)
+	limit, limited := obs.effectiveResources.Limits[corev1.ResourceMemory]
+	if floor == nil || !limited || limit.Cmp(*floor) >= 0 {
+		cm.Delete(condType)
+		return
+	}
+	cm.Set(condType, metav1.ConditionFalse, aimv1alpha1.AIMServiceReasonMemoryLimitBelowFloor,
+		fmt.Sprintf("the effective memory limit of %s is below the %s the profile needs "+
+			"(minHostMemory %s plus /dev/shm); the model may be OOMKilled",
+			limit.String(), floor.String(), obs.resolvedProfileSpec.MinHostMemory.String()),
+		controllerutils.AsUserWarning())
+}
+
+func setsServiceMemory(service *aimv1alpha2.AIMService) bool {
+	if service == nil || service.Spec.Resources == nil {
+		return false
+	}
+	_, requested := service.Spec.Resources.Requests[corev1.ResourceMemory]
+	_, limited := service.Spec.Resources.Limits[corev1.ResourceMemory]
+	return requested || limited
 }
 
 // mergeResourceRequirements overlays requests and limits independently and

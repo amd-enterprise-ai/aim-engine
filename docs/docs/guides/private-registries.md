@@ -24,11 +24,6 @@ Consequently, `additionalCABundleRef` cannot affect container image pulls; it
 configures outbound TLS only after the workload has started.
 :::
 
-:::{admonition} v1alpha2
-:class: note
-
-`AIMService` examples use `aim.eai.amd.com/v1alpha2`. `AIMRuntimeConfig` / `AIMClusterRuntimeConfig` remain `aim.eai.amd.com/v1alpha1` resources — both pipelines consume them unchanged. `spec.imagePullSecrets`, `spec.serviceAccountName`, and the runtime-config env fields are identical regardless of pipeline.
-:::
 ## Container Image Pull Secrets
 
 ### Artifact-downloader image
@@ -57,7 +52,7 @@ configures the operator pod and is not a cluster-wide registry credential.
 An administrator can instead select a downloader image through RuntimeConfig:
 
 ```yaml
-apiVersion: aim.eai.amd.com/v1alpha1
+apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMClusterRuntimeConfig
 metadata:
   name: default
@@ -83,8 +78,6 @@ kind: AIMService
 metadata:
   name: qwen-chat
   namespace: ml-team
-  annotations:
-    aim.eai.amd.com/reconciler-pipeline: profile
 spec:
   model:
     name: qwen-qwen3-32b
@@ -106,6 +99,16 @@ inference workload runs:
 | `AIMClusterModelSource` registry scan | The operator namespace |
 | `AIMService` inference pod | The service's namespace |
 
+The operator reads image metadata and lists `AIMClusterModelSource` tags with
+the credentials in these pull secrets only. It does not use cloud provider
+credential helpers or the operator pod's cloud identity, so private images in
+Amazon ECR, Azure Container Registry or Google Artifact Registry need a pull
+secret that holds a registry credential. ECR authorization tokens expire after
+12 hours, so an ECR pull secret needs something that refreshes it, such as the
+External Secrets Operator `ECRAuthorizationToken` generator. The discovery Job
+and inference pods are pulled by the kubelet, which still uses the node's
+credential providers.
+
 For a private `AIMClusterModel`, create the discovery pull secret in the
 operator namespace. A service consuming one of the resulting cluster profiles
 also needs usable credentials in its own namespace. You can create a secret
@@ -116,7 +119,7 @@ For `AIMClusterModelSource` pulling from private container registries, the same
 operator-namespace rule applies:
 
 ```yaml
-apiVersion: aim.eai.amd.com/v1alpha1
+apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMClusterModelSource
 metadata:
   name: private-models
@@ -130,22 +133,27 @@ spec:
 
 ## HuggingFace Authentication
 
-For models sourced from private HuggingFace repositories (`hf://` URLs), provide a token via environment variables in the runtime configuration:
+For models sourced from private HuggingFace repositories (`hf://` URLs), provide a token to the download Jobs through the runtime config `spec.caching.env`:
 
 ```yaml
-apiVersion: aim.eai.amd.com/v1alpha1
+apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMRuntimeConfig
 metadata:
   name: default
   namespace: ml-team
 spec:
-  env:
-    - name: HF_TOKEN
-      valueFrom:
-        secretKeyRef:
-          name: hf-credentials
-          key: token
+  caching:
+    env:
+      - name: HF_TOKEN
+        valueFrom:
+          secretKeyRef:
+            name: hf-credentials
+            key: token
 ```
+
+The same entry in an AIMService or AIMProfile `spec.caching.env` scopes the token to that service's or profile's downloads.
+
+A model with `modelSources` is served from the downloaded weights, so the inference container normally doesn't need the token. A model without `modelSources` isn't cached: the engine downloads it when the inference container starts. Then, or when the engine fetches other files from the Hub at startup, the token must also be in the inference container env, for example in the AIMService or runtime config `spec.env`.
 
 Create the secret:
 
@@ -221,7 +229,7 @@ kubectl create configmap company-ca \
 Select the bundle once on the namespace RuntimeConfig:
 
 ```yaml
-apiVersion: aim.eai.amd.com/v1alpha1
+apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMRuntimeConfig
 metadata:
   name: default
@@ -235,6 +243,27 @@ spec:
 The `default` RuntimeConfig applies when a service, cache, or artifact does not
 name a different RuntimeConfig. A namespace `AIMRuntimeConfig` overrides an
 `AIMClusterRuntimeConfig` with the same name.
+
+Fine-tuned models and other derivations that replace a model's weights deploy
+aim-base from the same registry and org as the model image, so mirroring the
+model images and aim-base side by side needs no configuration. When aim-base
+lives in a different registry, set `baseImageRegistry`:
+
+```yaml
+apiVersion: aim.eai.amd.com/v1alpha2
+kind: AIMRuntimeConfig
+metadata:
+  name: default
+  namespace: ml-team
+spec:
+  baseImageRegistry: registry.internal.example/amdenterpriseai
+```
+
+Explicit image overrides are left unchanged. Services that select a named
+RuntimeConfig read `baseImageRegistry` from that configuration, not from
+`default`. See
+[aim-base registry for derived images](../concepts/runtime-config.md#aim-base-registry-for-derived-images)
+for tag handling and which RuntimeConfig each derivation uses.
 
 When `AIMProfile.spec.caching.enabled` creates a profile-owned shared cache,
 that cache resolves the `default` RuntimeConfig. Setting
@@ -308,11 +337,11 @@ describes its certificate-request and self-signed certificate facilities.
 different CA; S3 Jobs then combine public roots, the RuntimeConfig additional
 bundle, and the S3-specific bundle.
 
-Model discovery uses separate trust paths. Legacy v1alpha1 image metadata
-inspection connects to the registry from the operator process; custom CA trust
-for that deprecated discovery path is not supported by
-`additionalCABundleRef`. Native v1alpha2 discovery starts a Job from the model
-image and walks the profiles embedded in that image. The platform
+Model discovery uses separate trust paths. Image metadata inspection
+(`status.imageMetadata`) connects to the registry from the operator process
+and uses the operator pod's trust roots; `additionalCABundleRef` doesn't apply
+to it. Profile discovery starts a Job from the model image and walks the
+profiles embedded in that image. The platform
 kubelet/container runtime pulls the image before an init container could run,
 so configure private-container-registry credentials as described above and
 install any private container registry CA in the platform's
@@ -326,16 +355,17 @@ Local-only adapter sync/reap also does not use this workload trust mechanism.
 ## S3-Compatible Storage
 
 Model artifacts with an `s3://` source URI are downloaded by a boto3-backed
-client (Signature V4). Validated end-to-end against MinIO. Other S3-v4 backends
-(AWS S3, Cloudflare R2, Backblaze B2, GCS, Ceph RGW) use the same boto3 path
-and are expected to work with the corresponding endpoint and credentials.
+client (Signature V4). Validated end-to-end against SeaweedFS. Other S3-v4
+backends (AWS S3, MinIO, Cloudflare R2, Backblaze B2, GCS, Ceph RGW) use the
+same boto3 path and are expected to work with the corresponding endpoint and
+credentials.
 
 Prefer the typed S3 configuration. It keeps credentials out of Pod environment
 variables, mounts custom trust roots consistently into size-check and download
 Jobs, and applies the connection only to `s3://` artifacts:
 
 ```yaml
-apiVersion: aim.eai.amd.com/v1alpha1
+apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMRuntimeConfig
 metadata:
   name: default
@@ -424,7 +454,8 @@ signing, and TLS. The downloader also recognises these optional environment
 variables for legacy configuration and transfer tuning:
 
 When a typed S3 connection is active, transport, proxy, trust, and credential
-provider variables must come from the administrator-owned RuntimeConfig.
+provider variables must come from the administrator-owned runtime config
+`spec.caching.env`.
 Artifact-level `spec.env` accepts only the bounded `AIM_S3_LOG_LEVEL`,
 `AIM_S3_MAX_WORKERS`, `AIM_S3_MAX_CONCURRENCY`, and
 `AIM_S3_MULTIPART_CHUNKSIZE_MB` tuning variables. Other artifact variables are
@@ -473,13 +504,7 @@ event, and should only be used briefly while diagnosing a certificate problem.
 
 ## Credential Scope
 
-Environment variables from runtime configurations are merged in this order (highest to lowest priority):
-
-1. `AIMService.spec.env` — per-service
-2. `AIMRuntimeConfig.spec.env` — per-namespace
-3. `AIMClusterRuntimeConfig.spec.env` — cluster-wide
-
-This allows you to set cluster-wide defaults (e.g., HuggingFace token) and override per namespace or service when needed.
+Download credentials are merged from the most specific source to the cluster default: the model source `env`, then the AIMService `spec.caching.env`, then the AIMProfile `spec.caching.env`, then the `AIMRuntimeConfig` `spec.caching.env`, then the `AIMClusterRuntimeConfig` `spec.caching.env`. This lets you set a cluster-wide default, such as a HuggingFace token, and override it per namespace, profile or service. See [Download Job env](../concepts/runtime-config.md#download-job-env) for the full order, including the env that AIM Engine sets.
 
 ## Troubleshooting
 
@@ -503,9 +528,11 @@ Common causes:
 Check artifact download job logs:
 
 ```bash
-kubectl get jobs -l aim.eai.amd.com/artifact=<artifact-name> -n <namespace>
+kubectl get jobs -l aim.eai.amd.com/cache.name=<artifact-name> -n <namespace>
 kubectl logs job/<job-name> -n <namespace>
 ```
+
+If the download keeps failing after you add the credential, see [A download keeps failing after you add a credential](../admin/troubleshooting.md#a-download-keeps-failing-after-you-add-a-credential).
 
 ## Next Steps
 

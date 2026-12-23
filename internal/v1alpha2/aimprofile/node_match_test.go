@@ -24,6 +24,7 @@ package aimprofile
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 
 	corev1 "k8s.io/api/core/v1"
@@ -314,11 +315,11 @@ func TestBuildNodeAffinity(t *testing.T) {
 			wantNil:    true,
 		},
 		{
-			name:             "gpu model with default mode produces model + default partition term",
+			name:             "gpu model with default mode produces model + default partition + mixed-models terms",
 			accelType:        aimv1alpha1.AcceleratorTypeGPU,
 			accelModel:       "MI300X",
 			partitioningMode: "unpartitioned",
-			wantExprs:        2,
+			wantExprs:        3,
 			wantPartitionKey: PartitioningSchemeLabelPrefix + PartitioningSchemeDefault,
 			wantPartitionOp:  corev1.NodeSelectorOpExists,
 		},
@@ -327,7 +328,7 @@ func TestBuildNodeAffinity(t *testing.T) {
 			accelType:        aimv1alpha1.AcceleratorTypeGPU,
 			accelModel:       "MI300X",
 			partitioningMode: "partitioned",
-			wantExprs:        2,
+			wantExprs:        3,
 			wantPartitionKey: PartitioningSchemeLabelPrefix + PartitioningSchemeDefault,
 			wantPartitionOp:  corev1.NodeSelectorOpDoesNotExist,
 		},
@@ -336,7 +337,7 @@ func TestBuildNodeAffinity(t *testing.T) {
 			accelType:        aimv1alpha1.AcceleratorTypeGPU,
 			accelModel:       "MI300X",
 			partitioningMode: "CPX-NPS4",
-			wantExprs:        2,
+			wantExprs:        3,
 			wantPartitionKey: PartitioningSchemeLabelPrefix + "CPX-NPS4",
 			wantPartitionOp:  corev1.NodeSelectorOpExists,
 		},
@@ -405,7 +406,31 @@ func TestBuildNodeAffinity(t *testing.T) {
 					t.Errorf("partition operator = %q, want %q", exprs[1].Operator, tt.wantPartitionOp)
 				}
 			}
+			hasMixedModelsTerm := false
+			for _, expr := range exprs {
+				if expr.Key == MixedModelsLabelPrefix+"GPU" {
+					hasMixedModelsTerm = expr.Operator == corev1.NodeSelectorOpDoesNotExist
+				}
+			}
+			if wantMixed := tt.accelType == aimv1alpha1.AcceleratorTypeGPU; hasMixedModelsTerm != wantMixed {
+				t.Errorf("mixed-models DoesNotExist term present = %v, want %v", hasMixedModelsTerm, wantMixed)
+			}
 		})
+	}
+}
+
+func TestBuildNodeAffinity_GPUWithoutModelExcludesMixedModelNodes(t *testing.T) {
+	result := BuildNodeAffinity(aimv1alpha1.AcceleratorTypeGPU, "", "unpartitioned")
+	if result == nil {
+		t.Fatal("expected non-nil NodeAffinity for a GPU profile without a model")
+	}
+	want := []corev1.NodeSelectorRequirement{{
+		Key:      MixedModelsLabelPrefix + "GPU",
+		Operator: corev1.NodeSelectorOpDoesNotExist,
+	}}
+	got := result.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("expressions = %#v, want %#v", got, want)
 	}
 }
 
@@ -460,10 +485,8 @@ func TestExtractVersionFromImage(t *testing.T) {
 		{"registry.io/aim-qwen", ""},
 		{"registry.io:5000/aim-qwen:1.2.3", "1.2.3"},
 		{"registry.io/aim-qwen@sha256:abc123", ""},
-		// Pre-release / build-metadata suffixes survive unchanged — the
-		// profile Version column must reflect what's actually deployed,
-		// not a MAJOR.MINOR normalisation (that's a base-image concern,
-		// see aimimage.NormalizeBaseImageTag).
+		// Pre-release / build-metadata suffixes survive unchanged so the
+		// profile Version column reflects what's actually deployed.
 		{"registry.io/aim-qwen:0.11.0-rc1", "0.11.0-rc1"},
 		{"registry.io/aim-qwen:0.11-rc21", "0.11-rc21"},
 		{"registry.io/aim-qwen:0.11.0+build123", "0.11.0+build123"},
@@ -807,13 +830,13 @@ func TestMatchProfileNodes_NVIDIAVendorWithoutModel(t *testing.T) {
 		},
 	}
 
-	result := MatchProfileNodes(nodes, spec, resources)
+	result := MatchProfileNodes(NodesOnly(nodes), spec, resources)
 	if result.MatchingNodes != 1 {
 		t.Fatalf("MatchingNodes = %d, want 1", result.MatchingNodes)
 	}
 	expressions := result.NodeAffinity.RequiredDuringSchedulingIgnoredDuringExecution.NodeSelectorTerms[0].MatchExpressions
-	if len(expressions) != 2 {
-		t.Fatalf("affinity expressions = %#v, want vendor + partition", expressions)
+	if len(expressions) != 3 {
+		t.Fatalf("affinity expressions = %#v, want vendor + partition + mixed-models", expressions)
 	}
 	if expressions[0].Key != AcceleratorVendorLabelPrefix+"GPU.NVIDIA" {
 		t.Fatalf("vendor affinity key = %q", expressions[0].Key)
@@ -846,7 +869,7 @@ func TestMatchProfileNodes_ReportsResourceAndLabelMismatches(t *testing.T) {
 		}},
 	}
 
-	result := MatchProfileNodes([]corev1.Node{node}, spec, resources)
+	result := MatchProfileNodes(NodesOnly([]corev1.Node{node}), spec, resources)
 	if result.MatchingNodes != 0 {
 		t.Fatalf("MatchingNodes = %d, want 0", result.MatchingNodes)
 	}
@@ -864,7 +887,7 @@ func TestMatchProfileNodes_ReportsResourceAndLabelMismatches(t *testing.T) {
 
 	delete(node.Labels, AcceleratorVendorLabelPrefix+"GPU.NVIDIA")
 	delete(node.Labels, PartitioningSchemeLabelPrefix+PartitioningSchemeDefault)
-	result = MatchProfileNodes([]corev1.Node{node}, spec, resources)
+	result = MatchProfileNodes(NodesOnly([]corev1.Node{node}), spec, resources)
 	want = []string{
 		`required node label "feature.node.kubernetes.io/aim-accelerator.vendor.GPU.NVIDIA" is missing`,
 		`required node label "feature.node.kubernetes.io/aim-accelerator.partitioning-scheme.default" is missing`,
@@ -872,6 +895,119 @@ func TestMatchProfileNodes_ReportsResourceAndLabelMismatches(t *testing.T) {
 	}
 	if !reflect.DeepEqual(result.NodeMismatches[0].Reasons, want) {
 		t.Fatalf("Reasons = %#v, want %#v", result.NodeMismatches[0].Reasons, want)
+	}
+}
+
+func TestMatchProfileNodes_ExcludesNodesWithMixedGPUModels(t *testing.T) {
+	mixedNode := makeNode("mixed-gpu-node",
+		map[string]string{
+			AcceleratorLabelPrefix + "MI350P":                         "4",
+			AcceleratorLabelPrefix + "R9700":                          "2",
+			AcceleratorLabelPrefix + "EPYC_ZEN5":                      "128",
+			AcceleratorVendorLabelPrefix + "GPU.AMD":                  "6",
+			PartitioningSchemeLabelPrefix + PartitioningSchemeDefault: "6",
+			MixedModelsLabelPrefix + "GPU":                            "2",
+		},
+		corev1.ResourceList{
+			"amd.com/gpu":         resource.MustParse("6"),
+			corev1.ResourceCPU:    resource.MustParse("128"),
+			corev1.ResourceMemory: resource.MustParse("1024Gi"),
+		},
+	)
+	singleModelNode := makeNode("mi350p-node",
+		map[string]string{
+			AcceleratorLabelPrefix + "MI350P":                         "8",
+			AcceleratorVendorLabelPrefix + "GPU.AMD":                  "8",
+			PartitioningSchemeLabelPrefix + PartitioningSchemeDefault: "8",
+		},
+		corev1.ResourceList{
+			"amd.com/gpu":         resource.MustParse("8"),
+			corev1.ResourceCPU:    resource.MustParse("128"),
+			corev1.ResourceMemory: resource.MustParse("1024Gi"),
+		},
+	)
+	nodes := []corev1.Node{mixedNode, singleModelNode}
+
+	for _, model := range []string{"MI350P", "R9700"} {
+		t.Run(model, func(t *testing.T) {
+			spec := aimv1alpha2.AIMProfileSpecCommon{
+				AcceleratorVendor: aimv1alpha1.AcceleratorVendorAMD,
+				AcceleratorType:   aimv1alpha1.AcceleratorTypeGPU,
+				AcceleratorModel:  model,
+				AcceleratorCount:  1,
+			}
+			result := MatchProfileNodes(NodesOnly(nodes), spec, ResolveProfileResources(spec))
+			for _, mismatch := range result.NodeMismatches {
+				if mismatch.NodeName != mixedNode.Name {
+					continue
+				}
+				if len(mismatch.Reasons) != 1 || !strings.Contains(mismatch.Reasons[0], "more than one GPU model") ||
+					!strings.Contains(mismatch.Reasons[0], "AMD GPU DRA driver") {
+					t.Fatalf("mixed node reasons = %#v, want only the mixed-model reason, pointing to DRA", mismatch.Reasons)
+				}
+				return
+			}
+			t.Fatalf("mixed node not reported as a mismatch: %#v", result.NodeMismatches)
+		})
+	}
+
+	otherModel := aimv1alpha2.AIMProfileSpecCommon{
+		AcceleratorVendor: aimv1alpha1.AcceleratorVendorAMD,
+		AcceleratorType:   aimv1alpha1.AcceleratorTypeGPU,
+		AcceleratorModel:  "MI300X",
+		AcceleratorCount:  1,
+	}
+	for _, mismatch := range MatchProfileNodes(NodesOnly(nodes), otherModel, ResolveProfileResources(otherModel)).NodeMismatches {
+		if reasons := strings.Join(mismatch.Reasons, "; "); strings.Contains(reasons, "more than one GPU model") {
+			t.Errorf("%s reasons = %q; a node without the profile's model must not be explained by its mix of models",
+				mismatch.NodeName, reasons)
+		}
+	}
+
+	spec := aimv1alpha2.AIMProfileSpecCommon{
+		AcceleratorVendor: aimv1alpha1.AcceleratorVendorAMD,
+		AcceleratorType:   aimv1alpha1.AcceleratorTypeGPU,
+		AcceleratorModel:  "MI350P",
+		AcceleratorCount:  1,
+	}
+	if got := MatchProfileNodes(NodesOnly(nodes), spec, ResolveProfileResources(spec)).MatchingNodes; got != 1 {
+		t.Fatalf("MI350P MatchingNodes = %d, want 1 (the single-model node)", got)
+	}
+
+	cpuSpec := aimv1alpha2.AIMProfileSpecCommon{
+		AcceleratorType:  aimv1alpha1.AcceleratorTypeCPU,
+		AcceleratorModel: "EPYC_ZEN5",
+		AcceleratorCount: 32,
+	}
+	if got := MatchProfileNodes(NodesOnly(nodes), cpuSpec, ResolveProfileResources(cpuSpec)).MatchingNodes; got != 1 {
+		t.Fatalf("CPU MatchingNodes = %d, want 1 (mixed GPU models do not affect CPU profiles)", got)
+	}
+}
+
+func TestMatchProfileNodes_MixedNVIDIANodeReasonOmitsDRA(t *testing.T) {
+	node := makeNode("mixed-nvidia-node",
+		map[string]string{
+			AcceleratorLabelPrefix + "H100":                           "4",
+			AcceleratorLabelPrefix + "A100":                           "4",
+			AcceleratorVendorLabelPrefix + "GPU.NVIDIA":               "8",
+			PartitioningSchemeLabelPrefix + PartitioningSchemeDefault: "8",
+			MixedModelsLabelPrefix + "GPU":                            "2",
+		},
+		corev1.ResourceList{"nvidia.com/gpu": resource.MustParse("8")},
+	)
+	spec := aimv1alpha2.AIMProfileSpecCommon{
+		AcceleratorVendor: aimv1alpha1.AcceleratorVendorNVIDIA,
+		AcceleratorType:   aimv1alpha1.AcceleratorTypeGPU,
+		AcceleratorModel:  "H100",
+		AcceleratorCount:  1,
+	}
+	result := MatchProfileNodes(NodesOnly([]corev1.Node{node}), spec, ResolveProfileResources(spec))
+	if result.MatchingNodes != 0 || len(result.NodeMismatches) != 1 {
+		t.Fatalf("result = %+v, want the mixed NVIDIA node excluded", result)
+	}
+	reason := result.NodeMismatches[0].Reasons[0]
+	if !strings.Contains(reason, "more than one GPU model") || strings.Contains(reason, "DRA") {
+		t.Fatalf("reason = %q, want the mixed-model reason without DRA advice", reason)
 	}
 }
 
@@ -1012,6 +1148,179 @@ func TestResolveResourcesForPartition_scalesGPUHostDefaults(t *testing.T) {
 			}
 			if limit := got.Limits[corev1.ResourceMemory]; limit.String() != tt.wantLimit {
 				t.Errorf("memory limit = %s, want %s", limit.String(), tt.wantLimit)
+			}
+		})
+	}
+}
+
+func TestResolveProfileResources_minHostMemory(t *testing.T) {
+	gpu := func(count int32) aimv1alpha2.AIMProfileSpecCommon {
+		return aimv1alpha2.AIMProfileSpecCommon{
+			AcceleratorType:  aimv1alpha1.AcceleratorTypeGPU,
+			AcceleratorModel: "MI300X",
+			AcceleratorCount: count,
+		}
+	}
+	epyc := func() aimv1alpha2.AIMProfileSpecCommon {
+		return aimv1alpha2.AIMProfileSpecCommon{
+			AcceleratorType:  aimv1alpha1.AcceleratorTypeCPU,
+			AcceleratorModel: "EPYC_ZEN5",
+			AcceleratorCount: 64,
+			EngineEnv:        map[string]string{"VLLM_CPU_KVCACHE_SPACE": "40"},
+		}
+	}
+	omni := gpu(1)
+	omni.Engine = "vllm_omni"
+	tests := []struct {
+		name      string
+		spec      aimv1alpha2.AIMProfileSpecCommon
+		floor     string
+		resources *corev1.ResourceRequirements
+		wantReq   string
+		wantLimit string
+	}{
+		{
+			name:      "floor above the GPU defaults raises the request, and the limit by /dev/shm more",
+			spec:      gpu(1),
+			floor:     "256Gi",
+			wantReq:   "256Gi",
+			wantLimit: "264Gi",
+		},
+		{
+			name:      "vLLM-Omni limit adds its larger /dev/shm",
+			spec:      omni,
+			floor:     "256Gi",
+			wantReq:   "256Gi",
+			wantLimit: "288Gi",
+		},
+		{
+			name:      "floor below the GPU defaults keeps them",
+			spec:      gpu(4),
+			floor:     "64Gi",
+			wantReq:   "128Gi",
+			wantLimit: "192Gi",
+		},
+		{
+			name:  "explicit memory request wins over the floor",
+			spec:  gpu(1),
+			floor: "256Gi",
+			resources: &corev1.ResourceRequirements{
+				Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("16Gi")},
+			},
+			wantReq:   "16Gi",
+			wantLimit: "264Gi",
+		},
+		{
+			name:  "explicit memory limit caps the floor",
+			spec:  gpu(1),
+			floor: "256Gi",
+			resources: &corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Gi")},
+			},
+			wantReq:   "128Gi",
+			wantLimit: "128Gi",
+		},
+		{
+			name:      "EPYC keeps Guaranteed QoS at the floor plus /dev/shm",
+			spec:      epyc(),
+			floor:     "512Gi",
+			wantReq:   "520Gi",
+			wantLimit: "520Gi",
+		},
+		{
+			name:  "EPYC explicit memory limit below the floor becomes the request",
+			spec:  epyc(),
+			floor: "512Gi",
+			resources: &corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("64Gi")},
+			},
+			wantReq:   "64Gi",
+			wantLimit: "64Gi",
+		},
+		{
+			name:  "EPYC explicit memory limit above the generated value becomes the request",
+			spec:  epyc(),
+			floor: "0",
+			resources: &corev1.ResourceRequirements{
+				Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("200Gi")},
+			},
+			wantReq:   "200Gi",
+			wantLimit: "200Gi",
+		},
+		{
+			name: "geometry-agnostic partitioning requests only the floor",
+			spec: aimv1alpha2.AIMProfileSpecCommon{
+				AcceleratorType:             aimv1alpha1.AcceleratorTypeGPU,
+				AcceleratorModel:            "MI300X",
+				AcceleratorCount:            1,
+				AcceleratorPartitioningMode: PartitioningModePartitioned,
+			},
+			floor:   "64Gi",
+			wantReq: "64Gi",
+		},
+		{
+			name:    "profile without an accelerator requests the floor",
+			spec:    aimv1alpha2.AIMProfileSpecCommon{},
+			floor:   "8Gi",
+			wantReq: "8Gi",
+		},
+		{
+			name:      "zero floor is ignored",
+			spec:      gpu(1),
+			floor:     "0",
+			wantReq:   "32Gi",
+			wantLimit: "48Gi",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			spec := tt.spec
+			floor := resource.MustParse(tt.floor)
+			spec.MinHostMemory = &floor
+			spec.Resources = tt.resources
+			got := ResolveProfileResources(spec)
+			if got == nil {
+				t.Fatal("ResolveProfileResources returned nil")
+			}
+			if request := got.Requests[corev1.ResourceMemory]; request.String() != tt.wantReq {
+				t.Errorf("memory request = %s, want %s", request.String(), tt.wantReq)
+			}
+			limit, hasLimit := got.Limits[corev1.ResourceMemory]
+			switch {
+			case tt.wantLimit == "" && hasLimit:
+				t.Errorf("unexpected memory limit %s", limit.String())
+			case tt.wantLimit != "" && limit.String() != tt.wantLimit:
+				t.Errorf("memory limit = %s, want %s", limit.String(), tt.wantLimit)
+			}
+		})
+	}
+}
+
+func TestResolveProfileResources_explicitCPULimit(t *testing.T) {
+	tests := []struct {
+		name             string
+		acceleratorModel string
+		wantRequest      string
+	}{
+		{name: "EPYC takes the limit as the request for Guaranteed QoS", acceleratorModel: "EPYC_ZEN5", wantRequest: "96"},
+		{name: "other CPU keeps the accelerator count", acceleratorModel: "XEON", wantRequest: "64"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := ResolveProfileResources(aimv1alpha2.AIMProfileSpecCommon{
+				AcceleratorType:  aimv1alpha1.AcceleratorTypeCPU,
+				AcceleratorModel: tt.acceleratorModel,
+				AcceleratorCount: 64,
+				Resources: &corev1.ResourceRequirements{
+					Limits: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("96")},
+				},
+			})
+			if request := got.Requests[corev1.ResourceCPU]; request.String() != tt.wantRequest {
+				t.Errorf("cpu request = %s, want %s", request.String(), tt.wantRequest)
+			}
+			if limit := got.Limits[corev1.ResourceCPU]; limit.String() != "96" {
+				t.Errorf("cpu limit = %s, want the explicit 96", limit.String())
 			}
 		})
 	}

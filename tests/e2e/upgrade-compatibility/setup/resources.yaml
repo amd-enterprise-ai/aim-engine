@@ -6,6 +6,10 @@ metadata:
     app.kubernetes.io/part-of: aim-engine-upgrade-compatibility
   annotations:
     aim.eai.amd.com/profile-copyable: "true"
+    # Producer-owned AIM_BASE_IMAGE_REF metadata. Keep the legacy rolling tag
+    # so the baseline and candidate resolve the same runtime; exact patch-tag
+    # preservation is covered by the dedicated lineage tests.
+    aim.eai.amd.com/base-image: registry.example.com/aim-base:0.2
 spec:
   aimId: upgrade-example/namespace-model
   modelId: upgrade-example/namespace-model
@@ -48,6 +52,9 @@ metadata:
     app.kubernetes.io/part-of: aim-engine-upgrade-compatibility
   annotations:
     aim.eai.amd.com/profile-copyable: "true"
+    # Producer-owned AIM_BASE_IMAGE_REF metadata, matching the namespace
+    # fixture above.
+    aim.eai.amd.com/base-image: registry.example.com/aim-base:0.2
 spec:
   aimId: upgrade-example/cluster-model
   modelId: upgrade-example/cluster-model
@@ -113,3 +120,44 @@ spec:
         value: "true"
       - name: AIM_DEBUG_SIMULATE_HF_DURATION
         value: "1"
+---
+apiVersion: aim.eai.amd.com/v1alpha1
+kind: AIMArtifact
+metadata:
+  name: upgrade-model-artifact
+  labels:
+    app.kubernetes.io/part-of: aim-engine-upgrade-compatibility
+spec:
+  type: model
+  sourceUri: hf://upgrade-example/adapter-disk
+  size: 10Mi
+  adapterDisk:
+    size: 1Gi
+  env:
+    - name: AIM_DEBUG_SIMULATE_HF_DOWNLOAD
+      value: "true"
+    - name: AIM_DEBUG_SIMULATE_HF_DURATION
+      value: "1"
+---
+apiVersion: aim.eai.amd.com/v1alpha1
+kind: AIMArtifact
+metadata:
+  name: upgrade-adapter-artifact
+  labels:
+    app.kubernetes.io/part-of: aim-engine-upgrade-compatibility
+spec:
+  type: adapter
+  parentArtifact: upgrade-model-artifact
+  modelId: upgrade-example/adapter
+  sourceUri: hf://upgrade-example/adapter
+---
+# Exact image tag, so the source records the model without listing a registry.
+apiVersion: aim.eai.amd.com/v1alpha1
+kind: AIMClusterModelSource
+metadata:
+  name: upgrade-model-source
+  labels:
+    app.kubernetes.io/part-of: aim-engine-upgrade-compatibility
+spec:
+  images:
+    - amdenterpriseai/aim-dummy:0.2.2

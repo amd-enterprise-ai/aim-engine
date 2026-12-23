@@ -27,9 +27,12 @@ import (
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
+	"github.com/amd-enterprise-ai/aim-engine/internal/testutil"
 )
 
 func TestResolveDownloadFilter(t *testing.T) {
@@ -191,6 +194,22 @@ func TestDownloadFilterEnvVars(t *testing.T) {
 				"AIM_HF_EXCLUDE": "*/*",
 			},
 		},
+		{
+			name: "trailing-slash directory globs select the directory's files",
+			filter: &aimv1alpha1.AIMDownloadFilter{
+				Include: []string{"vae/", "*.json"},
+				Exclude: []string{"original/"},
+			},
+			wantEnvs: map[string]string{
+				"AIM_HF_INCLUDE": "vae/*,*.json",
+				"AIM_HF_EXCLUDE": "original/*",
+			},
+		},
+		{
+			name:     "blank globs are dropped",
+			filter:   &aimv1alpha1.AIMDownloadFilter{Include: []string{" *.json ", ""}, Exclude: []string{" "}},
+			wantEnvs: map[string]string{"AIM_HF_INCLUDE": "*.json"},
+		},
 	}
 
 	for _, tt := range tests {
@@ -270,22 +289,97 @@ func TestBuildDownloadJobHasActiveDeadline(t *testing.T) {
 	}
 }
 
-func TestBothJobsGetSameFilterEnvVars(t *testing.T) {
+// The default sets requests and no limits.
+func TestBuildDownloadJobDefaultResources(t *testing.T) {
+	mc := &aimv1alpha1.AIMArtifact{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+		Spec:       aimv1alpha1.AIMArtifactSpec{SourceURI: "s3://bucket/model"},
+	}
+
+	got := buildDownloadJob(mc, nil, 1000, false).Spec.Template.Spec.Containers[0].Resources
+
+	want := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("500m"),
+			corev1.ResourceMemory: resource.MustParse("1Gi"),
+		},
+	}
+	if !equality.Semantic.DeepEqual(got, want) {
+		t.Errorf("download container resources = %v, want %v", got, want)
+	}
+}
+
+func TestBuildDownloadJobRuntimeConfigResources(t *testing.T) {
 	mc := &aimv1alpha1.AIMArtifact{
 		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
 		Spec:       aimv1alpha1.AIMArtifactSpec{SourceURI: "hf://org/model"},
 	}
+	larger := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("2"),
+			corev1.ResourceMemory: resource.MustParse("4Gi"),
+		},
+		Limits: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("8"),
+			corev1.ResourceMemory: resource.MustParse("16Gi"),
+		},
+	}
+	tests := []struct {
+		name       string
+		configured corev1.ResourceRequirements
+	}{
+		{name: "replaces the default", configured: larger},
+		// An empty value sets no resources, so a namespace LimitRange decides.
+		{name: "empty value sets no resources", configured: corev1.ResourceRequirements{}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			config := &aimv1alpha1.AIMRuntimeConfigCommon{
+				Artifact: &aimv1alpha1.AIMArtifactConfig{DownloadJobResources: tt.configured.DeepCopy()},
+			}
 
-	checkJob := buildCheckSizeJob(mc, nil, false)
-	downloadJob := buildDownloadJob(mc, nil, 1000, false)
+			got := buildDownloadJob(mc, config, 1000, false).Spec.Template.Spec.Containers[0].Resources
 
-	checkEnv := envToMap(checkJob.Spec.Template.Spec.Containers[0].Env)
-	downloadEnv := envToMap(downloadJob.Spec.Template.Spec.Containers[0].Env)
+			if !equality.Semantic.DeepEqual(got, tt.configured) {
+				t.Errorf("download container resources = %v, want %v", got, tt.configured)
+			}
+		})
+	}
+}
 
-	for _, key := range []string{"AIM_HF_INCLUDE", "AIM_HF_EXCLUDE"} {
-		if checkEnv[key] != downloadEnv[key] {
-			t.Errorf("env %s differs: check-size=%q download=%q", key, checkEnv[key], downloadEnv[key])
-		}
+func TestBothJobsGetSameFilterEnvVars(t *testing.T) {
+	tests := []struct {
+		name   string
+		filter *aimv1alpha1.AIMDownloadFilter
+	}{
+		{name: "default filter", filter: nil},
+		{name: "declared filter", filter: &aimv1alpha1.AIMDownloadFilter{
+			Include: []string{"*.safetensors", "tokenizer/*"},
+			Exclude: []string{"*.bin"},
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mc := &aimv1alpha1.AIMArtifact{
+				ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+				Spec:       aimv1alpha1.AIMArtifactSpec{SourceURI: "hf://org/model", DownloadFilter: tt.filter},
+			}
+
+			checkJob := buildCheckSizeJob(mc, nil, false)
+			downloadJob := buildDownloadJob(mc, nil, 1000, false)
+
+			checkEnv := envToMap(checkJob.Spec.Template.Spec.Containers[0].Env)
+			downloadEnv := envToMap(downloadJob.Spec.Template.Spec.Containers[0].Env)
+
+			for _, key := range []string{"AIM_HF_INCLUDE", "AIM_HF_EXCLUDE"} {
+				if checkEnv[key] != downloadEnv[key] {
+					t.Errorf("env %s differs: check-size=%q download=%q", key, checkEnv[key], downloadEnv[key])
+				}
+			}
+			if tt.filter != nil && downloadEnv["AIM_HF_INCLUDE"] == "" {
+				t.Error("declared include patterns did not reach the jobs")
+			}
+		})
 	}
 }
 
@@ -549,5 +643,105 @@ func assertSliceEqual(t *testing.T, name string, got, want []string) {
 		if got[i] != want[i] {
 			t.Errorf("%s[%d]: got %q, want %q", name, i, got[i], want[i])
 		}
+	}
+}
+
+func TestJobsPassRestrictedPodSecurity(t *testing.T) {
+	// The CA bundle adds the trust init container; the S3 credentials add a
+	// Secret volume.
+	config := &aimv1alpha1.AIMRuntimeConfigCommon{
+		AdditionalCABundleRef: &aimv1alpha1.AdditionalCABundleReference{Name: "company-ca", Key: "ca.crt"},
+		Artifact: &aimv1alpha1.AIMArtifactConfig{
+			S3: &aimv1alpha1.S3ConnectionConfig{
+				Endpoint: "https://s3.example",
+				Auth: &aimv1alpha1.S3AuthConfig{
+					Mode:                 aimv1alpha1.S3AuthModeStatic,
+					CredentialsSecretRef: &aimv1alpha1.S3CredentialsSecretReference{Name: "s3-credentials"},
+				},
+			},
+		},
+	}
+
+	for _, sourceURI := range []string{"hf://org/model", "s3://bucket/model"} {
+		mc := &aimv1alpha1.AIMArtifact{
+			ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+			Spec:       aimv1alpha1.AIMArtifactSpec{SourceURI: sourceURI},
+		}
+		for name, job := range map[string]*batchv1.Job{
+			"check-size": buildCheckSizeJob(mc, config, true),
+			"download":   buildDownloadJob(mc, config, 1000, true),
+			"reaper":     buildAdapterReaperJob(mc, "adapter-pvc", nil, config),
+		} {
+			if violations := testutil.RestrictedPodSecurityViolations(t, job.Spec.Template.Spec); len(violations) > 0 {
+				t.Errorf("%s: %s Job breaks Pod Security restricted: %q", sourceURI, name, violations)
+			}
+		}
+	}
+}
+
+func TestJobsGetRuntimeConfigTolerations(t *testing.T) {
+	mc := &aimv1alpha1.AIMArtifact{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+		Spec:       aimv1alpha1.AIMArtifactSpec{SourceURI: "hf://org/model"},
+	}
+	gpu := corev1.Toleration{Key: "amd.com/gpu", Operator: corev1.TolerationOpExists, Effect: corev1.TaintEffectNoSchedule}
+	config := &aimv1alpha1.AIMRuntimeConfigCommon{}
+	config.Tolerations = []corev1.Toleration{gpu}
+
+	for name, job := range map[string]*batchv1.Job{
+		"check-size": buildCheckSizeJob(mc, config, false),
+		"download":   buildDownloadJob(mc, config, 1000, false),
+		"reaper":     buildAdapterReaperJob(mc, "adapter-pvc", nil, config),
+	} {
+		got := job.Spec.Template.Spec.Tolerations
+		if len(got) != 1 || got[0] != gpu {
+			t.Errorf("%s Job tolerations = %v, want [%v]", name, got, gpu)
+		}
+	}
+}
+
+func TestJobsReadOnlyRuntimeConfigCachingEnv(t *testing.T) {
+	mc := &aimv1alpha1.AIMArtifact{
+		ObjectMeta: metav1.ObjectMeta{Name: "test", Namespace: "default"},
+		Spec: aimv1alpha1.AIMArtifactSpec{
+			SourceURI: "hf://org/model",
+			Env:       []corev1.EnvVar{{Name: "HF_TOKEN", Value: "artifact-token"}},
+		},
+	}
+	config := &aimv1alpha1.AIMRuntimeConfigCommon{
+		AIMServiceRuntimeConfig: aimv1alpha1.AIMServiceRuntimeConfig{
+			Env: []corev1.EnvVar{
+				{Name: "INFERENCE_ONLY", Value: "1"},
+				{Name: "HTTPS_PROXY", Value: "http://inference-proxy:3128"},
+			},
+		},
+		Caching: &aimv1alpha1.AIMRuntimeConfigCachingConfig{
+			Env: []corev1.EnvVar{
+				{Name: "HTTPS_PROXY", Value: "http://download-proxy:3128"},
+				{Name: "HF_TOKEN", Value: "runtime-config-token"},
+			},
+		},
+	}
+
+	for name, job := range map[string]*batchv1.Job{
+		"check-size": buildCheckSizeJob(mc, config, false),
+		"download":   buildDownloadJob(mc, config, 1000, false),
+	} {
+		env := envToMap(job.Spec.Template.Spec.Containers[0].Env)
+		if env["HTTPS_PROXY"] != "http://download-proxy:3128" {
+			t.Errorf("%s Job HTTPS_PROXY = %q, want the runtime config spec.caching.env value", name, env["HTTPS_PROXY"])
+		}
+		if env["HF_TOKEN"] != "artifact-token" {
+			t.Errorf("%s Job HF_TOKEN = %q, want the AIMArtifact spec.env value", name, env["HF_TOKEN"])
+		}
+		if _, set := env["INFERENCE_ONLY"]; set {
+			t.Errorf("%s Job has INFERENCE_ONLY from the runtime config spec.env", name)
+		}
+	}
+
+	config.Caching.Env = append(config.Caching.Env, corev1.EnvVar{Name: "AIM_DOWNLOADER_PROTOCOL", Value: "HTTP"})
+	env := envToMap(buildDownloadJob(mc, config, 1000, false).Spec.Template.Spec.Containers[0].Env)
+	if env["AIM_DOWNLOADER_PROTOCOL"] != "HTTP" {
+		t.Errorf("AIM_DOWNLOADER_PROTOCOL = %q, want the runtime config spec.caching.env value over the default", env["AIM_DOWNLOADER_PROTOCOL"])
 	}
 }

@@ -24,6 +24,8 @@ package aimprofilecache
 
 import (
 	"context"
+	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -52,11 +54,16 @@ type ProfileCacheReconciler struct {
 	Scheme *runtime.Scheme
 }
 
+func (r *ProfileCacheReconciler) GetApplyOptions(obs ProfileCacheObservation) controllerutils.ApplyOptions {
+	return aimruntimeconfig.GetApplyOptions(obs.mergedRuntimeConfig.Value)
+}
+
 type ProfileCacheFetchResult struct {
 	profileCache *aimv1alpha2.AIMProfileCache
 
-	profile        controllerutils.FetchResult[*aimv1alpha2.AIMProfile]
-	clusterProfile controllerutils.FetchResult[*aimv1alpha2.AIMClusterProfile]
+	mergedRuntimeConfig controllerutils.FetchResult[*aimv1alpha1.AIMRuntimeConfigCommon]
+	profile             controllerutils.FetchResult[*aimv1alpha2.AIMProfile]
+	clusterProfile      controllerutils.FetchResult[*aimv1alpha2.AIMClusterProfile]
 
 	artifacts controllerutils.FetchResult[*aimv1alpha1.AIMArtifactList]
 }
@@ -68,7 +75,10 @@ func (r *ProfileCacheReconciler) FetchRemoteState(
 ) ProfileCacheFetchResult {
 	pc := reconcileCtx.Object
 
-	result := ProfileCacheFetchResult{profileCache: pc}
+	result := ProfileCacheFetchResult{
+		profileCache:        pc,
+		mergedRuntimeConfig: aimruntimeconfig.FetchMergedRuntimeConfig(ctx, c, pc.Spec.Name, pc.Namespace),
+	}
 
 	switch pc.Spec.ProfileScope {
 	case aimv1alpha1.AIMResolutionScopeCluster:
@@ -100,7 +110,9 @@ func (r *ProfileCacheReconciler) FetchRemoteState(
 
 // GetComponentHealth reports fetch-level health for the framework's status computation.
 func (result ProfileCacheFetchResult) GetComponentHealth() []controllerutils.ComponentHealth {
-	var health []controllerutils.ComponentHealth
+	health := []controllerutils.ComponentHealth{
+		result.mergedRuntimeConfig.ToUpstreamComponentHealth("RuntimeConfig", aimruntimeconfig.GetRuntimeConfigHealth),
+	}
 
 	// Profile is an upstream dependency
 	if result.clusterProfile.Value != nil || result.clusterProfile.Error != nil {
@@ -123,6 +135,13 @@ func (result ProfileCacheFetchResult) GetComponentHealth() []controllerutils.Com
 	return health
 }
 
+// profileUnavailable reports whether the profile could not be read for a reason other
+// than not existing, which leaves the cache's model sources unknown.
+func (result ProfileCacheFetchResult) profileUnavailable() bool {
+	return (result.profile.Error != nil && !result.profile.IsNotFound()) ||
+		(result.clusterProfile.Error != nil && !result.clusterProfile.IsNotFound())
+}
+
 func getProfileHealth(status *aimv1alpha2.AIMProfileStatus) controllerutils.ComponentHealth {
 	for _, cond := range status.GetConditions() {
 		if cond.Type == controllerutils.ConditionTypeReady {
@@ -139,10 +158,17 @@ func getProfileHealth(status *aimv1alpha2.AIMProfileStatus) controllerutils.Comp
 			default:
 				state = constants.AIMStatusProgressing
 			}
+			// No node matching the profile's accelerator labels and resources does
+			// not gate the cache: a service whose spec.resources fit a node can
+			// still deploy the profile and mount its artifacts.
+			hardwareNotAvailable := state == constants.AIMStatusNotAvailable &&
+				cond.Reason == aimv1alpha2.AIMProfileReasonHardwareNotAvailable
 			return controllerutils.ComponentHealth{
-				State:   state,
-				Reason:  cond.Reason,
-				Message: cond.Message,
+				State:       state,
+				Reason:      cond.Reason,
+				Message:     cond.Message,
+				NonBlocking: hardwareNotAvailable,
+				UserFixable: hardwareNotAvailable,
 			}
 		}
 	}
@@ -167,6 +193,26 @@ type ProfileCacheObservation struct {
 	// replacement hashes to the same name, so recreating one before the delete completes
 	// would patch the dying object instead.
 	TerminatingArtifactNames []string
+
+	// Replacements holds, by model ID, the sources whose served artifact no longer
+	// matches them, typically after their download filter changed. The served artifact
+	// stays in BestArtifacts so services keep their volume, while the matching artifact
+	// is created (the source is also in MissingCaches) and downloaded.
+	Replacements map[string]artifactReplacement
+}
+
+// artifactReplacement pairs the artifact still serving a model source with the
+// artifact that will replace it.
+type artifactReplacement struct {
+	serving aimv1alpha1.AIMArtifact
+	// replacementName names the artifact being created or downloaded. Empty while
+	// a previous replacement is still being deleted.
+	replacementName string
+	// replacement is nil until the replacement artifact reports a status.
+	replacement *aimv1alpha1.AIMArtifact
+	// terminatingNames lists matching artifacts still being deleted; the replacement
+	// is created only once they are gone, because in Shared mode it reuses the name.
+	terminatingNames []string
 }
 
 // GetComponentHealth overrides the embedded FetchResult's method to include artifact match health.
@@ -228,6 +274,7 @@ func (r *ProfileCacheReconciler) ComposeState(
 	}
 
 	obs.BestArtifacts = map[string]aimv1alpha1.AIMArtifact{}
+	obs.Replacements = map[string]artifactReplacement{}
 
 	logger.V(1).Info("ComposeState: checking artifacts",
 		"profileCache", pc.Name,
@@ -236,7 +283,20 @@ func (r *ProfileCacheReconciler) ComposeState(
 
 	for _, model := range modelSources {
 		match := matchArtifactForSource(pc, fetch.artifacts.Value.Items, model)
+		serving, keepServing := servedArtifactPendingReplacement(pc, fetch.artifacts.Value.Items, model, match)
 		switch {
+		case keepServing:
+			replacement := newArtifactReplacement(pc, model, serving, match)
+			logger.V(1).Info("ComposeState: keeping served artifact until its replacement is ready",
+				"modelID", model.ModelID,
+				"servedArtifact", serving.Name,
+				"replacementArtifact", replacement.replacementName,
+				"terminatingArtifacts", match.terminatingNames)
+			obs.BestArtifacts[model.ModelID] = serving
+			obs.Replacements[model.ModelID] = replacement
+			if !match.found && len(match.terminatingNames) == 0 {
+				obs.MissingCaches = append(obs.MissingCaches, model)
+			}
 		case match.found:
 			logger.V(1).Info("ComposeState: model source matched",
 				"modelID", model.ModelID,
@@ -269,8 +329,9 @@ type artifactMatch struct {
 }
 
 // matchArtifactForSource picks the artifact this cache should resolve modelSource to:
-// the adoptable candidate with the best status. A terminating candidate is reported
-// separately rather than adopted or treated as missing - see TerminatingArtifactNames.
+// the adoptable candidate betterArtifact ranks highest. A terminating candidate is
+// reported separately rather than adopted or treated as missing - see
+// TerminatingArtifactNames.
 func matchArtifactForSource(
 	profileCache *aimv1alpha2.AIMProfileCache,
 	artifacts []aimv1alpha1.AIMArtifact,
@@ -295,6 +356,10 @@ func matchArtifactForSource(
 			continue
 		}
 
+		if !ArtifactFilterServes(cached.Spec.DownloadFilter, modelSource.DownloadFilter) {
+			continue
+		}
+
 		// Must precede the empty-status guard: an artifact deleted before its first
 		// status still has to be waited out, and an apply over a deletionTimestamp is
 		// accepted silently, so classifying it as missing writes to the dying object.
@@ -307,13 +372,107 @@ func matchArtifactForSource(
 			continue
 		}
 
-		if !match.found || constants.CompareAIMStatus(match.best.Status.Status, cached.Status.Status) < 0 {
+		if !match.found || betterArtifact(profileCache, &cached, &match.best) {
 			match.found = true
 			match.best = cached
 		}
 	}
 
 	return match
+}
+
+// servedArtifactPendingReplacement returns the artifact to keep serving modelSource
+// when no Ready artifact matches it yet.
+func servedArtifactPendingReplacement(
+	profileCache *aimv1alpha2.AIMProfileCache,
+	artifacts []aimv1alpha1.AIMArtifact,
+	modelSource aimv1alpha1.AIMModelSource,
+	match artifactMatch,
+) (aimv1alpha1.AIMArtifact, bool) {
+	if match.found && match.best.Status.Status == constants.AIMStatusReady {
+		return aimv1alpha1.AIMArtifact{}, false
+	}
+	return servedArtifact(profileCache, artifacts, modelSource)
+}
+
+// servedArtifact returns the artifact status.artifacts lists for modelSource when it
+// can keep serving the source until a matching artifact is Ready. It must still be the
+// same live, Ready object and pass every matchArtifactForSource check except the
+// download filter. Adoptability matters beyond the match: the artifact watch only wakes
+// this cache for artifacts it can adopt, so serving one it cannot would miss its deletion.
+func servedArtifact(
+	profileCache *aimv1alpha2.AIMProfileCache,
+	artifacts []aimv1alpha1.AIMArtifact,
+	modelSource aimv1alpha1.AIMModelSource,
+) (aimv1alpha1.AIMArtifact, bool) {
+	for _, resolved := range profileCache.Status.Artifacts {
+		if resolved.Model != modelSource.ModelID {
+			continue
+		}
+		for _, artifact := range artifacts {
+			if artifact.Name != resolved.Name || string(artifact.UID) != resolved.UID {
+				continue
+			}
+			servable := artifact.DeletionTimestamp == nil &&
+				artifact.Status.Status == constants.AIMStatusReady &&
+				artifact.Spec.SourceURI == modelSource.SourceURI &&
+				ArtifactAdoptableBy(profileCache, &artifact) &&
+				s3RuntimeConfigMatches(modelSource.SourceURI, artifact.Spec.RuntimeConfigRef, profileCache.Spec.RuntimeConfigRef)
+			if !servable {
+				return aimv1alpha1.AIMArtifact{}, false
+			}
+			return artifact, true
+		}
+	}
+	return aimv1alpha1.AIMArtifact{}, false
+}
+
+// newArtifactReplacement records what the replacement for a served source is waiting
+// on: the matching artifact if it already reports a status, a previous copy that is
+// still being deleted, or otherwise the name the artifact will be created under.
+func newArtifactReplacement(
+	profileCache *aimv1alpha2.AIMProfileCache,
+	modelSource aimv1alpha1.AIMModelSource,
+	serving aimv1alpha1.AIMArtifact,
+	match artifactMatch,
+) artifactReplacement {
+	replacement := artifactReplacement{serving: serving}
+	switch {
+	case match.found:
+		best := match.best
+		replacement.replacement = &best
+		replacement.replacementName = best.Name
+	case len(match.terminatingNames) > 0:
+		replacement.terminatingNames = match.terminatingNames
+	default:
+		replacement.replacementName, _ = generateArtifactName(profileCache, modelSource)
+	}
+	return replacement
+}
+
+// betterArtifact reports whether candidate should replace best. Best status wins. On
+// a tie, the artifact this cache already publishes in status.artifacts stays: the
+// KServe ServingRuntime projected for the profile and the InferenceServices mount its
+// PVC, so switching rolls every predictor on the profile. Otherwise the name decides,
+// so the choice never depends on list order.
+func betterArtifact(profileCache *aimv1alpha2.AIMProfileCache, candidate, best *aimv1alpha1.AIMArtifact) bool {
+	if cmp := constants.CompareAIMStatus(candidate.Status.Status, best.Status.Status); cmp != 0 {
+		return cmp > 0
+	}
+	candidatePublished := artifactPublishedBy(profileCache, candidate)
+	if bestPublished := artifactPublishedBy(profileCache, best); candidatePublished != bestPublished {
+		return candidatePublished
+	}
+	return candidate.Name < best.Name
+}
+
+// artifactPublishedBy reports whether profileCache's status.artifacts lists artifact.
+// The UID check keeps an artifact recreated under the same name from counting as
+// published. Candidates are already filtered by sourceUri, so the listed model is not
+// compared.
+func artifactPublishedBy(profileCache *aimv1alpha2.AIMProfileCache, artifact *aimv1alpha1.AIMArtifact) bool {
+	resolved, ok := profileCache.Status.Artifacts[artifact.Name]
+	return ok && resolved.UID == string(artifact.UID)
 }
 
 func (r *ProfileCacheReconciler) PlanResources(
@@ -350,13 +509,26 @@ func (r *ProfileCacheReconciler) PlanResources(
 				Size:             getSizeOrZero(model.Size),
 				Env:              utils.MergeEnvVars(pc.Spec.Env, model.Env),
 				RuntimeConfigRef: pc.Spec.RuntimeConfigRef,
+				DownloadFilter:   model.DownloadFilter,
 			},
 		}
 
-		// Provision the shared adapter disk; size/class are left empty so the
-		// AIMArtifact reconciler resolves them from AIMRuntimeConfig.Storage.
-		if pc.Spec.RequiresAdapterDisk {
-			artifact.Spec.AdapterDisk = &aimv1alpha1.AIMAdapterDisk{}
+		// Persist the canonical form so caches declaring the same file set with
+		// reordered or duplicated globs land on byte-identical immutable specs.
+		if artifact.Spec.DownloadFilter != nil {
+			filter := canonicalDownloadFilter(artifact.Spec.DownloadFilter)
+			artifact.Spec.DownloadFilter = &filter
+		}
+
+		// A replacement inherits the adapter disk of the artifact it replaces, so the
+		// disk already exists when the cache switches to it instead of being added
+		// by the adapter-enabled AIMServices afterwards. A size or class set on the
+		// served disk carries over. The cache applies an artifact again only while
+		// its status is empty. Services add the disk only to artifacts the cache has
+		// published, which always have a status, so a cache apply never removes a
+		// disk a service added.
+		if replacement, replacing := obs.Replacements[model.ModelID]; replacing && replacement.serving.Spec.AdapterDisk != nil {
+			artifact.Spec.AdapterDisk = replacement.serving.Spec.AdapterDisk.DeepCopy()
 		}
 
 		if pc.Spec.Mode == aimv1alpha2.ProfileCacheModeDedicated {
@@ -378,16 +550,22 @@ func (r *ProfileCacheReconciler) DecorateStatus(
 	if obs.profileCache != nil {
 		status.ObservedGeneration = obs.profileCache.Generation
 	}
-	if !obs.artifacts.OK() {
-		// Keep the last known artifact/PVC projection while the list is
-		// unavailable. Fetch health records the dependency failure.
+	if !obs.artifacts.OK() || obs.profileUnavailable() {
+		// Keep the last known artifact/PVC projection while the list or the profile is
+		// unavailable. Fetch health records the dependency failure. Clearing it would
+		// also lose the served artifact an in-progress replacement still depends on,
+		// and the published artifact that ranking keeps on a tie.
 		return
 	}
 
 	// Must run ahead of the early returns below: an artifact this cache advertised
 	// until now has to stop being advertised, PVC included, the moment it starts
 	// being deleted.
+	// status is the reconciled object's own status, which obs.profileCache also points
+	// at, so the previous artifacts have to be taken before they are overwritten.
+	previous := status.Artifacts
 	status.Artifacts = buildResolvedArtifacts(obs.BestArtifacts)
+	decorateArtifactReplacements(cm, obs, previous)
 
 	// Reported ahead of the missing artifacts it will turn into: "waiting for a delete"
 	// is the part an operator can act on.
@@ -396,7 +574,11 @@ func (r *ProfileCacheReconciler) DecorateStatus(
 			"Waiting for AIM artifacts to finish deleting before recreating them: "+strings.Join(obs.TerminatingArtifactNames, ", "))
 		return
 	}
-	if len(obs.MissingCaches) > 0 {
+	unserved := slices.ContainsFunc(obs.MissingCaches, func(model aimv1alpha1.AIMModelSource) bool {
+		_, served := obs.Replacements[model.ModelID]
+		return !served
+	})
+	if unserved {
 		cm.MarkFalse(artifactsReadyConditionType, aimv1alpha2.AIMProfileCacheReasonCreatingCaches, "Waiting for AIM artifacts to be created")
 		return
 	}
@@ -437,6 +619,93 @@ func (r *ProfileCacheReconciler) DecorateStatus(
 	}
 }
 
+// decorateArtifactReplacements reports replacement downloads on their own condition so
+// they never gate Ready, and records each completed switch with an event naming both
+// artifacts. The served artifact is not deleted on switch: in Shared mode other caches
+// may still list it, so reclaiming it is left to the operator.
+func decorateArtifactReplacements(
+	cm *controllerutils.ConditionManager,
+	obs ProfileCacheObservation,
+	previous map[string]aimv1alpha1.AIMResolvedArtifact,
+) {
+	conditionType := aimv1alpha2.AIMProfileCacheConditionArtifactsReplacing
+
+	if len(obs.Replacements) > 0 {
+		var failed, pending []string
+		for _, modelID := range slices.Sorted(maps.Keys(obs.Replacements)) {
+			replacement := obs.Replacements[modelID]
+			served := replacement.serving.Name
+			switch {
+			case len(replacement.terminatingNames) > 0:
+				pending = append(pending, fmt.Sprintf("%s: serving %s while %s finishes deleting",
+					modelID, served, strings.Join(replacement.terminatingNames, ", ")))
+			case replacement.replacement == nil:
+				pending = append(pending, fmt.Sprintf("%s: serving %s while %s is created",
+					modelID, served, replacement.replacementName))
+			case replacement.replacement.Status.Status == constants.AIMStatusFailed,
+				replacement.replacement.Status.Status == constants.AIMStatusDegraded:
+				failed = append(failed, fmt.Sprintf("%s: serving %s because %s is %s: %s",
+					modelID, served, replacement.replacementName, replacement.replacement.Status.Status,
+					readyConditionMessage(replacement.replacement)))
+			default:
+				pending = append(pending, fmt.Sprintf("%s: serving %s while %s is %s",
+					modelID, served, replacement.replacementName, replacement.replacement.Status.Status))
+			}
+		}
+		if len(failed) > 0 {
+			cm.MarkTrue(conditionType, aimv1alpha2.AIMProfileCacheReasonReplacementFailed,
+				strings.Join(append(failed, pending...), "; "), controllerutils.AsWarning())
+			return
+		}
+		cm.MarkTrue(conditionType, aimv1alpha2.AIMProfileCacheReasonReplacingArtifacts,
+			strings.Join(pending, "; "), controllerutils.AsInfo())
+		return
+	}
+
+	if switched := switchedArtifacts(obs.BestArtifacts, previous); len(switched) > 0 {
+		// Recurring because a second switch can arrive while the condition already holds
+		// this reason, which is not a transition; the switch is detected only once.
+		cm.MarkFalse(conditionType, aimv1alpha2.AIMProfileCacheReasonArtifactsReplaced,
+			strings.Join(switched, "; "), controllerutils.AsInfo(), controllerutils.WithRecurring())
+		return
+	}
+
+	if condition := cm.Get(conditionType); condition != nil && condition.Status == metav1.ConditionTrue {
+		cm.Delete(conditionType)
+	}
+}
+
+// switchedArtifacts describes each model source that moved to a Ready artifact other
+// than the one the previous status.artifacts listed for it. A move to an artifact that
+// is not Ready is not a completed replacement; ArtifactsReady reports it instead.
+func switchedArtifacts(
+	bestArtifacts map[string]aimv1alpha1.AIMArtifact,
+	previous map[string]aimv1alpha1.AIMResolvedArtifact,
+) []string {
+	var switched []string
+	for _, modelID := range slices.Sorted(maps.Keys(bestArtifacts)) {
+		current := bestArtifacts[modelID]
+		if current.Status.Status != constants.AIMStatusReady {
+			continue
+		}
+		for _, resolved := range previous {
+			if resolved.Model == modelID && resolved.Name != current.Name {
+				switched = append(switched, fmt.Sprintf("%s: switched from %s to %s", modelID, resolved.Name, current.Name))
+			}
+		}
+	}
+	return switched
+}
+
+func readyConditionMessage(artifact *aimv1alpha1.AIMArtifact) string {
+	for _, condition := range artifact.Status.Conditions {
+		if condition.Type == controllerutils.ConditionTypeReady {
+			return condition.Message
+		}
+	}
+	return string(artifact.Status.Status)
+}
+
 // buildResolvedArtifacts renders the resolved artifacts for status.artifacts, keyed by
 // artifact name. Returns nil when nothing is resolved, so the field is cleared rather
 // than left holding a previous reconcile's artifacts.
@@ -471,6 +740,9 @@ func generateArtifactName(pc *aimv1alpha2.AIMProfileCache, modelSource aimv1alph
 	if strings.HasPrefix(modelSource.SourceURI, "s3://") {
 		hashInputs = append(hashInputs, normalizedRuntimeConfigName(pc.Spec.RuntimeConfigRef))
 	}
+	if modelSource.DownloadFilter != nil {
+		hashInputs = append(hashInputs, canonicalDownloadFilter(modelSource.DownloadFilter))
+	}
 
 	if pc.Spec.Mode == aimv1alpha2.ProfileCacheModeDedicated {
 		hashInputs = append(hashInputs, "dedicated", pc.Name)
@@ -484,9 +756,10 @@ func generateArtifactName(pc *aimv1alpha2.AIMProfileCache, modelSource aimv1alph
 }
 
 // ArtifactAdoptableBy reports whether profileCache is allowed to use artifact, judged
-// only on the cache's mode, adapter-disk requirement and storage class. Callers that
-// resolve a specific model source must also compare SourceURI; the artifact watch
-// cannot, because the model sources live on the (separately fetched) profile.
+// only on the cache's mode and storage class. Callers that resolve a specific model
+// source must also compare SourceURI; the artifact watch cannot, because the model
+// sources live on the (separately fetched) profile. The adapter disk is not compared:
+// an adapter-enabled AIMService adds it to the artifact the cache resolves.
 //
 // Deliberately ignores deletionTimestamp. The artifact watch filters events through
 // this predicate, so rejecting a terminating artifact here would drop the very wakeups
@@ -507,13 +780,6 @@ func ArtifactAdoptableBy(profileCache *aimv1alpha2.AIMProfileCache, artifact *ai
 		}
 	}
 
-	// LoRA-serving caches must only adopt a disk-bearing artifact; a diskless match
-	// would wedge the service. Falling through to MissingCaches makes PlanResources
-	// create one with a disk.
-	if profileCache.Spec.RequiresAdapterDisk && artifact.Spec.AdapterDisk == nil {
-		return false
-	}
-
 	return profileCache.Spec.StorageClassName == "" ||
 		profileCache.Spec.StorageClassName == artifact.Spec.StorageClassName
 }
@@ -525,6 +791,43 @@ func s3RuntimeConfigMatches(
 ) bool {
 	return !strings.HasPrefix(sourceURI, "s3://") ||
 		normalizedRuntimeConfigName(left) == normalizedRuntimeConfigName(right)
+}
+
+// ArtifactFilterServes reports whether an artifact downloaded with artifactFilter
+// holds the files a source declaring sourceFilter needs. An artifact holding the
+// whole repository serves any source, which keeps a pre-created complete copy in
+// use. Otherwise the filters must select the same file set: a nil filter (runtime
+// config or default) and an empty one are deliberately distinct.
+func ArtifactFilterServes(artifactFilter, sourceFilter *aimv1alpha1.AIMDownloadFilter) bool {
+	if artifactFilter == nil {
+		return sourceFilter == nil
+	}
+	if len(artifactFilter.Include) == 0 && len(artifactFilter.Exclude) == 0 {
+		return true
+	}
+	if sourceFilter == nil {
+		return false
+	}
+	a, s := canonicalDownloadFilter(artifactFilter), canonicalDownloadFilter(sourceFilter)
+	return slices.Equal(a.Include, s.Include) && slices.Equal(a.Exclude, s.Exclude)
+}
+
+// canonicalDownloadFilter sorts and deduplicates the globs so that filters selecting
+// the same file set hash to the same artifact name regardless of declaration order.
+func canonicalDownloadFilter(filter *aimv1alpha1.AIMDownloadFilter) aimv1alpha1.AIMDownloadFilter {
+	return aimv1alpha1.AIMDownloadFilter{
+		Include: canonicalGlobs(filter.Include),
+		Exclude: canonicalGlobs(filter.Exclude),
+	}
+}
+
+func canonicalGlobs(globs []string) []string {
+	if len(globs) == 0 {
+		return nil
+	}
+	sorted := slices.Clone(globs)
+	slices.Sort(sorted)
+	return slices.Compact(sorted)
 }
 
 func normalizedRuntimeConfigName(ref aimv1alpha1.RuntimeConfigRef) string {

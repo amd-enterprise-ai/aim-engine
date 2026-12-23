@@ -45,6 +45,8 @@ subtrees:
                 title: Private Registries
               - file: guides/multi-tenancy
                 title: Multi-Tenancy
+              - file: guides/restricted-pod-security
+                title: Restricted Pod Security
               - file: guides/bring-your-own-kserve
                 title: Bring your own KServe
       - file: concepts/concepts
@@ -85,14 +87,14 @@ subtrees:
                 title: Storage Configuration
               - file: admin/upgrading
                 title: Upgrading
-              - file: admin/template-migration
-                title: Bounded Template Migration
               - file: admin/monitoring
                 title: Monitoring
               - file: admin/troubleshooting
                 title: Troubleshooting
               - file: admin/security
                 title: Security
+              - file: admin/openshift
+                title: Red Hat OpenShift
               - file: admin/envoy-gateway-scale-from-zero
                 title: Envoy Gateway Scale-from-Zero
               - file: admin/migrating-kgateway-to-envoy-gateway
@@ -117,19 +119,5 @@ subtrees:
                 title: Naming and Labels
               - file: reference/conditions
                 title: Conditions
-      - file: legacy/index
-        title: Legacy (v1alpha1)
-        subtrees:
-          - entries:
-              - file: legacy/migrating
-                title: Migrating to v1alpha2
-              - file: legacy/aimservice-v1alpha1
-                title: AIMService (v1alpha1)
-              - file: legacy/aimmodel-v1alpha1
-                title: AIMModel (v1alpha1)
-              - file: legacy/service-templates
-                title: Service Templates (v1alpha1)
-              - file: legacy/conditions-v1alpha1
-                title: Conditions (v1alpha1)
       - file: changelog
         title: Changelog

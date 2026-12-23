@@ -46,9 +46,7 @@ Key behaviours:
 - **AIMProfile resources** are owner-referenced by the producing `AIMModel` (for direct discovery or generation) or `AIMProfileSet` (for derivation). User-authored profiles have no AIM controller owner.
 - **Logical model definitions** are discovered catalog entries used for source selection. They have no separate Kubernetes resource or runtime.
 - **Standalone derived outputs** belong to their profile set. Source provenance does not add them to the source model's managed-profile counts or readiness.
-- **Auto-created models**:
-    - v1alpha1 `spec.model.image` path: no owner reference; the model persists for reuse by other services.
-    - v1alpha2 `spec.model.image` path (requires the `aim.eai.amd.com/reconciler-pipeline: profile` annotation): owner-referenced by the originating service and garbage-collected with it. Named `<service>-auto-<6charHash(image)>`. See [Services → By image](services.md#by-image).
+- **Auto-created models** (`spec.model.image`) are owner-referenced by the originating service and garbage-collected with it. Named `<service>-auto-<6charHash(image)>`. See [Services → By image](services.md#by-image).
 
 ### Profile source lifecycle
 
@@ -68,25 +66,10 @@ Runtime projection deliberately favors continuity over immediate cleanup:
 - The first native InferenceService that references a projected `ClusterServingRuntime` can briefly bind the bare cluster runtime before its namespaced shadow and ConfigMap exist. The pod can restart during this window and self-heals after materialization.
 - Generated `aim-*` runtimes and same-name ConfigMaps are read-only operational objects. Out-of-band mutation is unsupported; server-side apply reclaims desired fields but may not remove extra foreign-owned fields. If undoing the edit does not converge, delete both generated siblings and let AIM Engine recreate them, accounting for disruption to active consumers.
 - Model-slug aliases are best-effort across projectability and projection-mode changes. A retained alias can temporarily expose an older revision or winner until its profile becomes projectable or model-slug election resumes.
-- When shared-cache readiness is unknown because of a transient API, authentication, or reconciliation error, AIM Engine preserves the last-known cache mount and retries instead of treating the cache as absent.
+- When shared-cache readiness is unknown because of a transient API, authentication, or reconciliation error, AIM Engine preserves the last-known cache mount and retries instead of treating the cache as absent. While the cache's status is still Ready (during a dependency outage's grace period, or when the cache is paused), the service's `ProfileRuntimeReady` message names the cache's failing condition with its reason and message. A Shared cache whose status lags its spec is reported as not yet usable (`ProfileCacheNotReady` or `ProfileRuntimeConverging`), not as missing.
+- The `aim.eai.amd.com/reconciliation-paused: "true"` annotation stops AIM Engine from reconciling an `AIMProfileCache`, so neither its artifacts nor its status change. It is a maintenance and debugging control. When a paused cache is not Ready, or a paused Shared cache's status lags its spec, the service's `ProfileCacheReady` or `ProfileRuntimeReady` message names the annotation. Remove it to resume reconciliation.
 
 See [Bring Your Own KServe](../guides/bring-your-own-kserve.md) for the complete consumer workflow and [Conditions](../reference/conditions.md) for the authoritative health signals.
-
-### v1alpha1 graph (legacy)
-
-```
-AIMServiceTemplate
-    └── AIMTemplateCache  (owned by template, Shared mode)
-            └── AIMArtifact  (owned by cache only in Dedicated mode)
-                    └── PVC + Download Job  (owned by artifact)
-
-AIMService (template path)
-    ├── AIMTemplateCache  (owned by service only in Dedicated mode)
-    ├── InferenceService  (owned by service)
-    └── HTTPRoute  (owned by service)
-```
-
-The same Shared/Dedicated split applies to legacy `AIMTemplateCache` as to `AIMProfileCache`. See [Service Templates (v1alpha1)](../legacy/service-templates.md).
 
 ## Status transitions
 
@@ -108,7 +91,7 @@ All AIM resources follow a common status progression:
 | `NotAvailable` | 1 | Required infrastructure not present |
 | `Failed` | 0 | Critical failure |
 
-AIMService maps `Progressing` → `Starting` and `Ready` → `Running` for clarity in `kubectl` output.
+AIMService maps `Progressing` → `Starting` and `Ready` → `Running` for clarity in `kubectl` output, and `NotAvailable` → `Pending`: a service that no node can run yet waits for one. The `Ready` condition keeps the reason.
 
 ## Conditions
 
@@ -121,16 +104,15 @@ The reconciliation framework manages a standard set of conditions on every resou
 | `ConfigValid` | Resource configuration is valid |
 | `Ready` | Overall readiness rollup |
 
-Component-specific conditions are added per CRD. See [Conditions](../reference/conditions.md) for the full catalogue; the v1alpha2 highlights:
+Component-specific conditions are added per CRD. See [Conditions](../reference/conditions.md) for the full catalogue; the highlights:
 
 | CRD | Conditions added |
 |---|---|
-| `AIMService` (v1alpha2) | `ProfileReady`, `ProfileCacheReady`, `InferenceServiceReady`, `HTTPRouteReady`, `HPAReady` |
-| `AIMService` (v1alpha1) | `ModelReady`, `TemplateReady`, `RuntimeConfigReady`, `CacheReady`, `InferenceServiceReady`, `HTTPRouteReady`, `HPAReady` |
+| `AIMService` | `ProfileReady`, `ProfileCacheReady`, `InferenceServiceReady`, `HTTPRouteReady`, `HPAReady` |
 | `AIMModel` / `AIMClusterModel` | `DiscoveryReady` for image discovery; `DerivationReady` for external derivation through `spec.profiles` |
 | `AIMProfileSet` / `AIMClusterProfileSet` | `DerivationReady` |
 | `AIMProfile` / `AIMClusterProfile` | `HardwareAvailable` |
-| `AIMProfileCache` | `ProfileFound`, `ArtifactsReady` |
+| `AIMProfileCache` | `ProfileReady`, `ArtifactsReady`, `ArtifactsReplacing` |
 | `AIMArtifact` | `RuntimeConfigReady`, `StorageQuotaReady`, `StorageQuotaExceeded`, `CachePvcReady`, `DownloadJobReady`, `DownloadJobPodsReady`, `DownloadComplete` |
 
 ## Finalizers
@@ -143,19 +125,11 @@ AIM Engine uses finalizers to handle cleanup that can't be expressed through own
 
 When an AIMService is deleted, the finalizer removes any non-Ready caches the service created (by label). Ready caches are preserved so subsequent services can reuse them.
 
-This applies to both v1alpha2 `AIMProfileCache` and v1alpha1 `AIMTemplateCache` — the finalizer enumerates caches by service-name label, regardless of cache kind.
-
 ### AIMProfileCache finalizer
 
 **Finalizer:** `aim.eai.amd.com/artifactcleanup`
 
 When a profile cache is deleted, the finalizer removes any non-Ready artifacts it created (by label). Ready shared artifacts persist so they can be reused by other caches.
-
-### AIMTemplateCache finalizer (legacy)
-
-**Finalizer:** `aim.eai.amd.com/artifactcleanup`
-
-Identical behaviour to the profile-cache finalizer. Cleans up non-Ready artifacts when the template cache is deleted.
 
 ### Namespace deletion
 
@@ -176,9 +150,8 @@ CRD schemas include [CEL validation rules](https://kubernetes.io/docs/tasks/exte
 | `AIMService` | `spec.model`, `spec.profile.name`, `spec.template`, `spec.caching` |
 | `AIMProfile` / `AIMClusterProfile` | `spec.aimId`, `spec.modelId`, `spec.acceleratorModel`, `spec.acceleratorType`, `spec.acceleratorCount`, `spec.precision`, `spec.metric`, `spec.engine` |
 | `AIMArtifact` | `spec.sourceUri` |
-| `AIMServiceTemplate` (legacy) | `spec.modelName`, `spec.metric`, `spec.precision`, `spec.hardware` |
 
-#### Structural rules (v1alpha2)
+#### Structural rules
 
 | CRD | Rule |
 |---|---|
@@ -192,27 +165,18 @@ CRD schemas include [CEL validation rules](https://kubernetes.io/docs/tasks/exte
 | `AIMService` | `spec.profile.name` and `spec.profile.selector` are mutually exclusive |
 | `AIMService` | `spec.profile.selector.role: base` is forbidden |
 | `AIMService` | `spec.profile.selector` requires `aimId`, `modelRef`, or paired `spec.model` |
-| `AIMService` | `spec.profileOverrides` requires `spec.profile.name` |
-| `AIMService` | `spec.template` is forbidden on v1alpha2 (rejected by CEL `!has(spec.template)`); use `spec.profile` or `spec.model` |
+| `AIMService` | `spec.profileOverrides` requires `spec.profile` (`name` or `selector`) |
+| `AIMService` | `spec.template`, `spec.overrides` and `spec.model.custom` are rejected on create and on updates that add them; use `spec.profile` or `spec.model`, `spec.profileOverrides`, or an `AIMModel` referenced with `spec.model.name` |
 | `AIMProfile` / `AIMClusterProfile` | `spec.aimId` and `spec.modelSources` must be both populated or both empty |
 | `AIMProfileSet` / `AIMClusterProfileSet` | Default source selection requires at least one selector field; explicit `sourceRef` scopes a catalog without a selector |
 | `AIMProfileSet` / `AIMClusterProfileSet` | `versionPolicy: pinned` requires `version` |
 | `AIMProfileSet` / `AIMClusterProfileSet` | A partitioning override requires an explicit target override count; an explicit source selector count is recommended |
 
-#### Structural rules (v1alpha1, legacy)
-
-| CRD | Rule |
-|---|---|
-| `AIMService` | Exactly one of `model.name`, `model.image`, or `model.custom` must be specified |
-| `AIMService` (custom) | At least one model source required |
-| `AIMServiceTemplate` | At least one of `hardware.gpu` or `hardware.cpu` must be specified |
-| `hardware.gpu` | `model` and `minVram` are mutually exclusive |
-
 ### Reconciliation validation (eventual)
 
 Domain logic validation runs during reconciliation and surfaces as condition updates:
 
-- Reference resolution (model not found, profile not found, template not found)
+- Reference resolution (model not found, profile not found)
 - Selector evaluation (no matching profiles, ambiguous candidates)
 - Image URI validation
 - Path template resolution
@@ -242,10 +206,6 @@ Created when an `AIMModel` / `AIMClusterModel` needs to inspect a container imag
 | **Labels** | `aim.eai.amd.com/model`, `app.kubernetes.io/component: discovery` |
 
 For cluster-scoped models, discovery jobs run in the operator namespace (typically `aim-system`).
-
-### Discovery jobs (v1alpha1, legacy)
-
-Same shape as above but parented to an `AIMServiceTemplate` instead of an `AIMModel`. Labels use `aim.eai.amd.com/template` and the name pattern is `discover-{template}-{hash}`.
 
 ### Check-size jobs
 

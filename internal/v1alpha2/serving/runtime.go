@@ -27,6 +27,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"slices"
 	"sort"
 	"strings"
 
@@ -109,6 +110,60 @@ func RuntimeName(profileName string) string {
 		utils.WithMaxLength(utils.MaxKubernetesNameLength),
 	)
 	return name
+}
+
+// DRARuntimeName returns the name of the namespaced ServingRuntime that
+// AIMServices allocating GPUs through DRA reference for a profile. It is the
+// profile's runtime without the device-plugin GPU request and node affinity:
+// the service's ResourceClaim requests the GPUs and decides placement. The
+// InferenceService can't drop the request from the profile's runtime itself:
+// KServe merges the model container into the runtime container with a
+// strategic merge patch (MergeContainerWithPatch), which can override
+// amd.com/gpu but not remove it. Unlike RuntimeName and ModelSlugRuntimeName
+// it is never projected eagerly, because on its own it does not describe a
+// pod that gets a GPU.
+//
+// The name also hashes the profile fields the service's device request is
+// derived from. When they change, the profile gets a new DRA runtime, and the
+// InferenceService switches runtime and ResourceClaimTemplate in one rollout;
+// the old runtime is no longer projected, so pods of the old request keep it.
+// The runtime of an earlier request stays until its profile is deleted.
+func DRARuntimeName(profileName string, spec aimv1alpha2.AIMProfileSpecCommon) string {
+	name, _ := utils.GenerateDerivedName(
+		[]string{runtimeNameStem, profileName, "dra"},
+		utils.WithHashSource(profileName, "dra", draDeviceRequestKey(spec)),
+		utils.WithMaxLength(utils.MaxKubernetesNameLength),
+	)
+	return name
+}
+
+// draDeviceRequestKey covers the profile fields the DRA device request is
+// derived from: the accelerator type, vendor, model, count and partitioning
+// mode, and the accelerator resources the profile sets.
+func draDeviceRequestKey(spec aimv1alpha2.AIMProfileSpecCommon) string {
+	parts := []string{
+		string(spec.AcceleratorType),
+		string(spec.AcceleratorVendor),
+		strings.ToUpper(spec.AcceleratorModel),
+		fmt.Sprint(spec.AcceleratorCount),
+		spec.AcceleratorPartitioningMode,
+	}
+	if spec.Resources != nil {
+		for _, list := range []struct {
+			kind      string
+			resources corev1.ResourceList
+		}{{"requests", spec.Resources.Requests}, {"limits", spec.Resources.Limits}} {
+			for _, name := range slices.Sorted(maps.Keys(list.resources)) {
+				switch name {
+				case corev1.ResourceCPU, corev1.ResourceMemory, corev1.ResourceEphemeralStorage:
+					continue
+				}
+				quantity := list.resources[name]
+				parts = append(parts, list.kind+":"+string(name)+"="+quantity.String())
+			}
+		}
+	}
+	return strings.Join(parts, "/")
 }
 
 // ModelSlug derives the portable, vendor-independent slug used to name the
@@ -211,37 +266,81 @@ type NamespaceRuntimeInput struct {
 // applying them (with the reserved-prefix force-apply policy) and setting owner
 // references for garbage collection.
 func BuildNamespaceServingRuntime(input NamespaceRuntimeInput) (*kservev1alpha1.ServingRuntime, *corev1.ConfigMap, error) {
+	projection, err := buildNamespaceProjection(input)
+	if err != nil {
+		return nil, nil, err
+	}
+	configMap := projection.configMap
+
+	runtime := &kservev1alpha1.ServingRuntime{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: kservev1alpha1.SchemeGroupVersion.String(),
+			Kind:       "ServingRuntime",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        projection.name,
+			Namespace:   input.Namespace,
+			Labels:      projection.labels,
+			Annotations: projection.annotations,
+		},
+		Spec: projection.runtimeSpec,
+	}
+
+	contentHash, err := RuntimeProjectionContentHash(runtime, configMap)
+	if err != nil {
+		return nil, nil, fmt.Errorf("hash runtime projection content: %w", err)
+	}
+	runtime.Annotations[constants.AnnotationRuntimeProjectionContentHash] = contentHash
+	configMap.Annotations[constants.AnnotationRuntimeProjectionContentHash] = contentHash
+
+	return runtime, configMap, nil
+}
+
+// namespaceProjection is the kind-independent part of a namespace projection:
+// the object name, correlator metadata, the colocated profile ConfigMap, and
+// the serving pod shape. The KServe ServingRuntime and the
+// LLMInferenceServiceConfig projected from one profile are both rendered from
+// it, so they serve the profile identically and share one ConfigMap.
+type namespaceProjection struct {
+	name        string
+	labels      map[string]string
+	annotations map[string]string
+	configMap   *corev1.ConfigMap
+	runtimeSpec kservev1alpha1.ServingRuntimeSpec
+}
+
+func buildNamespaceProjection(input NamespaceRuntimeInput) (namespaceProjection, error) {
 	if input.Spec == nil {
-		return nil, nil, fmt.Errorf("profile spec is nil")
+		return namespaceProjection{}, fmt.Errorf("profile spec is nil")
 	}
 	if input.ProfileName == "" {
-		return nil, nil, fmt.Errorf("profile name is empty")
+		return namespaceProjection{}, fmt.Errorf("profile name is empty")
 	}
 	if input.Namespace == "" {
-		return nil, nil, fmt.Errorf("namespace is empty")
+		return namespaceProjection{}, fmt.Errorf("namespace is empty")
 	}
 
 	spec := input.Spec
 
 	yamlBytes, filename, err := AssembleProfileYAMLForContract(spec, input.YAMLContract)
 	if err != nil {
-		return nil, nil, fmt.Errorf("assemble profile YAML: %w", err)
+		return namespaceProjection{}, fmt.Errorf("assemble profile YAML: %w", err)
 	}
 
-	runtimeName := input.Name
-	if runtimeName == "" {
-		runtimeName = RuntimeName(input.ProfileName)
+	name := input.Name
+	if name == "" {
+		name = RuntimeName(input.ProfileName)
 	}
 	labels := runtimeLabels(input.ProfileName, spec)
 	annotations := runtimeAnnotations(input.ProfileName, spec)
 
-	configMap := BuildProfileConfigMap(runtimeName, input.Namespace, maps.Clone(labels), filename, yamlBytes)
+	configMap := BuildProfileConfigMap(name, input.Namespace, maps.Clone(labels), filename, yamlBytes)
 	configMap.Annotations = maps.Clone(annotations)
 
 	modelReference := resolveVLLMModelReference(spec, input.Cache)
 	envVars := buildRuntimeEnv(spec, filename, modelReference)
 
-	volumes := []corev1.Volume{sharedMemoryVolume(spec.Engine), BuildProfileVolume(runtimeName)}
+	volumes := []corev1.Volume{sharedMemoryVolume(spec.Engine), BuildProfileVolume(name)}
 	mounts := []corev1.VolumeMount{sharedMemoryMount(), BuildProfileVolumeMount(spec.AimId)}
 
 	cacheVolumes, cacheMounts := buildProfileCacheMounts(input.Cache)
@@ -257,31 +356,16 @@ func BuildNamespaceServingRuntime(input NamespaceRuntimeInput) (*kservev1alpha1.
 		input.NodeAffinity,
 	)
 	if err != nil {
-		return nil, nil, fmt.Errorf("build runtime spec: %w", err)
+		return namespaceProjection{}, fmt.Errorf("build runtime spec: %w", err)
 	}
 
-	runtime := &kservev1alpha1.ServingRuntime{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: kservev1alpha1.SchemeGroupVersion.String(),
-			Kind:       "ServingRuntime",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        runtimeName,
-			Namespace:   input.Namespace,
-			Labels:      labels,
-			Annotations: annotations,
-		},
-		Spec: runtimeSpec,
-	}
-
-	contentHash, err := RuntimeProjectionContentHash(runtime, configMap)
-	if err != nil {
-		return nil, nil, fmt.Errorf("hash runtime projection content: %w", err)
-	}
-	runtime.Annotations[constants.AnnotationRuntimeProjectionContentHash] = contentHash
-	configMap.Annotations[constants.AnnotationRuntimeProjectionContentHash] = contentHash
-
-	return runtime, configMap, nil
+	return namespaceProjection{
+		name:        name,
+		labels:      labels,
+		annotations: annotations,
+		configMap:   configMap,
+		runtimeSpec: runtimeSpec,
+	}, nil
 }
 
 // runtimeProjectionContent contains exactly the fields that can change what a
@@ -377,24 +461,47 @@ type ClusterRuntimeInput struct {
 // The returned runtime is pure desired state; the caller owns applying it (with
 // the reserved-prefix force-apply policy) and setting the owner reference.
 func BuildClusterServingRuntime(input ClusterRuntimeInput) (*kservev1alpha1.ClusterServingRuntime, error) {
+	projection, err := buildClusterProjection(input)
+	if err != nil {
+		return nil, err
+	}
+
+	return &kservev1alpha1.ClusterServingRuntime{
+		TypeMeta: metav1.TypeMeta{
+			APIVersion: kservev1alpha1.SchemeGroupVersion.String(),
+			Kind:       "ClusterServingRuntime",
+		},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        projection.name,
+			Labels:      projection.labels,
+			Annotations: projection.annotations,
+		},
+		Spec: projection.runtimeSpec,
+	}, nil
+}
+
+// buildClusterProjection is the cluster-scope counterpart of
+// buildNamespaceProjection: the bare serving pod shape (no profile ConfigMap,
+// no profile volume or cache mount) shared by the ClusterServingRuntime and the
+// system-namespace LLMInferenceServiceConfig projected from one
+// AIMClusterProfile. The returned configMap is always nil.
+func buildClusterProjection(input ClusterRuntimeInput) (namespaceProjection, error) {
 	if input.Spec == nil {
-		return nil, fmt.Errorf("profile spec is nil")
+		return namespaceProjection{}, fmt.Errorf("profile spec is nil")
 	}
 	if input.ProfileName == "" {
-		return nil, fmt.Errorf("profile name is empty")
+		return namespaceProjection{}, fmt.Errorf("profile name is empty")
 	}
 
 	spec := input.Spec
-	runtimeName := input.Name
-	if runtimeName == "" {
-		runtimeName = RuntimeName(input.ProfileName)
+	name := input.Name
+	if name == "" {
+		name = RuntimeName(input.ProfileName)
 	}
-	labels := runtimeLabels(input.ProfileName, spec)
-	annotations := runtimeAnnotations(input.ProfileName, spec)
 
 	filename, err := ProfileFilename(spec)
 	if err != nil {
-		return nil, fmt.Errorf("resolve profile filename: %w", err)
+		return namespaceProjection{}, fmt.Errorf("resolve profile filename: %w", err)
 	}
 	modelReference := resolveVLLMModelReference(spec, nil)
 	envVars := buildRuntimeEnv(spec, filename, modelReference)
@@ -411,20 +518,14 @@ func BuildClusterServingRuntime(input ClusterRuntimeInput) (*kservev1alpha1.Clus
 		input.NodeAffinity,
 	)
 	if err != nil {
-		return nil, fmt.Errorf("build runtime spec: %w", err)
+		return namespaceProjection{}, fmt.Errorf("build runtime spec: %w", err)
 	}
 
-	return &kservev1alpha1.ClusterServingRuntime{
-		TypeMeta: metav1.TypeMeta{
-			APIVersion: kservev1alpha1.SchemeGroupVersion.String(),
-			Kind:       "ClusterServingRuntime",
-		},
-		ObjectMeta: metav1.ObjectMeta{
-			Name:        runtimeName,
-			Labels:      labels,
-			Annotations: annotations,
-		},
-		Spec: runtimeSpec,
+	return namespaceProjection{
+		name:        name,
+		labels:      runtimeLabels(input.ProfileName, spec),
+		annotations: runtimeAnnotations(input.ProfileName, spec),
+		runtimeSpec: runtimeSpec,
 	}, nil
 }
 
@@ -494,14 +595,19 @@ func buildRuntimeSpec(
 	return runtimeSpec, nil
 }
 
+// SharedMemorySize returns the /dev/shm size limit of the predictor for an
+// engine. The memory-backed volume is charged to the container's memory limit.
+func SharedMemorySize(engine string) resource.Quantity {
+	if strings.EqualFold(engine, "vllm_omni") {
+		return resource.MustParse(constants.VLLMOmniSharedMemorySize)
+	}
+	return resource.MustParse(constants.DefaultSharedMemorySize)
+}
+
 // sharedMemoryVolume returns the emptyDir-backed /dev/shm volume every predictor
 // needs for multi-worker engines.
 func sharedMemoryVolume(engine string) corev1.Volume {
-	size := constants.DefaultSharedMemorySize
-	if strings.EqualFold(engine, "vllm_omni") {
-		size = constants.VLLMOmniSharedMemorySize
-	}
-	dshmSizeLimit := resource.MustParse(size)
+	dshmSizeLimit := SharedMemorySize(engine)
 	return corev1.Volume{
 		Name: constants.VolumeSharedMemory,
 		VolumeSource: corev1.VolumeSource{
@@ -536,7 +642,7 @@ func runtimeLabels(profileName string, spec *aimv1alpha2.AIMProfileSpecCommon) m
 	}
 	// acceleratorModel is CRD-constrained to a valid label value
 	// (^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$, ≤63 chars), so it is carried
-	// verbatim — preserving case (MI300X) to match the gpu.model label.
+	// verbatim, preserving case (MI300X).
 	if spec.AcceleratorModel != "" {
 		labels[constants.LabelKeyAcceleratorClass] = spec.AcceleratorModel
 	}

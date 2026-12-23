@@ -40,9 +40,16 @@ import (
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/profilecache"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/profileyaml"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/serving"
 )
 
 const profileCacheReconcilingReason = "ProfileCacheReconciling"
+
+const (
+	draDevicesComponent       = "DRADevices"
+	draDevicesReadyCondition  = draDevicesComponent + controllerutils.ComponentConditionSuffix
+	draDeviceListFailedReason = "DRADeviceListFailed"
+)
 
 // ============================================================================
 // RECONCILERS
@@ -53,10 +60,18 @@ type ProfileReconciler struct {
 	Client client.Client
 	Scheme *runtime.Scheme
 
+	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1. Node
+	// matching lists the DRA devices only when it does.
+	DRAAPIServed bool
+
 	// ProjectionMode governs whether this reconciler eagerly projects a
 	// ServingRuntime for the profile (Exhaustive / Both project per-profile;
 	// Reduced does not).
 	ProjectionMode aimv1alpha2.RuntimeProjectionMode
+
+	// LLMInferenceService enables projecting an LLMInferenceServiceConfig next
+	// to each ServingRuntime the profile maintains.
+	LLMInferenceService serving.LLMInferenceServiceSupport
 }
 
 // ClusterProfileReconciler implements the DomainReconciler interface for cluster-scoped profiles.
@@ -64,10 +79,19 @@ type ClusterProfileReconciler struct {
 	Client client.Client
 	Scheme *runtime.Scheme
 
+	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1. Node
+	// matching lists the DRA devices only when it does.
+	DRAAPIServed bool
+
 	// ProjectionMode governs whether this reconciler eagerly projects a
 	// ClusterServingRuntime for the profile (Exhaustive / Both project
 	// per-profile; Reduced does not).
 	ProjectionMode aimv1alpha2.RuntimeProjectionMode
+
+	// LLMInferenceService enables projecting a bare LLMInferenceServiceConfig
+	// into the KServe namespace next to each ClusterServingRuntime the profile
+	// maintains.
+	LLMInferenceService serving.LLMInferenceServiceSupport
 }
 
 // ============================================================================
@@ -76,9 +100,9 @@ type ClusterProfileReconciler struct {
 
 // ProfileFetchResult holds fetched resources for namespace-scoped profiles.
 type ProfileFetchResult struct {
-	profile *aimv1alpha2.AIMProfile
-	nodes   []corev1.Node
-	nodeErr error
+	profile   *aimv1alpha2.AIMProfile
+	inventory NodeInventory
+	nodeErr   error
 
 	// modelSlugWinner is true only for the deterministic winner among
 	// same-namespace primary profiles sharing this profile's aimId.
@@ -96,9 +120,9 @@ type ProfileFetchResult struct {
 
 // ClusterProfileFetchResult holds fetched resources for cluster-scoped profiles.
 type ClusterProfileFetchResult struct {
-	profile *aimv1alpha2.AIMClusterProfile
-	nodes   []corev1.Node
-	nodeErr error
+	profile   *aimv1alpha2.AIMClusterProfile
+	inventory NodeInventory
+	nodeErr   error
 
 	// modelSlugWinner is true only for the deterministic winner among
 	// cluster primary profiles sharing this profile's aimId.
@@ -119,8 +143,8 @@ func (r *ProfileReconciler) FetchRemoteState(
 	result := ProfileFetchResult{profile: profile}
 
 	if HasProfileAcceleratorRequirement(profile.Spec.AIMProfileSpecCommon) {
-		nodes, err := listNodes(ctx, c)
-		result.nodes = nodes
+		inventory, err := listNodes(ctx, c, r.DRAAPIServed)
+		result.inventory = inventory
 		result.nodeErr = err
 	}
 
@@ -150,8 +174,8 @@ func (r *ClusterProfileReconciler) FetchRemoteState(
 	result := ClusterProfileFetchResult{profile: profile}
 
 	if HasProfileAcceleratorRequirement(profile.Spec.AIMProfileSpecCommon) {
-		nodes, err := listNodes(ctx, c)
-		result.nodes = nodes
+		inventory, err := listNodes(ctx, c, r.DRAAPIServed)
+		result.inventory = inventory
 		result.nodeErr = err
 	}
 
@@ -182,6 +206,9 @@ type ProfileObservation struct {
 	projectionDeferred bool
 	projectionWaiting  bool
 	projectionErr      error
+	// llmConfigErr reports an LLMInferenceServiceConfig that cannot be rendered.
+	// It does not block the ServingRuntime projection.
+	llmConfigErr error
 }
 
 // GetComponentHealth returns health of all components for automatic status management.
@@ -192,6 +219,7 @@ func (obs ProfileObservation) GetComponentHealth(_ context.Context, _ kubernetes
 		obs.matchResult,
 	)
 	health = appendRuntimeProjectionElectionHealth(health, obs.modelSlugElectionErr)
+	health = appendDRADevicesHealth(health, obs.inventory.DRAErr)
 	if obs.projectionWaiting {
 		health = append(health, controllerutils.ComponentHealth{
 			Component:      runtimeProjectionComponent,
@@ -218,6 +246,9 @@ type ClusterProfileObservation struct {
 	// (deployable, has an image, and hardware is available — freshly computed).
 	projectable   bool
 	projectionErr error
+	// llmConfigErr reports an LLMInferenceServiceConfig that cannot be rendered.
+	// It does not block the ClusterServingRuntime projection.
+	llmConfigErr error
 }
 
 // GetComponentHealth returns health of all components for automatic status management.
@@ -228,6 +259,7 @@ func (obs ClusterProfileObservation) GetComponentHealth(_ context.Context, _ kub
 		obs.matchResult,
 	)
 	health = appendRuntimeProjectionElectionHealth(health, obs.modelSlugElectionErr)
+	health = appendDRADevicesHealth(health, obs.inventory.DRAErr)
 	return appendProjectionComponentHealth(health, obs.projectionErr)
 }
 
@@ -240,7 +272,7 @@ func (r *ProfileReconciler) ComposeState(
 	spec := fetch.profile.Spec.AIMProfileSpecCommon
 	obs.resolvedResources = ResolveProfileResources(spec)
 	if HasProfileAcceleratorRequirement(spec) {
-		obs.matchResult = MatchProfileNodes(fetch.nodes, spec, obs.resolvedResources)
+		obs.matchResult = MatchProfileNodes(fetch.inventory, spec, obs.resolvedResources)
 	}
 	obs.deployable = IsProfileDeployable(spec)
 	obs.sourceModel = SourceModelFromOwnerRefs(fetch.profile, fetch.profile.Namespace)
@@ -273,6 +305,9 @@ func (r *ProfileReconciler) ComposeState(
 	if obs.projectionErr == nil {
 		obs.projectionErr = validateNamespaceRuntimeProjection(r.ProjectionMode, fetch.profile, obs)
 	}
+	if obs.projectionErr == nil {
+		obs.llmConfigErr = validateNamespaceLLMConfigProjection(r.ProjectionMode, r.LLMInferenceService, fetch.profile, obs)
+	}
 	return obs
 }
 
@@ -285,7 +320,7 @@ func (r *ClusterProfileReconciler) ComposeState(
 	spec := fetch.profile.Spec.AIMProfileSpecCommon
 	obs.resolvedResources = ResolveProfileResources(spec)
 	if HasProfileAcceleratorRequirement(spec) {
-		obs.matchResult = MatchProfileNodes(fetch.nodes, spec, obs.resolvedResources)
+		obs.matchResult = MatchProfileNodes(fetch.inventory, spec, obs.resolvedResources)
 	}
 	obs.deployable = IsProfileDeployable(spec)
 	// Cluster profiles have no namespace by definition; SourceModelFromOwnerRefs
@@ -308,6 +343,9 @@ func (r *ClusterProfileReconciler) ComposeState(
 		// retained projection can be rebuilt directly after its gate flips.
 		obs.projectionErr = validateClusterRuntimeProjection(r.ProjectionMode, fetch.profile, obs)
 	}
+	if obs.projectionErr == nil {
+		obs.llmConfigErr = validateClusterLLMConfigProjection(r.ProjectionMode, r.LLMInferenceService, fetch.profile, obs)
+	}
 	return obs
 }
 
@@ -329,8 +367,7 @@ func runtimeProjectionNeedsContract(
 // AIMProfileCache when the profile opts into caching via spec.caching.enabled.
 // The cache is named after the profile, owner-ref'd by the profile, and lives
 // in the same namespace, so it is garbage-collected when the profile is
-// deleted. This mirrors v1alpha1's AIMServiceTemplate -> AIMTemplateCache
-// path (see internal/v1alpha1/aimservicetemplate/cache.go::BuildTemplateCache).
+// deleted.
 //
 // AIMService-driven caches (set via service.Spec.Caching.Mode) coexist with
 // Profile-owned caches: the two paths produce caches under different names
@@ -367,6 +404,7 @@ func (r *ProfileReconciler) PlanResources(
 		) {
 			planNamespaceModelSlugRuntime(ctx, &plan, r.ProjectionMode, profile, obs)
 		}
+		planNamespaceLLMConfigs(&plan, r.ProjectionMode, r.LLMInferenceService, profile, obs)
 	}
 
 	return plan
@@ -397,6 +435,7 @@ func (r *ClusterProfileReconciler) PlanResources(
 		) {
 			planClusterModelSlugRuntime(ctx, &plan, r.ProjectionMode, profile, obs)
 		}
+		planClusterLLMConfigs(&plan, r.ProjectionMode, r.LLMInferenceService, profile, obs)
 	}
 	return plan
 }
@@ -413,10 +452,11 @@ func (r *ProfileReconciler) DecorateStatus(
 	decorateProfileStatus(
 		status, cm,
 		obs.profile.Spec.AIMProfileSpecCommon,
-		obs.resolvedResources, obs.nodeErr, obs.matchResult,
+		obs.resolvedResources, obs.nodeErr, obs.inventory.DRAErr, obs.matchResult,
 		obs.deployable, obs.sourceModel, obs.origin, obs.baseImage,
 	)
 	clearRecoveredRuntimeProjectionElectionCondition(cm, obs.modelSlugElectionErr)
+	clearRecoveredDRADevicesCondition(cm, obs.inventory.DRAErr)
 	if obs.projectionDeferred {
 		if !obs.projectionWaiting {
 			cm.Delete(runtimeProjectionReadyCondition)
@@ -432,6 +472,11 @@ func (r *ProfileReconciler) DecorateStatus(
 			obs.profile.Name,
 			obs.projectable,
 			obs.modelSlugWinner,
+		)
+		decorateLLMConfigProjectionCondition(
+			cm, r.LLMInferenceService,
+			len(namespaceLLMConfigNames(r.ProjectionMode, obs.profile, obs)) > 0,
+			obs.llmConfigErr,
 		)
 	}
 }
@@ -450,10 +495,11 @@ func (r *ClusterProfileReconciler) DecorateStatus(
 	decorateProfileStatus(
 		status, cm,
 		obs.profile.Spec.AIMProfileSpecCommon,
-		obs.resolvedResources, obs.nodeErr, obs.matchResult,
+		obs.resolvedResources, obs.nodeErr, obs.inventory.DRAErr, obs.matchResult,
 		obs.deployable, obs.sourceModel, obs.origin, obs.baseImage,
 	)
 	clearRecoveredRuntimeProjectionElectionCondition(cm, obs.modelSlugElectionErr)
+	clearRecoveredDRADevicesCondition(cm, obs.inventory.DRAErr)
 	decorateProjectionCondition(cm, r.ProjectionMode, obs.modelSlugWinner, obs.projectable, obs.nodeErr, obs.projectionErr)
 	if obs.projectionErr == nil {
 		recordProjectedRuntimeNames(
@@ -464,6 +510,11 @@ func (r *ClusterProfileReconciler) DecorateStatus(
 			obs.projectable,
 			obs.modelSlugWinner,
 		)
+		decorateLLMConfigProjectionCondition(
+			cm, r.LLMInferenceService,
+			len(clusterLLMConfigNames(r.ProjectionMode, obs.profile, obs)) > 0,
+			obs.llmConfigErr,
+		)
 	}
 }
 
@@ -473,6 +524,7 @@ func decorateProfileStatus(
 	spec aimv1alpha2.AIMProfileSpecCommon,
 	resolvedResources *corev1.ResourceRequirements,
 	nodeErr error,
+	draErr error,
 	matchResult NodeMatchResult,
 	deployable bool,
 	sourceModel *aimv1alpha2.ProfileSourceModel,
@@ -483,7 +535,14 @@ func decorateProfileStatus(
 	status.HardwareSummary = FormatProfileHardwareSummary(spec)
 	status.Resources = resolvedResources
 	status.ResolvedNodeAffinity = matchResult.NodeAffinity
-	status.MatchingNodes = matchResult.MatchingNodes
+	status.MatchingNodes = matchResult.TotalMatchingNodes()
+	status.MatchingNodesByAllocation = nil
+	if spec.AcceleratorType == aimv1alpha1.AcceleratorTypeGPU && nodeErr == nil && draErr == nil {
+		status.MatchingNodesByAllocation = &aimv1alpha2.AIMProfileMatchingNodes{
+			DevicePlugin: matchResult.MatchingNodes,
+			DRA:          matchResult.DRAMatchingNodes,
+		}
+	}
 	status.Deployable = deployable
 	status.SourceModel = sourceModel
 	status.Origin = origin
@@ -520,7 +579,7 @@ func decorateProfileStatus(
 		return
 	}
 
-	if matchResult.MatchingNodes > 0 {
+	if matchResult.TotalMatchingNodes() > 0 {
 		cm.MarkTrue(
 			aimv1alpha2.AIMProfileConditionHardwareAvailable,
 			aimv1alpha2.AIMProfileReasonHardwareAvailable,
@@ -542,13 +601,13 @@ func decorateProfileStatus(
 // TODO: For large clusters, consider filtering nodes by accelerator labels using a label
 // selector built from spec.acceleratorModel. This would reduce the working set
 // from all nodes to only relevant ones.
-func listNodes(ctx context.Context, c client.Client) ([]corev1.Node, error) {
-	var nodeList corev1.NodeList
-	if err := c.List(ctx, &nodeList); err != nil {
+func listNodes(ctx context.Context, c client.Client, draAPIServed bool) (NodeInventory, error) {
+	inventory, err := ListNodeInventory(ctx, c, draAPIServed)
+	if err != nil {
 		log.FromContext(ctx).Error(err, "failed to list nodes")
-		return nil, err
+		return NodeInventory{}, err
 	}
-	return nodeList.Items, nil
+	return inventory, nil
 }
 
 func buildComponentHealth(
@@ -571,7 +630,7 @@ func buildComponentHealth(
 		}
 	}
 
-	if matchResult.MatchingNodes > 0 {
+	if matchResult.TotalMatchingNodes() > 0 {
 		return []controllerutils.ComponentHealth{
 			{
 				Component: "Hardware",
@@ -603,6 +662,34 @@ func appendRuntimeProjectionElectionHealth(
 		Errors:         []error{err},
 		DependencyType: controllerutils.DependencyTypeUpstream,
 	})
+}
+
+// appendDRADevicesHealth reports AMD GPU DRA devices that could not be read.
+// It doesn't gate readiness: the nodes are then matched as on a cluster
+// without DRA, which is right wherever no node uses the DRA driver.
+func appendDRADevicesHealth(
+	health []controllerutils.ComponentHealth,
+	draErr error,
+) []controllerutils.ComponentHealth {
+	if draErr == nil {
+		return health
+	}
+	return append(health, controllerutils.ComponentHealth{
+		Component: draDevicesComponent,
+		State:     constants.AIMStatusDegraded,
+		Reason:    draDeviceListFailedReason,
+		Message: fmt.Sprintf(
+			"Could not read the AMD GPU DRA devices, so nodes are matched as on a cluster without DRA: %v",
+			draErr,
+		),
+		NonBlocking: true,
+	})
+}
+
+func clearRecoveredDRADevicesCondition(cm *controllerutils.ConditionManager, draErr error) {
+	if draErr == nil {
+		cm.Delete(draDevicesReadyCondition)
+	}
 }
 
 func clearRecoveredRuntimeProjectionElectionCondition(

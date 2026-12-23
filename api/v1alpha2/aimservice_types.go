@@ -39,10 +39,12 @@ import (
 // +kubebuilder:printcolumn:name="Model",type=string,JSONPath=`.status.resolvedModel.name`
 // +kubebuilder:printcolumn:name="Profile",type=string,JSONPath=`.status.resolvedProfile.name`
 // +kubebuilder:printcolumn:name="Replicas",type=string,JSONPath=`.status.runtime.replicas`
+// +kubebuilder:printcolumn:name="Serving-API",type=string,JSONPath=`.status.servingAPI`,priority=1
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.profileOverrides) || has(self.spec.profile)",message="spec.profileOverrides requires spec.profile to be set"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.template) || (oldSelf.hasValue() && has(oldSelf.value().spec.template))",message="spec.template is not supported on v1alpha2; use spec.profile or spec.model",optionalOldSelf=true
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.overrides) || (oldSelf.hasValue() && has(oldSelf.value().spec.overrides))",message="spec.overrides is not supported on v1alpha2; use spec.profileOverrides",optionalOldSelf=true
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.model) || !has(self.spec.model.custom) || (oldSelf.hasValue() && has(oldSelf.value().spec.model) && has(oldSelf.value().spec.model.custom))",message="spec.model.custom is not supported on v1alpha2; create an AIMModel and reference it with spec.model.name",optionalOldSelf=true
 // +kubebuilder:validation:XValidation:rule="has(self.spec.model) || has(self.spec.profile)",message="one of spec.model or spec.profile must be specified"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.profile) || !has(self.spec.profile.selector) || !has(self.spec.profile.selector.role) || self.spec.profile.selector.role == 'deployable'",message="spec.profile.selector.role on v1alpha2 may only be omitted or set to deployable; base is reserved for AIMProfileSet selectors"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.profile) || !has(self.spec.profile.selector) || has(self.spec.profile.selector.aimId) || has(self.spec.profile.selector.modelRef) || has(self.spec.model)",message="spec.profile.selector must narrow on aimId, modelRef.name, or be paired with spec.model.name"
@@ -50,6 +52,8 @@ import (
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.adapters) || size(self.spec.adapters) == 0 || has(self.spec.profile)",message="spec.adapters requires spec.profile"
 // +kubebuilder:validation:XValidation:rule="!has(self.spec.adapters) || self.spec.adapters.all(a, self.spec.adapters.exists_one(b, b.kind == a.kind && b.name == a.name))",message="spec.adapters entries must have unique (kind, name) pairs"
 // +kubebuilder:validation:XValidation:rule="self.spec.adapterMode == 'dynamic' || (has(self.spec.adapters) == has(oldSelf.spec.adapters) && (!has(self.spec.adapters) || self.spec.adapters == oldSelf.spec.adapters))",message="spec.adapters is immutable unless spec.adapterMode is dynamic"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.servingAPI) || self.spec.servingAPI != 'LLMInferenceService' || has(self.spec.profile)",message="spec.servingAPI=LLMInferenceService requires spec.profile"
+// +kubebuilder:validation:XValidation:rule="!has(self.spec.llmInferenceService) || (has(self.spec.servingAPI) && self.spec.servingAPI == 'LLMInferenceService')",message="spec.llmInferenceService requires spec.servingAPI=LLMInferenceService"
 //
 //nolint:lll // kubebuilder marker; CEL rule cannot be wrapped across lines
 type AIMService struct {
@@ -70,8 +74,4 @@ type AIMServiceList struct {
 	metav1.TypeMeta `json:",inline"`
 	metav1.ListMeta `json:"metadata,omitempty"`
 	Items           []AIMService `json:"items"`
-}
-
-func init() {
-	SchemeBuilder.Register(&AIMService{}, &AIMServiceList{})
 }

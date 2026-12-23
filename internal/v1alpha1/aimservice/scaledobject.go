@@ -39,6 +39,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/log"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
+	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	"github.com/amd-enterprise-ai/aim-engine/internal/utils"
 )
@@ -114,23 +115,21 @@ func kedaOTelScalerAddress() string {
 //     metric available at zero replicas.
 //   - The user's warm-state triggers (spec.autoScaling.metrics), driving 1->N.
 //
-// effectiveResources is the fully-merged predictor resource block from
-// resolveResources(). Pass nil before the template has resolved; the
-// reconciler re-plans on the next pass once it has.
+// effectiveResources is the fully-merged predictor resource block from the
+// profile pipeline's resolveEffectiveResourcesFromProfile(). Pass nil before
+// the profile has resolved; the reconciler re-plans on the next pass once it
+// has.
 //
 // Returns nil for the legacy fixed-replica path.
 func planScaledObject(
 	ctx context.Context,
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	effectiveResources *corev1.ResourceRequirements,
 	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
 ) client.Object {
 	logger := log.FromContext(ctx).WithName("planScaledObject")
 
-	hasAutoscaling := service.Spec.AutoScaling != nil ||
-		service.Spec.MinReplicas != nil ||
-		service.Spec.MaxReplicas != nil
-	if !hasAutoscaling {
+	if !HasAutoscaling(service) {
 		return nil
 	}
 
@@ -143,9 +142,38 @@ func planScaledObject(
 		return nil
 	}
 	predictorName := isvcName + constants.PredictorServiceSuffix
+	return planScaledObjectForDeployment(ctx, service, effectiveResources, runtimeConfig, predictorName, predictorName)
+}
+
+// HasAutoscaling reports whether the AIMService asks for autoscaling.
+func HasAutoscaling(service *aimv1alpha2.AIMService) bool {
+	return service.Spec.AutoScaling != nil ||
+		service.Spec.MinReplicas != nil ||
+		service.Spec.MaxReplicas != nil
+}
+
+// planScaledObjectForDeployment is planScaledObject for an explicit serving
+// Deployment. The ScaledObject is named after it, scales it, and scopes bare
+// user metric queries to it. backendServiceName is the Service the HTTPRoute
+// forwards to; for the InferenceService predictor it equals predictorName.
+func planScaledObjectForDeployment(
+	ctx context.Context,
+	service *aimv1alpha2.AIMService,
+	effectiveResources *corev1.ResourceRequirements,
+	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
+	predictorName string,
+	backendServiceName string,
+) client.Object {
+	logger := log.FromContext(ctx).WithName("planScaledObject")
+	if !HasAutoscaling(service) {
+		return nil
+	}
+
 	minReplicas, maxReplicas := resolveReplicaBounds(service)
 	scaleToZero := minReplicas == 0
-	activationQuery, activationRequired, activationErr := resolveScaleToZeroActivationMetric(service, runtimeConfig)
+	activationQuery, activationRequired, activationErr := resolveScaleToZeroActivationMetricForDeployment(
+		service, runtimeConfig, predictorName, backendServiceName,
+	)
 	if activationRequired && activationErr != nil {
 		logger.Error(activationErr,
 			"cannot build gateway activation metric query; skipping ScaledObject",
@@ -221,7 +249,7 @@ func planScaledObject(
 // defaulting, consumed by both the ISVC path (configureReplicasAndAutoscaling)
 // and the ScaledObject path (planScaledObject). When only minReplicas is set,
 // max defaults to min but never below 1 so a scale-to-zero service can recover.
-func resolveReplicaBounds(service *aimv1alpha1.AIMService) (minReplicas, maxReplicas int32) {
+func resolveReplicaBounds(service *aimv1alpha2.AIMService) (minReplicas, maxReplicas int32) {
 	if service.Spec.MinReplicas != nil {
 		minReplicas = *service.Spec.MinReplicas
 	} else {
@@ -248,7 +276,7 @@ func resolveReplicaBounds(service *aimv1alpha1.AIMService) (minReplicas, maxRepl
 //  3. defaultCooldownPeriodScaleToZero -- fallback when memory is unknown.
 //
 // Outside scale-to-zero both are left nil so KEDA's platform defaults apply.
-func resolvePollingAndCooldown(service *aimv1alpha1.AIMService, scaleToZero bool, effectiveResources *corev1.ResourceRequirements) (pollingInterval, cooldownPeriod *int32) {
+func resolvePollingAndCooldown(service *aimv1alpha2.AIMService, scaleToZero bool, effectiveResources *corev1.ResourceRequirements) (pollingInterval, cooldownPeriod *int32) {
 	if as := service.Spec.AutoScaling; as != nil {
 		if as.PollingInterval != nil {
 			pollingInterval = as.PollingInterval
@@ -279,7 +307,7 @@ func resolvePollingAndCooldown(service *aimv1alpha1.AIMService, scaleToZero bool
 // window. Falls back to the flat default when memory cannot be determined.
 // Operators with measured cold-start times should override via
 // spec.autoScaling.cooldownPeriod.
-func computePredictorCooldown(service *aimv1alpha1.AIMService, effectiveResources *corev1.ResourceRequirements) int32 {
+func computePredictorCooldown(service *aimv1alpha2.AIMService, effectiveResources *corev1.ResourceRequirements) int32 {
 	memGiB := predictorMemoryGiB(service, effectiveResources)
 	if memGiB == 0 {
 		return defaultCooldownPeriodScaleToZero
@@ -296,14 +324,14 @@ func computePredictorCooldown(service *aimv1alpha1.AIMService, effectiveResource
 
 // predictorMemoryGiB returns the predictor's effective memory footprint in
 // GiB (binary). Prefers the fully-merged effectiveResources; falls back to
-// service.Spec.Resources when the template hasn't resolved yet.
+// service.Spec.Resources when the profile hasn't resolved yet.
 //
 // Reads max(requests, limits) rather than requests-first because the
 // cooldown heuristic is estimating the workload's working-set size, not
-// the kubelet's admission-time guarantee -- AIM templates typically set
+// the kubelet's admission-time guarantee -- AIM profiles typically set
 // requests low (for scheduling) and limits at the actual cold-start
 // footprint (for KV cache + page cache headroom).
-func predictorMemoryGiB(service *aimv1alpha1.AIMService, effectiveResources *corev1.ResourceRequirements) int32 {
+func predictorMemoryGiB(service *aimv1alpha2.AIMService, effectiveResources *corev1.ResourceRequirements) int32 {
 	if g := memoryGiBFromRequirements(effectiveResources); g > 0 {
 		return g
 	}
@@ -339,7 +367,7 @@ func quantityToGiB(q resource.Quantity) int32 {
 }
 
 // collectUserMetrics returns the user-declared autoscaling metrics, if any.
-func collectUserMetrics(service *aimv1alpha1.AIMService) []aimv1alpha1.AIMServiceMetricsSpec {
+func collectUserMetrics(service *aimv1alpha2.AIMService) []aimv1alpha1.AIMServiceMetricsSpec {
 	if service.Spec.AutoScaling == nil {
 		return nil
 	}
@@ -349,7 +377,7 @@ func collectUserMetrics(service *aimv1alpha1.AIMService) []aimv1alpha1.AIMServic
 // resolvedUserMetricTriggerCount reports how many user-declared metrics produce
 // KEDA triggers. Activation status uses this to distinguish the reconciled HPA
 // shape from a stale user-only HPA during scale-to-zero configuration changes.
-func resolvedUserMetricTriggerCount(service *aimv1alpha1.AIMService, predictorName string) int {
+func resolvedUserMetricTriggerCount(service *aimv1alpha2.AIMService, predictorName string) int {
 	count := 0
 	for _, metric := range collectUserMetrics(service) {
 		if buildUserMetricTrigger(metric, service.Namespace, predictorName) != nil {
@@ -359,26 +387,42 @@ func resolvedUserMetricTriggerCount(service *aimv1alpha1.AIMService, predictorNa
 	return count
 }
 
-// resolveScaleToZeroActivationMetric is the single source of truth for whether
-// a zero-to-one activation metric is required and whether its provider-neutral
-// query can be built. Provider selection remains encapsulated in
-// gatewayActivationMetricQuery.
-func resolveScaleToZeroActivationMetric(
-	service *aimv1alpha1.AIMService,
+// validateScaleToZeroActivationMetric is the single source of truth for whether
+// a zero-to-one activation metric is required for the InferenceService
+// predictor and whether its provider-neutral query can be built. Provider
+// selection remains encapsulated in gatewayActivationMetricQuery.
+func validateScaleToZeroActivationMetric(
+	service *aimv1alpha2.AIMService,
 	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
+) (required bool, err error) {
+	if !isScaleToZero(service) {
+		return false, nil
+	}
+	isvcName, err := GenerateInferenceServiceName(service.Name, service.Namespace)
+	if err != nil {
+		return true, err
+	}
+	predictorName := isvcName + constants.PredictorServiceSuffix
+	_, required, err = resolveScaleToZeroActivationMetricForDeployment(
+		service, runtimeConfig, predictorName, predictorName,
+	)
+	return required, err
+}
+
+// resolveScaleToZeroActivationMetricForDeployment resolves the activation
+// query for an explicit serving Deployment. The ${predictorDeployment}
+// template placeholder refers to deploymentName; the legacy kgateway scope
+// matches backendServiceName, the Service the HTTPRoute forwards to.
+func resolveScaleToZeroActivationMetricForDeployment(
+	service *aimv1alpha2.AIMService,
+	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
+	deploymentName string,
+	backendServiceName string,
 ) (query string, required bool, err error) {
 	if !isScaleToZero(service) {
 		return "", false, nil
 	}
-	isvcName, err := GenerateInferenceServiceName(service.Name, service.Namespace)
-	if err != nil {
-		return "", true, err
-	}
-	query, err = gatewayActivationMetricQuery(
-		service,
-		isvcName+constants.PredictorServiceSuffix,
-		runtimeConfig,
-	)
+	query, err = gatewayActivationMetricQuery(service, deploymentName, backendServiceName, runtimeConfig)
 	return query, true, err
 }
 
@@ -429,8 +473,9 @@ func gatewayActivationScope() string {
 // gatewayActivationMetricQuery resolves a service override, then a merged
 // RuntimeConfig default, before falling back to the provider-derived query.
 func gatewayActivationMetricQuery(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	predictorName string,
+	backendServiceName string,
 	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
 ) (string, error) {
 	scope := gatewayActivationScope()
@@ -447,10 +492,10 @@ func gatewayActivationMetricQuery(
 
 	switch scope {
 	case constants.GatewayActivationScopeDeployment:
-		// Legacy kgateway: the collector names the upstream cluster
-		// kube_<ns>_<svc>_<port> and labels the series by the predictor
-		// Deployment, identical to the user-metric scoping.
-		return scopedMetricQuery(gatewayActivationMetricName, service.Namespace, predictorName), nil
+		// Legacy kgateway: the upstream cluster is named
+		// kube_<ns>_<svc>_<port>, and the collector copies <svc> into the
+		// "deployment" label. Match the backend Service, not the Deployment.
+		return scopedMetricQuery(gatewayActivationMetricName, service.Namespace, backendServiceName), nil
 	case constants.GatewayActivationScopeCustom:
 		return "", fmt.Errorf(
 			"gatewayProvider=custom requires spec.scaleFromZero.activationMetricQueryTemplate " +
@@ -470,7 +515,7 @@ func gatewayActivationMetricQuery(
 }
 
 func activationMetricQueryTemplate(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	runtimeConfig *aimv1alpha1.AIMRuntimeConfigCommon,
 ) string {
 	if service.Spec.ScaleFromZero != nil &&
@@ -484,7 +529,7 @@ func activationMetricQueryTemplate(
 }
 
 func renderActivationMetricQueryTemplate(
-	service *aimv1alpha1.AIMService,
+	service *aimv1alpha2.AIMService,
 	predictorName string,
 	queryTemplate string,
 ) (string, error) {

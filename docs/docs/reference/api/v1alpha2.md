@@ -9,12 +9,18 @@
 Package v1alpha2 contains API Schema definitions for the aim v1alpha2 API group.
 
 ### Resource Types
+- [AIMArtifact](#aimartifact)
+- [AIMArtifactList](#aimartifactlist)
 - [AIMClusterModel](#aimclustermodel)
 - [AIMClusterModelList](#aimclustermodellist)
+- [AIMClusterModelSource](#aimclustermodelsource)
+- [AIMClusterModelSourceList](#aimclustermodelsourcelist)
 - [AIMClusterProfile](#aimclusterprofile)
 - [AIMClusterProfileList](#aimclusterprofilelist)
 - [AIMClusterProfileSet](#aimclusterprofileset)
 - [AIMClusterProfileSetList](#aimclusterprofilesetlist)
+- [AIMClusterRuntimeConfig](#aimclusterruntimeconfig)
+- [AIMClusterRuntimeConfigList](#aimclusterruntimeconfiglist)
 - [AIMModel](#aimmodel)
 - [AIMModelList](#aimmodellist)
 - [AIMProfile](#aimprofile)
@@ -23,9 +29,49 @@ Package v1alpha2 contains API Schema definitions for the aim v1alpha2 API group.
 - [AIMProfileList](#aimprofilelist)
 - [AIMProfileSet](#aimprofileset)
 - [AIMProfileSetList](#aimprofilesetlist)
+- [AIMRuntimeConfig](#aimruntimeconfig)
+- [AIMRuntimeConfigList](#aimruntimeconfiglist)
 - [AIMService](#aimservice)
 - [AIMServiceList](#aimservicelist)
 
+
+
+#### AIMArtifact
+
+
+
+AIMArtifact is the Schema for the artifacts API
+
+
+
+_Appears in:_
+- [AIMArtifactList](#aimartifactlist)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `aim.eai.amd.com/v1alpha2` | | |
+| `kind` _string_ | `AIMArtifact` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `spec` _[AIMArtifactSpec](#aimartifactspec)_ |  |  |  |
+| `status` _[AIMArtifactStatus](#aimartifactstatus)_ |  |  |  |
+
+
+#### AIMArtifactList
+
+
+
+AIMArtifactList contains a list of AIMArtifact
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `aim.eai.amd.com/v1alpha2` | | |
+| `kind` _string_ | `AIMArtifactList` | | |
+| `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `items` _[AIMArtifact](#aimartifact) array_ |  |  |  |
 
 
 #### AIMClusterModel
@@ -64,6 +110,44 @@ AIMClusterModelList contains a list of AIMClusterModel.
 | `kind` _string_ | `AIMClusterModelList` | | |
 | `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
 | `items` _[AIMClusterModel](#aimclustermodel) array_ |  |  |  |
+
+
+#### AIMClusterModelSource
+
+
+
+AIMClusterModelSource automatically discovers and syncs AI model images from container registries.
+
+
+
+_Appears in:_
+- [AIMClusterModelSourceList](#aimclustermodelsourcelist)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `aim.eai.amd.com/v1alpha2` | | |
+| `kind` _string_ | `AIMClusterModelSource` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `spec` _[AIMClusterModelSourceSpec](#aimclustermodelsourcespec)_ |  |  |  |
+| `status` _[AIMClusterModelSourceStatus](#aimclustermodelsourcestatus)_ |  |  |  |
+
+
+#### AIMClusterModelSourceList
+
+
+
+AIMClusterModelSourceList contains a list of AIMClusterModelSource.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `aim.eai.amd.com/v1alpha2` | | |
+| `kind` _string_ | `AIMClusterModelSourceList` | | |
+| `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `items` _[AIMClusterModelSource](#aimclustermodelsource) array_ |  |  |  |
 
 
 #### AIMClusterProfile
@@ -176,12 +260,56 @@ _Appears in:_
 | `acceleratorCount` _integer_ | AcceleratorCount is the number of accelerator units required. For AcceleratorType=gpu, this is the device count (e.g., 1, 2, 4, 8 for tensor-parallel sizes). For AcceleratorType=cpu, this is the number of CPU cores (e.g., 128 for EPYC_ZEN5, 192 for EPYC_9965). Combined with cluster-level configuration to compute default resource requests in status.resources. For AcceleratorType=gpu, the per-unit interpretation depends on AcceleratorPartitioningMode: under "unpartitioned" (default) one unit is one whole GPU; under "partitioned" or a specific scheme one unit is one partition slice (e.g. CPX-NPS4 = 1/8 of a GPU). Host CPU and memory defaults are scaled by the recognized compute partition density (SPX=1, DPX=2, QPX=4, CPX=8). Geometry-agnostic "partitioned" and unknown schemes require explicit host resources because a safe scale cannot be inferred. |  | Minimum: 0 <br />Optional: \{\} |
 | `acceleratorPartitioningMode` _string_ | AcceleratorPartitioningMode declares the GPU partition state the profile requires. Free-form string with reserved values:<br />""              - omitted; CRD-defaulted to "unpartitioned".<br />"unpartitioned" - hardware-default partition state. Matches unpartitioned MI300X (canonical SPX-NPS1) AND non-partitionable hardware (Radeon, etc.) — any node whose detector stamped aim-accelerator.partitioning-scheme.default.<br />"partitioned"   - any actively partitioned mode. Excludes both unpartitioned partitionable hardware and non-partitionable hardware.<br />"<C>-<M>"       - specific compute+memory scheme, e.g. "CPX-NPS4". Matches only nodes carrying that exact scheme label; does not match non-partitionable hardware.<br />Other values (e.g. "CPX" alone, or typos) are accepted but fail-safe to zero matching nodes under this iteration's label schema — compute-only / memory-only matching is not supported here. AIM Engine does NOT validate against AMD's hardware compatibility matrix; invalid combinations simply report MatchingNodes == 0. Resolves to a single Exists or DoesNotExist node-affinity term on the aim-accelerator.partitioning-scheme.* labels published by the AcceleratorDetector, AND-ed with the acceleratorModel term. | unpartitioned | MaxLength: 63 <br />Pattern: `^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$` <br />Optional: \{\} |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcerequirements-v1-core)_ | Resources is an optional override for K8s resource requests/limits. When set, merged on top of the defaults that AIM Engine computes from AcceleratorType, AcceleratorCount, and cluster-level configuration. Generated values account for an explicit opposite-side value so partial overrides cannot produce a request above its limit. The resolved result is written to status.resources. |  | Optional: \{\} |
+| `minHostMemory` _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api)_ | MinHostMemory is the minimum host RAM per replica, excluding /dev/shm, e.g. 256Gi. It raises the memory request and limit AIM Engine generates. Explicit memory in spec.resources or AIMService spec.resources wins. Image discovery populates it from the source profile's metadata.min_host_memory_gi. It is set when a model needs more host memory than its accelerator count suggests, for example because it offloads weights to host memory. The generated limit adds the /dev/shm size, because /dev/shm usage counts against the container memory limit. |  | Optional: \{\} |
 | `image` _string_ | Image is the deployment container image. Required. For purpose-built profiles: the full AIM image. For custom weight profiles: the base image (e.g., aim-base:0.8.5). |  | MinLength: 1 |
+| `baseImageRef` _string_ | BaseImageRef is the clean AIM runtime image to use when a derivation or service overlay replaces this deployable profile's modelSources. Image discovery populates it from AIM_BASE_IMAGE_REF. User-authored profiles should set it explicitly when they are intended to seed weight-replacing copies. The copy deploys this image from the RuntimeConfig's baseImageRegistry, or from the source image's registry and org when that is unset. Its tag is kept exactly, except that a -rcN, -prN-rcN, or -preview tag of the MAJOR.MINOR aim-base scheme becomes its MAJOR.MINOR rolling tag. Base profiles may omit this field because their Image already names the runtime. Deployable profiles may also omit it when they will never seed a weight-replacing copy. |  | MinLength: 1 <br />Optional: \{\} |
 | `modelSources` _[AIMModelSource](#aimmodelsource) array_ | ModelSources specifies model artifact sources for this profile. Populated during discovery or set by user. |  | Optional: \{\} |
 | `containerEnv` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | ContainerEnv specifies container-level env vars for the AIM runtime process (K8s pod spec). |  | Optional: \{\} |
 | `imagePullSecrets` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core) array_ | ImagePullSecrets lists secrets for pulling container images. |  | Optional: \{\} |
 | `serviceAccountName` _string_ | ServiceAccountName specifies the service account for workloads. |  | Optional: \{\} |
 | `features` _string array_ | Features lists optional capabilities the profile's image honours, e.g. "adapters" for LoRA serving. A service declaring spec.adapters is rejected (ConfigValid=False) unless its resolved profile lists "adapters" here. |  | Optional: \{\} |
+
+
+#### AIMClusterRuntimeConfig
+
+
+
+AIMClusterRuntimeConfig is a cluster-scoped runtime configuration for AIM services, models, and templates.
+
+Cluster-scoped runtime configs provide platform-wide defaults that apply to all namespaces, making them ideal for organization-level policies such as storage classes, discovery behavior, model creation scope, and routing configuration.
+
+When both cluster and namespace runtime configs exist with the same name, the configs are merged, and the namespace-scoped AIMRuntimeConfig takes precedence for any field that is set in both.
+
+
+
+_Appears in:_
+- [AIMClusterRuntimeConfigList](#aimclusterruntimeconfiglist)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `aim.eai.amd.com/v1alpha2` | | |
+| `kind` _string_ | `AIMClusterRuntimeConfig` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `spec` _[AIMClusterRuntimeConfigSpec](#aimclusterruntimeconfigspec)_ |  |  |  |
+| `status` _[AIMRuntimeConfigStatus](#aimruntimeconfigstatus)_ |  |  |  |
+
+
+#### AIMClusterRuntimeConfigList
+
+
+
+AIMClusterRuntimeConfigList contains a list of AIMClusterRuntimeConfig.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `aim.eai.amd.com/v1alpha2` | | |
+| `kind` _string_ | `AIMClusterRuntimeConfigList` | | |
+| `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `items` _[AIMClusterRuntimeConfig](#aimclusterruntimeconfig) array_ |  |  |  |
 
 
 
@@ -331,7 +459,7 @@ _Appears in:_
 | `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for authentication when downloading models. These variables are used for authentication with model registries (e.g., HuggingFace tokens). |  | Optional: \{\} |
 | `runtimeConfigName` _string_ | Name is the name of the runtime config to use for this resource. If a runtime config with this name exists both as a namespace and a cluster runtime config, the values are merged together, the namespace config taking priority over the cluster config when there are conflicts. If this field is empty or set to `default`, the namespace / cluster runtime config with the name `default` is used, if it exists. |  | Optional: \{\} |
 | `mode` _[AIMProfileCacheMode](#aimprofilecachemode)_ | Mode controls the ownership behavior of artifacts created by this profile cache.<br />- Dedicated: artifacts are owned by this profile cache and garbage collected when it's deleted.<br />- Shared (default): artifacts have no owner references and persist independently. | Shared | Enum: [Dedicated Shared] <br />Optional: \{\} |
-| `requiresAdapterDisk` _boolean_ | RequiresAdapterDisk requests that the backing model artifact carry a shared ReadWriteMany adapter disk for LoRA serving. Set by the AIMService planner when the service serves adapters. When set, the cache stamps an adapterDisk onto the artifact it creates and won't adopt one lacking a disk; size and class come from AIMRuntimeConfig.Storage. |  | Optional: \{\} |
+| `requiresAdapterDisk` _boolean_ | RequiresAdapterDisk is DEPRECATED and has no effect. It is kept so that existing caches and manifests that set it remain valid, and will be removed in a future API version. An adapter-enabled AIMService adds the adapter disk to its base model AIMArtifact instead. |  | Optional: \{\} |
 
 
 #### AIMProfileCacheStatus
@@ -367,7 +495,7 @@ _Appears in:_
 | Field | Description | Default | Validation |
 | --- | --- | --- | --- |
 | `enabled` _boolean_ | Enabled controls whether caching is enabled for this profile. | false |  |
-| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for model download during caching. If not set, falls back to the profile's ContainerEnv. |  | Optional: \{\} |
+| `env` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | Env specifies environment variables for the model download Jobs of this profile's caches, not for the inference container. The AIMService spec.caching.env and the model source env win over it, and it wins over the runtime config spec.caching.env. |  | Optional: \{\} |
 
 
 #### AIMProfileList
@@ -386,6 +514,23 @@ AIMProfileList contains a list of AIMProfile.
 | `kind` _string_ | `AIMProfileList` | | |
 | `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
 | `items` _[AIMProfile](#aimprofile) array_ |  |  |  |
+
+
+#### AIMProfileMatchingNodes
+
+
+
+AIMProfileMatchingNodes counts the nodes matching a GPU profile by how they present their GPUs.
+
+
+
+_Appears in:_
+- [AIMProfileStatus](#aimprofilestatus)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `devicePlugin` _integer_ | DevicePlugin is the number of matching nodes that advertise their GPUs as device-plugin resources, such as amd.com/gpu. |  |  |
+| `dra` _integer_ | DRA is the number of matching nodes whose GPUs are published by the AMD GPU DRA driver in gpu.amd.com ResourceSlices. |  |  |
 
 
 #### AIMProfileSet
@@ -462,7 +607,9 @@ _Appears in:_
 | `acceleratorCount` _integer_ | AcceleratorCount is the number of accelerator units required. For AcceleratorType=gpu, this is the device count (e.g., 1, 2, 4, 8 for tensor-parallel sizes). For AcceleratorType=cpu, this is the number of CPU cores (e.g., 128 for EPYC_ZEN5, 192 for EPYC_9965). Combined with cluster-level configuration to compute default resource requests in status.resources. For AcceleratorType=gpu, the per-unit interpretation depends on AcceleratorPartitioningMode: under "unpartitioned" (default) one unit is one whole GPU; under "partitioned" or a specific scheme one unit is one partition slice (e.g. CPX-NPS4 = 1/8 of a GPU). Host CPU and memory defaults are scaled by the recognized compute partition density (SPX=1, DPX=2, QPX=4, CPX=8). Geometry-agnostic "partitioned" and unknown schemes require explicit host resources because a safe scale cannot be inferred. |  | Minimum: 0 <br />Optional: \{\} |
 | `acceleratorPartitioningMode` _string_ | AcceleratorPartitioningMode declares the GPU partition state the profile requires. Free-form string with reserved values:<br />""              - omitted; CRD-defaulted to "unpartitioned".<br />"unpartitioned" - hardware-default partition state. Matches unpartitioned MI300X (canonical SPX-NPS1) AND non-partitionable hardware (Radeon, etc.) — any node whose detector stamped aim-accelerator.partitioning-scheme.default.<br />"partitioned"   - any actively partitioned mode. Excludes both unpartitioned partitionable hardware and non-partitionable hardware.<br />"<C>-<M>"       - specific compute+memory scheme, e.g. "CPX-NPS4". Matches only nodes carrying that exact scheme label; does not match non-partitionable hardware.<br />Other values (e.g. "CPX" alone, or typos) are accepted but fail-safe to zero matching nodes under this iteration's label schema — compute-only / memory-only matching is not supported here. AIM Engine does NOT validate against AMD's hardware compatibility matrix; invalid combinations simply report MatchingNodes == 0. Resolves to a single Exists or DoesNotExist node-affinity term on the aim-accelerator.partitioning-scheme.* labels published by the AcceleratorDetector, AND-ed with the acceleratorModel term. | unpartitioned | MaxLength: 63 <br />Pattern: `^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$` <br />Optional: \{\} |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcerequirements-v1-core)_ | Resources is an optional override for K8s resource requests/limits. When set, merged on top of the defaults that AIM Engine computes from AcceleratorType, AcceleratorCount, and cluster-level configuration. Generated values account for an explicit opposite-side value so partial overrides cannot produce a request above its limit. The resolved result is written to status.resources. |  | Optional: \{\} |
+| `minHostMemory` _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api)_ | MinHostMemory is the minimum host RAM per replica, excluding /dev/shm, e.g. 256Gi. It raises the memory request and limit AIM Engine generates. Explicit memory in spec.resources or AIMService spec.resources wins. Image discovery populates it from the source profile's metadata.min_host_memory_gi. It is set when a model needs more host memory than its accelerator count suggests, for example because it offloads weights to host memory. The generated limit adds the /dev/shm size, because /dev/shm usage counts against the container memory limit. |  | Optional: \{\} |
 | `image` _string_ | Image is the deployment container image. Required. For purpose-built profiles: the full AIM image. For custom weight profiles: the base image (e.g., aim-base:0.8.5). |  | MinLength: 1 |
+| `baseImageRef` _string_ | BaseImageRef is the clean AIM runtime image to use when a derivation or service overlay replaces this deployable profile's modelSources. Image discovery populates it from AIM_BASE_IMAGE_REF. User-authored profiles should set it explicitly when they are intended to seed weight-replacing copies. The copy deploys this image from the RuntimeConfig's baseImageRegistry, or from the source image's registry and org when that is unset. Its tag is kept exactly, except that a -rcN, -prN-rcN, or -preview tag of the MAJOR.MINOR aim-base scheme becomes its MAJOR.MINOR rolling tag. Base profiles may omit this field because their Image already names the runtime. Deployable profiles may also omit it when they will never seed a weight-replacing copy. |  | MinLength: 1 <br />Optional: \{\} |
 | `modelSources` _[AIMModelSource](#aimmodelsource) array_ | ModelSources specifies model artifact sources for this profile. Populated during discovery or set by user. |  | Optional: \{\} |
 | `containerEnv` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | ContainerEnv specifies container-level env vars for the AIM runtime process (K8s pod spec). |  | Optional: \{\} |
 | `imagePullSecrets` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core) array_ | ImagePullSecrets lists secrets for pulling container images. |  | Optional: \{\} |
@@ -504,7 +651,9 @@ _Appears in:_
 | `acceleratorCount` _integer_ | AcceleratorCount is the number of accelerator units required. For AcceleratorType=gpu, this is the device count (e.g., 1, 2, 4, 8 for tensor-parallel sizes). For AcceleratorType=cpu, this is the number of CPU cores (e.g., 128 for EPYC_ZEN5, 192 for EPYC_9965). Combined with cluster-level configuration to compute default resource requests in status.resources. For AcceleratorType=gpu, the per-unit interpretation depends on AcceleratorPartitioningMode: under "unpartitioned" (default) one unit is one whole GPU; under "partitioned" or a specific scheme one unit is one partition slice (e.g. CPX-NPS4 = 1/8 of a GPU). Host CPU and memory defaults are scaled by the recognized compute partition density (SPX=1, DPX=2, QPX=4, CPX=8). Geometry-agnostic "partitioned" and unknown schemes require explicit host resources because a safe scale cannot be inferred. |  | Minimum: 0 <br />Optional: \{\} |
 | `acceleratorPartitioningMode` _string_ | AcceleratorPartitioningMode declares the GPU partition state the profile requires. Free-form string with reserved values:<br />""              - omitted; CRD-defaulted to "unpartitioned".<br />"unpartitioned" - hardware-default partition state. Matches unpartitioned MI300X (canonical SPX-NPS1) AND non-partitionable hardware (Radeon, etc.) — any node whose detector stamped aim-accelerator.partitioning-scheme.default.<br />"partitioned"   - any actively partitioned mode. Excludes both unpartitioned partitionable hardware and non-partitionable hardware.<br />"<C>-<M>"       - specific compute+memory scheme, e.g. "CPX-NPS4". Matches only nodes carrying that exact scheme label; does not match non-partitionable hardware.<br />Other values (e.g. "CPX" alone, or typos) are accepted but fail-safe to zero matching nodes under this iteration's label schema — compute-only / memory-only matching is not supported here. AIM Engine does NOT validate against AMD's hardware compatibility matrix; invalid combinations simply report MatchingNodes == 0. Resolves to a single Exists or DoesNotExist node-affinity term on the aim-accelerator.partitioning-scheme.* labels published by the AcceleratorDetector, AND-ed with the acceleratorModel term. | unpartitioned | MaxLength: 63 <br />Pattern: `^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$` <br />Optional: \{\} |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcerequirements-v1-core)_ | Resources is an optional override for K8s resource requests/limits. When set, merged on top of the defaults that AIM Engine computes from AcceleratorType, AcceleratorCount, and cluster-level configuration. Generated values account for an explicit opposite-side value so partial overrides cannot produce a request above its limit. The resolved result is written to status.resources. |  | Optional: \{\} |
+| `minHostMemory` _[Quantity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#quantity-resource-api)_ | MinHostMemory is the minimum host RAM per replica, excluding /dev/shm, e.g. 256Gi. It raises the memory request and limit AIM Engine generates. Explicit memory in spec.resources or AIMService spec.resources wins. Image discovery populates it from the source profile's metadata.min_host_memory_gi. It is set when a model needs more host memory than its accelerator count suggests, for example because it offloads weights to host memory. The generated limit adds the /dev/shm size, because /dev/shm usage counts against the container memory limit. |  | Optional: \{\} |
 | `image` _string_ | Image is the deployment container image. Required. For purpose-built profiles: the full AIM image. For custom weight profiles: the base image (e.g., aim-base:0.8.5). |  | MinLength: 1 |
+| `baseImageRef` _string_ | BaseImageRef is the clean AIM runtime image to use when a derivation or service overlay replaces this deployable profile's modelSources. Image discovery populates it from AIM_BASE_IMAGE_REF. User-authored profiles should set it explicitly when they are intended to seed weight-replacing copies. The copy deploys this image from the RuntimeConfig's baseImageRegistry, or from the source image's registry and org when that is unset. Its tag is kept exactly, except that a -rcN, -prN-rcN, or -preview tag of the MAJOR.MINOR aim-base scheme becomes its MAJOR.MINOR rolling tag. Base profiles may omit this field because their Image already names the runtime. Deployable profiles may also omit it when they will never seed a weight-replacing copy. |  | MinLength: 1 <br />Optional: \{\} |
 | `modelSources` _[AIMModelSource](#aimmodelsource) array_ | ModelSources specifies model artifact sources for this profile. Populated during discovery or set by user. |  | Optional: \{\} |
 | `containerEnv` _[EnvVar](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#envvar-v1-core) array_ | ContainerEnv specifies container-level env vars for the AIM runtime process (K8s pod spec). |  | Optional: \{\} |
 | `imagePullSecrets` _[LocalObjectReference](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#localobjectreference-v1-core) array_ | ImagePullSecrets lists secrets for pulling container images. |  | Optional: \{\} |
@@ -532,8 +681,9 @@ _Appears in:_
 | `sourceModel` _[ProfileSourceModel](#profilesourcemodel)_ | SourceModel identifies the producing AIM(Cluster)Model for profiles owned by AIMModel reconcilers. Empty for user-authored profiles. |  | Optional: \{\} |
 | `origin` _[ProfileOrigin](#profileorigin)_ | Origin classifies how this profile was produced:<br />- discovered: emitted by image discovery (AIMModel.spec.image).<br />- derived: emitted by an AIMProfileSet or AIMModel.spec.profiles.derivedFrom.<br />- generated: emitted from AIMModel.spec.modelId and a RuntimeConfig fallback.<br />- user-authored: created independently by a user.<br />Backfilled by the AIMProfile reconciler when not stamped at creation time; user-authored profiles default to `user-authored`. |  | Enum: [discovered derived generated user-authored] <br />Optional: \{\} |
 | `version` _string_ | Version is extracted from the spec.image tag during reconciliation (e.g., "0.8.5"). |  | Optional: \{\} |
-| `baseImage` _string_ | BaseImage is the AIM_BASE_IMAGE_REF the inspector extracted from the source image when this profile was materialised by AIMModel discovery. Used by derivation flows (AIMService overlays, AIMProfileSet) to rebase the deployment image onto the source's base when overriding model sources, so private mirrors stay self-contained. Empty for user-authored profiles. |  | Optional: \{\} |
-| `matchingNodes` _integer_ | MatchingNodes is the count of cluster nodes matching both the accelerator model label and status.resources requests. Zero means NotAvailable. |  | Optional: \{\} |
+| `baseImage` _string_ | BaseImage is the canonical runtime lineage: spec.baseImageRef when set, otherwise the AIM_BASE_IMAGE_REF that AIMModel discovery extracted from the source image, as recorded. Derivations that replace model sources deploy it as described on spec.baseImageRef. Empty when neither is known; weight-replacing derivations from deployable profiles then defer rather than guessing a runtime image. |  | Optional: \{\} |
+| `matchingNodes` _integer_ | MatchingNodes is the count of cluster nodes that can serve the profile: nodes matching the accelerator labels and status.resources requests, and nodes whose AMD GPU DRA devices match the profile. Zero means NotAvailable. See matchingNodesByAllocation for the split. |  | Optional: \{\} |
+| `matchingNodesByAllocation` _[AIMProfileMatchingNodes](#aimprofilematchingnodes)_ | MatchingNodesByAllocation counts the nodes matching a GPU profile by how they present their GPUs: as device-plugin resources, or through the AMD GPU DRA driver. Unset for profiles without a GPU requirement. |  | Optional: \{\} |
 | `hardwareSummary` _string_ | HardwareSummary is a human-readable string describing the hardware requirements. Format: "\{count\} x \{model\}" for GPU (e.g., "1 x MI300X") or "CPU" for CPU-only. |  | Optional: \{\} |
 | `resources` _[ResourceRequirements](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#resourcerequirements-v1-core)_ | Resources contains the definitive K8s resource requests/limits used for deployment. Computed by AIM Engine from AcceleratorType, AcceleratorCount, and cluster-level configuration, then merged with any spec.resources override. |  | Optional: \{\} |
 | `resolvedNodeAffinity` _[NodeAffinity](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#nodeaffinity-v1-core)_ | ResolvedNodeAffinity contains the computed node affinity rules derived from spec.acceleratorModel. Used by AIMService when building InferenceService pods. |  | Optional: \{\} |
@@ -542,6 +692,44 @@ _Appears in:_
 | `conditions` _[Condition](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#condition-v1-meta) array_ | Conditions represent the latest observations of profile state. |  |  |
 
 
+
+
+#### AIMRuntimeConfig
+
+
+
+AIMRuntimeConfig is the Schema for namespace-scoped AIM runtime configurations.
+
+
+
+_Appears in:_
+- [AIMRuntimeConfigList](#aimruntimeconfiglist)
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `aim.eai.amd.com/v1alpha2` | | |
+| `kind` _string_ | `AIMRuntimeConfig` | | |
+| `metadata` _[ObjectMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#objectmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `spec` _[AIMRuntimeConfigSpec](#aimruntimeconfigspec)_ |  |  |  |
+| `status` _[AIMRuntimeConfigStatus](#aimruntimeconfigstatus)_ |  |  |  |
+
+
+#### AIMRuntimeConfigList
+
+
+
+AIMRuntimeConfigList contains a list of AIMRuntimeConfig.
+
+
+
+
+
+| Field | Description | Default | Validation |
+| --- | --- | --- | --- |
+| `apiVersion` _string_ | `aim.eai.amd.com/v1alpha2` | | |
+| `kind` _string_ | `AIMRuntimeConfigList` | | |
+| `metadata` _[ListMeta](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#listmeta-v1-meta)_ | Refer to Kubernetes API documentation for fields of `metadata`. |  |  |
+| `items` _[AIMRuntimeConfig](#aimruntimeconfig) array_ |  |  |  |
 
 
 #### AIMService

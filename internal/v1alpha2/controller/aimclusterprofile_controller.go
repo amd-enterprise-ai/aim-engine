@@ -26,6 +26,7 @@ import (
 	"context"
 
 	kservev1alpha1 "github.com/kserve/kserve/pkg/apis/serving/v1alpha1"
+	kservev1alpha2 "github.com/kserve/kserve/pkg/apis/serving/v1alpha2"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/kubernetes"
@@ -42,6 +43,7 @@ import (
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/aimmodel"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/aimprofile"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/aimprofileset"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/serving"
 )
 
 const (
@@ -57,6 +59,14 @@ type AIMClusterProfileReconciler struct {
 
 	// ProjectionMode governs eager ClusterServingRuntime projection.
 	ProjectionMode aimv1alpha2.RuntimeProjectionMode
+
+	// LLMInferenceService enables LLMInferenceServiceConfig projection into the
+	// KServe namespace.
+	LLMInferenceService serving.LLMInferenceServiceSupport
+
+	// DRAAPIServed reports whether the cluster serves resource.k8s.io/v1,
+	// detected once at startup. The DRA watches and lists run only when it does.
+	DRAAPIServed bool
 
 	reconciler controllerutils.DomainReconciler[
 		*aimv1alpha2.AIMClusterProfile,
@@ -76,7 +86,9 @@ type AIMClusterProfileReconciler struct {
 // +kubebuilder:rbac:groups=aim.eai.amd.com,resources=aimclusterprofiles/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=aim.eai.amd.com,resources=aimclusterprofiles/finalizers,verbs=update
 // +kubebuilder:rbac:groups=serving.kserve.io,resources=clusterservingruntimes,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=serving.kserve.io,resources=llminferenceserviceconfigs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups=resource.k8s.io,resources=resourceslices;deviceclasses,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=events,verbs=create;patch
 
 func (r *AIMClusterProfileReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -101,9 +113,11 @@ func (r *AIMClusterProfileReconciler) SetupWithManager(mgr ctrl.Manager) error {
 	ctx := context.Background()
 
 	r.reconciler = &aimprofile.ClusterProfileReconciler{
-		Client:         mgr.GetClient(),
-		Scheme:         r.Scheme,
-		ProjectionMode: r.ProjectionMode,
+		DRAAPIServed:        r.DRAAPIServed,
+		Client:              mgr.GetClient(),
+		Scheme:              r.Scheme,
+		ProjectionMode:      r.ProjectionMode,
+		LLMInferenceService: r.LLMInferenceService,
 	}
 
 	r.pipeline = controllerutils.Pipeline[
@@ -120,7 +134,7 @@ func (r *AIMClusterProfileReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Scheme:         r.Scheme,
 		Clientset:      r.Clientset,
 	}
-	r.Recorder = mgr.GetEventRecorderFor(r.pipeline.GetFullName())
+	r.Recorder = mgr.GetEventRecorderFor(r.pipeline.GetFullName()) //nolint:staticcheck // SA1019: migrating to events.k8s.io/v1 (GetEventRecorder) requires RBAC and call-site changes.
 	r.pipeline.Recorder = r.Recorder
 
 	// Index AIMClusterProfile by aimId and ownership annotations for efficient lookups.
@@ -197,7 +211,7 @@ func (r *AIMClusterProfileReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		return requests
 	})
 
-	return ctrl.NewControllerManagedBy(mgr).
+	b := ctrl.NewControllerManagedBy(mgr).
 		For(&aimv1alpha2.AIMClusterProfile{}).
 		// Re-elect the model-slug owner when a same-model candidate changes or
 		// disappears. This same-kind secondary watch fans the event out to peers.
@@ -205,7 +219,11 @@ func (r *AIMClusterProfileReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		// Own the projected ClusterServingRuntime so drift (hand-edits) and
 		// node-inventory changes (via the Node watch) self-heal through reconcile.
 		Owns(&kservev1alpha1.ClusterServingRuntime{}).
-		Watches(&corev1.Node{}, nodeHandler, builder.WithPredicates(utils.NodeGPUChangePredicate())).
-		Named(clusterProfileControllerName).
-		Complete(r)
+		Watches(&corev1.Node{}, nodeHandler, builder.WithPredicates(utils.NodeGPUChangePredicate()))
+	// The kind can only be watched when its CRD is installed.
+	if r.LLMInferenceService.Enabled {
+		b = b.Owns(&kservev1alpha2.LLMInferenceServiceConfig{})
+	}
+	b = utils.WatchAMDGPUDRAInventory(b, r.DRAAPIServed, nodeHandler)
+	return b.Named(clusterProfileControllerName).Complete(r)
 }
