@@ -402,7 +402,7 @@ func buildDesiredNamespaceProfiles(
 			aimprofile.AnnotationSourceGroup: source.SourceGroup,
 			aimprofile.AnnotationBaseImage:   derivedBaseImage,
 		}, aimprofile.ProfileSourceCopy)
-		profile.Annotations = profileyaml.Mark(profile.Annotations, source.YAMLContract)
+		profile.Annotations = profileyaml.Mark(profile.Annotations, source.YAMLContract.ForCopy(&copiedSpec))
 		if set.Spec.OutputPolicy != nil && set.Spec.OutputPolicy.Copyable {
 			profile.Annotations = aimprofile.MarkProfileCopyable(profile.Annotations, true)
 		}
@@ -459,7 +459,7 @@ func buildDesiredClusterProfiles(
 			aimprofile.AnnotationSourceGroup: source.SourceGroup,
 			aimprofile.AnnotationBaseImage:   derivedBaseImage,
 		}, aimprofile.ProfileSourceCopy)
-		profile.Annotations = profileyaml.Mark(profile.Annotations, source.YAMLContract)
+		profile.Annotations = profileyaml.Mark(profile.Annotations, source.YAMLContract.ForCopy(&copiedSpec))
 		if set.Spec.OutputPolicy != nil && set.Spec.OutputPolicy.Copyable {
 			profile.Annotations = aimprofile.MarkProfileCopyable(profile.Annotations, true)
 		}

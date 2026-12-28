@@ -155,6 +155,72 @@ func TestCanonicalContractIncludesPopulatedOptionalFields(t *testing.T) {
 	}
 }
 
+func TestForCopyAddsFeaturesTheSourceLacked(t *testing.T) {
+	source, err := Inspect([]byte(`metadata:
+  engine: vllm
+  gpu: MI300X
+  gpu_count: 1
+  manual_selection_only: false
+  metric: latency
+  precision: fp16
+  type: optimized
+  capabilities:
+    reasoning: true
+`))
+	if err != nil {
+		t.Fatalf("Inspect: %v", err)
+	}
+
+	copied := source.ForCopy(&aimv1alpha2.AIMProfileSpecCommon{Features: []string{"adapters"}})
+	if !copied.HasMetadataField("features") {
+		t.Fatalf("copy with features must render them: %s", copied.Encode())
+	}
+	for _, field := range []string{"gpu", "gpu_count", "manual_selection_only"} {
+		if !copied.HasMetadataField(field) {
+			t.Errorf("copy dropped source field %q: %s", field, copied.Encode())
+		}
+	}
+	if _, ok := copied.Extensions().Metadata["capabilities"]; !ok {
+		t.Errorf("copy dropped source extensions: %s", copied.Encode())
+	}
+	if source.HasMetadataField("features") {
+		t.Fatal("ForCopy modified the source contract")
+	}
+
+	for name, spec := range map[string]*aimv1alpha2.AIMProfileSpecCommon{
+		"nil spec":         nil,
+		"no features":      {},
+		"empty features":   {Features: []string{}},
+		"unrelated change": {AcceleratorModel: "MI325X"},
+	} {
+		if got := source.ForCopy(spec).Encode(); got != source.Encode() {
+			t.Errorf("%s: copy contract changed:\n got %s\nwant %s", name, got, source.Encode())
+		}
+	}
+}
+
+func TestForCopyPromotesOpaqueFeatures(t *testing.T) {
+	source, err := Parse(`{
+			"codec": "aim-profile/v1",
+			"metadataFields": ["engine", "metric", "precision", "type"],
+			"extensions": {"metadata": {"features": ["source-value"]}}
+	}`)
+	if err != nil {
+		t.Fatalf("Parse: %v", err)
+	}
+
+	copied := source.ForCopy(&aimv1alpha2.AIMProfileSpecCommon{Features: []string{"adapters"}})
+	if err := copied.Validate(); err != nil {
+		t.Fatalf("copy contract is invalid: %v", err)
+	}
+	if !copied.HasMetadataField("features") {
+		t.Fatalf("copy must model features: %s", copied.Encode())
+	}
+	if _, ok := copied.Extensions().Metadata["features"]; ok {
+		t.Fatalf("opaque source features must not survive next to the modeled field: %s", copied.Encode())
+	}
+}
+
 func TestParseKeepsPreviouslyOpaqueFieldAuthoritative(t *testing.T) {
 	contract, err := Parse(`{
 			"codec": "aim-profile/v1",
