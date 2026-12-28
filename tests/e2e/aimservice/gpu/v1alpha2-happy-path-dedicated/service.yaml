@@ -6,6 +6,12 @@ spec:
   runtimeConfigName: gpu-happy-path-dedicated
   model:
     image: amdenterpriseai/aim-qwen-qwen3-32b:0.8.5
+  profile:
+    selector:
+      # On some GPU models, such as MI325X, every profile of this image is
+      # unoptimized, and AIMService selection otherwise requires at least
+      # optimized.
+      minimumType: any
   replicas: 1
   caching:
     mode: Dedicated
