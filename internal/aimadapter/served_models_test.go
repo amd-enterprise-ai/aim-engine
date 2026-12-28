@@ -118,7 +118,14 @@ func podServedBy(t *testing.T, server *httptest.Server) *corev1.Pod {
 	if err != nil {
 		t.Fatalf("parse server URL: %v", err)
 	}
-	host, portText, err := net.SplitHostPort(serverURL.Host)
+	return podListeningOn(t, serverURL.Host)
+}
+
+// podListeningOn returns a ready pod whose inference container declares the
+// port of address as its http port.
+func podListeningOn(t *testing.T, address string) *corev1.Pod {
+	t.Helper()
+	host, portText, err := net.SplitHostPort(address)
 	if err != nil {
 		t.Fatalf("split server address: %v", err)
 	}
@@ -413,6 +420,44 @@ func TestFetchServedModelsIsIncompleteWhenAnyReplicaFails(t *testing.T) {
 	}
 	if !got.ObservedAt.IsZero() {
 		t.Fatal("partial observation must not carry ObservedAt")
+	}
+}
+
+// resettingListener reads each request and then resets the connection, so the
+// client's error carries its own address with a new ephemeral port each time.
+func resettingListener(t *testing.T) net.Listener {
+	t.Helper()
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	t.Cleanup(func() { _ = listener.Close() })
+	go func() {
+		for {
+			conn, err := listener.Accept()
+			if err != nil {
+				return
+			}
+			_, _ = conn.Read(make([]byte, 4096))
+			_ = conn.(*net.TCPConn).SetLinger(0)
+			_ = conn.Close()
+		}
+	}()
+	return listener
+}
+
+func TestFetchServedModelsReportsAConnectionResetTheSameWayEachTime(t *testing.T) {
+	pods := &corev1.PodList{Items: []corev1.Pod{*podListeningOn(t, resettingListener(t).Addr().String())}}
+	lister := newHTTPServedModelLister(noProxy)
+
+	first := FetchServedModels(context.Background(), lister, pods)
+	second := FetchServedModels(context.Background(), lister, pods)
+
+	if len(first.Failures) != 1 || !strings.Contains(first.Failures[0], "connection reset by peer") {
+		t.Fatalf("failures = %v, want one connection reset", first.Failures)
+	}
+	if !reflect.DeepEqual(first.Failures, second.Failures) {
+		t.Fatalf("identical failing polls report different failures:\n%v\n%v", first.Failures, second.Failures)
 	}
 }
 

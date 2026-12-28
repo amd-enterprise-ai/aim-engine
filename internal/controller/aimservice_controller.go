@@ -44,6 +44,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -65,6 +66,11 @@ import (
 
 const (
 	serviceName = "service"
+
+	// serviceMaxConcurrentReconciles lets other AIMServices reconcile while one
+	// waits out its served-model check, which can take about a second on every
+	// poll when the service's replicas drop packets.
+	serviceMaxConcurrentReconciles = 4
 
 	// finalizerCacheCleanup guards the AIMService against deletion until any
 	// non-Ready AIMProfileCaches it created and their non-Ready shared
@@ -329,6 +335,7 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			&gatewayapiv1.Gateway{},
 			handler.EnqueueRequestsFromMapFunc(r.findServicesForGateway),
 		).
+		WithOptions(controller.Options{MaxConcurrentReconciles: serviceMaxConcurrentReconciles}).
 		Named(serviceName).
 		Complete(r)
 }

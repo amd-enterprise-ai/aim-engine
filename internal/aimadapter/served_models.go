@@ -56,7 +56,7 @@ const (
 
 	// One replica's request is bounded by the dial and request timeouts, and
 	// a whole observation by servedModelsFetchTimeout, so replicas that drop
-	// packets hold the AIMService reconcile worker for about a second.
+	// packets hold an AIMService reconcile worker for about a second.
 	servedModelsDialTimeout    = 500 * time.Millisecond
 	servedModelsRequestTimeout = time.Second
 	servedModelsFetchTimeout   = time.Second
@@ -242,7 +242,7 @@ func FetchServedModels(ctx context.Context, lister ServedModelLister, pods *core
 		if result.err != nil {
 			observation.FailedReplicas++
 			if len(observation.Failures) < servedModelsFailureSamples {
-				observation.Failures = append(observation.Failures, replicas[i].Name+": "+result.err.Error())
+				observation.Failures = append(observation.Failures, replicas[i].Name+": "+failureText(result.err))
 			}
 			continue
 		}
@@ -253,6 +253,21 @@ func FetchServedModels(ctx context.Context, lister ServedModelLister, pods *core
 		observation.ObservedAt = metav1.Now()
 	}
 	return observation
+}
+
+// failureText returns err's message without the local address of a failed
+// connection. That address carries a new ephemeral port on every request, so
+// it would change the ReplicasUnreachable message, and rewrite status, on
+// every poll of the same failure.
+func failureText(err error) string {
+	text := err.Error()
+	var opErr *net.OpError
+	if errors.As(err, &opErr) && opErr.Source != nil {
+		withoutSource := *opErr
+		withoutSource.Source = nil
+		text = strings.Replace(text, opErr.Error(), withoutSource.Error(), 1)
+	}
+	return text
 }
 
 type replicaModels struct {
