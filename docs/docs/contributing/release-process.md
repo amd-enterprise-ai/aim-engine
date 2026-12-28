@@ -125,9 +125,11 @@ with it for the whole cycle, and the next release ships it unchanged.
 ### Refresh after each release
 
 The `refresh-downloader-lock` workflow runs `make downloader-lock-upgrade` on
-`main` and opens a draft pull request from `chore/downloader-lock-after-vX.Y.Z`
-whose description lists every version change. It runs when `publish-release`
-succeeds, every day, and from **Run workflow**:
+`main` and opens a pull request from `chore/downloader-lock-after-vX.Y.Z`
+whose description lists every version change. Its checks run as on any other
+pull request, including the live Hugging Face tests. Once it's merged,
+`publish-main` builds the downloader with it. The workflow runs when
+`publish-release` succeeds, every day, and from **Run workflow**:
 
 - Each run refreshes after the newest published release. Release candidates
   never get a published GitHub release, so they never start a refresh.
@@ -136,17 +138,20 @@ succeeds, every day, and from **Run workflow**:
   purpose stays closed.
 - If no version moved, or the cooldown would lower a pin, the run opens
   nothing and says why in its log. The daily run tries again.
-- The workflow opens the pull request with its `GITHUB_TOKEN`, which starts no
-  workflows until it's marked ready for review (see
-  [Continuous Integration](testing.md#continuous-integration)). Click
-  **Ready for review** to run the checks, including the live Hugging Face
-  tests. Once it's merged, `publish-main` builds the downloader with it.
 
-Opening pull requests with `GITHUB_TOKEN` needs the repository's Actions
-setting **Allow GitHub Actions to create and approve pull requests**
-(Settings → Actions → General → Workflow permissions), which an organization
-admin may have to allow first. Without it, the run fails when it opens the
-pull request; re-run the job once the setting is on.
+The workflow has two jobs. `resolve` runs `uv`, which downloads packages from
+PyPI, so it has read-only access and no secrets, and passes the new lock on as
+an artifact. `propose` commits that lock and opens the pull request, and runs
+only `git` and `gh`. It uses a token of a GitHub App: a pull request opened
+with the workflow's `GITHUB_TOKEN` starts no workflows, so its checks would
+never run.
+
+The App is owned by the organization and installed only on this repository.
+It needs the repository permissions Contents and Pull requests, both read and
+write, and no webhook. Store its App ID in the repository variable
+`PR_APP_ID` and a private key in the repository secret `PR_APP_PRIVATE_KEY`.
+Until both are set, `propose` fails with an error that names them; re-run the
+job once they are.
 
 A patch release cut from `main` after the refresh is merged ships the
 refreshed lock with less than a cycle on `main`. While a patch release is
@@ -216,6 +221,8 @@ yanked version, exclude it in `requirements.in` (`name!=1.2.3`, or change its
 
 The lock targets use the system CA store (`uv pip compile --system-certs`), so
 they also work behind a TLS-intercepting proxy whose CA is installed there.
+They resolve from wheels only (`--no-build`), so resolving never runs a
+package's build code.
 
 ## Third-Party Licenses
 

@@ -1,6 +1,6 @@
 name: refresh-downloader-lock
 
-# After each final release, opens a draft pull request that moves the artifact
+# After each final release, opens a pull request that moves the artifact
 # downloader's Python lock to the newest versions requirements.in allows, so
 # main builds and tests them for a whole cycle before the next release ships
 # them. See "Artifact Downloader Lock" in docs/docs/contributing/release-process.md.
@@ -29,16 +29,23 @@ env:
   LOCK: images/artifact-downloader/requirements.txt
 
 jobs:
-  refresh:
-    # Only the reviewed workflow on main may push branches.
+  # Resolving runs uv, which downloads packages from PyPI, so this job holds no
+  # write token and no secret. It hands the new lock to propose as an artifact.
+  resolve:
+    # Only the reviewed workflow on main may propose a lock.
     if: >-
       github.repository == 'amd-enterprise-ai/aim-engine' && github.ref == 'refs/heads/main' &&
       (github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
-      contents: write
-      pull-requests: write
+      contents: read
+      pull-requests: read
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      branch: ${{ steps.release.outputs.branch }}
+      base: ${{ steps.refresh.outputs.base }}
+      changed: ${{ steps.refresh.outputs.changed }}
 
     steps:
       - name: Find the release to refresh after
@@ -71,6 +78,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: main
+          persist-credentials: false
 
       - name: Set up uv
         if: steps.release.outputs.branch != ''
@@ -81,18 +89,76 @@ jobs:
       - name: Refresh the lock
         id: refresh
         if: steps.release.outputs.branch != ''
-        run: hack/refresh-downloader-lock.sh "${RUNNER_TEMP}/changes.md"
+        run: |
+          echo "base=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          mkdir -p "${RUNNER_TEMP}/proposal"
+          hack/refresh-downloader-lock.sh "${RUNNER_TEMP}/proposal/changes.md"
+          cp "${LOCK}" "${RUNNER_TEMP}/proposal/requirements.txt"
 
-      - name: Open the draft pull request
+      - name: Upload the proposed lock
         if: steps.refresh.outputs.changed == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: downloader-lock
+          path: ${{ runner.temp }}/proposal/
+          if-no-files-found: error
+          retention-days: 1
+
+  # Holds the GitHub App's write token, so it runs only git and gh, and nothing
+  # from the checkout or from PyPI. Unlike GITHUB_TOKEN, an App token opens a
+  # pull request that starts the pull request workflows.
+  propose:
+    needs: resolve
+    if: needs.resolve.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+
+    steps:
+      - name: Check the GitHub App is configured
         env:
-          GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ steps.release.outputs.version }}
-          BRANCH: ${{ steps.release.outputs.branch }}
+          APP_ID: ${{ vars.PR_APP_ID }}
+          HAS_PRIVATE_KEY: ${{ secrets.PR_APP_PRIVATE_KEY != '' }}
+        run: |
+          if [[ -z "${APP_ID}" || "${HAS_PRIVATE_KEY}" != "true" ]]; then
+            echo "::error::Set the PR_APP_ID variable and the PR_APP_PRIVATE_KEY secret for the GitHub App that opens this pull request, then re-run this job. See \"Artifact Downloader Lock\" in docs/docs/contributing/release-process.md."
+            exit 1
+          fi
+
+      - name: Create a token for the GitHub App
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ vars.PR_APP_ID }}
+          private-key: ${{ secrets.PR_APP_PRIVATE_KEY }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      - name: Checkout the commit the lock was resolved on
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.base }}
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Download the proposed lock
+        uses: actions/download-artifact@v4
+        with:
+          name: downloader-lock
+          path: ${{ runner.temp }}/proposal
+
+      - name: Open the pull request
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          APP_SLUG: ${{ steps.app.outputs.app-slug }}
+          VERSION: ${{ needs.resolve.outputs.version }}
+          BRANCH: ${{ needs.resolve.outputs.branch }}
         run: |
           title="Refresh the artifact downloader's Python lock after ${VERSION}"
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
+          bot="${APP_SLUG}[bot]"
+          git config user.name "${bot}"
+          git config user.email "$(gh api "users/${bot}" --jq .id)+${bot}@users.noreply.github.com"
+          cp "${RUNNER_TEMP}/proposal/requirements.txt" "${LOCK}"
           git switch -c "${BRANCH}"
           git commit --quiet -m "${title}" -m "Opened by the refresh-downloader-lock workflow." -- "${LOCK}"
           # No pull request uses the branch, so one left by a run that failed
@@ -102,14 +168,9 @@ jobs:
           {
             echo "Moves the artifact downloader's Python lock to the newest versions \`requirements.in\` allows, skipping files uploaded within \`DOWNLOADER_LOCK_COOLDOWN\` (see the \`Makefile\`), so \`main\` builds and tests them for the cycle after ${VERSION}:"
             echo
-            cat "${RUNNER_TEMP}/changes.md"
-            echo
-            echo "**Click \"Ready for review\" to run the checks.** This pull request was opened with the workflow's \`GITHUB_TOKEN\`, which starts no workflows until then."
+            cat "${RUNNER_TEMP}/proposal/changes.md"
             echo
             echo "If a patch release of ${VERSION} is expected, hold this pull request until the patch is tagged, or revert it before tagging the patch. See \"Artifact Downloader Lock\" in \`docs/docs/contributing/release-process.md\`."
           } > "${RUNNER_TEMP}/body.md"
 
-          if ! gh pr create --draft --base main --head "${BRANCH}" --title "${title}" --body-file "${RUNNER_TEMP}/body.md"; then
-            echo "::error::Opening the pull request failed. If GitHub Actions may not create pull requests, enable \"Allow GitHub Actions to create and approve pull requests\" in the repository's Actions settings, then re-run this job."
-            exit 1
-          fi
+          gh pr create --base main --head "${BRANCH}" --title "${title}" --body-file "${RUNNER_TEMP}/body.md"

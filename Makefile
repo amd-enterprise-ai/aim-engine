@@ -190,9 +190,10 @@ DOWNLOADER_PYTHON_VERSION = $(or \
 	$(shell sed -nE '/^FROM[[:space:]]+python:/{s/^FROM[[:space:]]+python:([0-9]+\.[0-9]+(\.[0-9]+)?)([-@][^[:space:]]*)?([[:space:]].*)?$$/\1/p;q;}' images/artifact-downloader/Dockerfile), \
 	$(error Cannot read the Python version from the "FROM python:X.Y" line of images/artifact-downloader/Dockerfile))
 # --system-certs trusts the system CA store, so the lock targets also work behind
-# a TLS-intercepting proxy whose CA is installed there.
+# a TLS-intercepting proxy whose CA is installed there. --no-build resolves from
+# wheels only, so resolving never runs a package's build code.
 DOWNLOADER_LOCK_FLAGS = --python-platform linux --python-version $(DOWNLOADER_PYTHON_VERSION) --generate-hashes \
-	--system-certs --custom-compile-command "make downloader-lock" --quiet
+	--no-build --system-certs --custom-compile-command "make downloader-lock" --quiet
 
 .PHONY: downloader-lock
 downloader-lock: ## Update the artifact-downloader Python lock (requirements.txt) after editing requirements.in, keeping other pins.
