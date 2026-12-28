@@ -533,7 +533,7 @@ func resourceClaimRefusal(
 			if event.InvolvedObject.UID != pod.UID || event.Reason != PodEventReasonFailedResourceClaimCreation {
 				continue
 			}
-			if latest == nil || eventTime(event).After(eventTime(latest)) {
+			if latest == nil || controllerutils.EventLastObservedTime(event).After(controllerutils.EventLastObservedTime(latest)) {
 				latest = event
 			}
 		}
@@ -570,20 +570,6 @@ func podReady(pod *corev1.Pod) bool {
 		}
 	}
 	return false
-}
-
-// eventTime is when an event last occurred.
-func eventTime(event *corev1.Event) time.Time {
-	switch {
-	case event.Series != nil:
-		return event.Series.LastObservedTime.Time
-	case !event.LastTimestamp.IsZero():
-		return event.LastTimestamp.Time
-	case !event.EventTime.IsZero():
-		return event.EventTime.Time
-	default:
-		return event.CreationTimestamp.Time
-	}
 }
 
 // withoutDeletedFailedPods drops the predictor pods that failed while being

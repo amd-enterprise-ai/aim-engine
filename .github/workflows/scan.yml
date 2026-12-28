@@ -3,8 +3,8 @@ name: Vulnerability scan
 # by the action at the start of this title, so keep it first.
 run-name: "${{ github.event.action || github.ref_name }}: ${{ github.event.pull_request.title || github.workflow }}"
 
-# Reports critical vulnerabilities only, and doesn't fail on them: the jobs fail
-# when a scan can't run. See docs/docs/contributing/testing.md#vulnerability-scans.
+# Reports critical vulnerabilities only. A job fails when its scan finds one or
+# can't run. See docs/docs/contributing/testing.md#vulnerability-scans.
 on:
   pull_request:
     # A pull request opened by GITHUB_TOKEN starts no workflows; marking it
@@ -33,6 +33,8 @@ permissions:
 # flip. See https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+  # Makes `make scan-deps` and `make scan-image` exit non-zero on a critical finding.
+  SCAN_FAIL_ON_CRITICAL: "1"
 
 jobs:
   dependencies:
@@ -60,14 +62,17 @@ jobs:
 
       - name: Scan go.mod and requirements files
         run: |
-          set -o pipefail
-          make scan-deps | tee scan-deps.txt
+          # The summary is written before the step fails, so a failed run still shows the findings.
+          status=0
+          make scan-deps SCAN_FAIL_ON_CRITICAL="${SCAN_FAIL_ON_CRITICAL}" > scan-deps.txt 2>&1 || status=$?
+          cat scan-deps.txt
           {
             echo '### Dependencies (OSV-Scanner, critical only)'
             echo '```'
             grep -v '^::' scan-deps.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "${status}"
 
   images:
     name: scan-image (${{ matrix.name }})
@@ -105,11 +110,15 @@ jobs:
 
       - name: Scan the image
         run: |
-          set -o pipefail
-          make scan-image SCAN_IMG="scan/${{ matrix.name }}:ci" | tee scan-image.txt
+          # The summary is written before the step fails, so a failed run still shows the findings.
+          status=0
+          make scan-image SCAN_IMG="scan/${{ matrix.name }}:ci" SCAN_FAIL_ON_CRITICAL="${SCAN_FAIL_ON_CRITICAL}" \
+            > scan-image.txt 2>&1 || status=$?
+          cat scan-image.txt
           {
             echo '### Image ${{ matrix.name }} (Trivy, critical only)'
             echo '```'
             cat scan-image.txt
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
+          exit "${status}"

@@ -10,3 +10,13 @@
 rocm-docs-core>=1.35,<2,!=1.39.0
 sphinx-autobuild>=2024.10
 linkify-it-py>=2.0,<3
+
+# Not used directly: the packages above pull these in without a lower bound
+# that excludes versions with critical advisories. Each floor is the first
+# fixed version.
+# GHSA-82r6-8w77-94w6 (TLS host name encoding), via sphinx-autobuild -> starlette, watchfiles.
+anyio>=4.14.2
+# GHSA-6q48-6c7w-9gw2 (compromised root CAs in the bundle), via requests.
+certifi>=2026.10.18
+# GHSA-vqfr-h8mv-ghfj (malformed chunked bodies), via sphinx-autobuild -> uvicorn.
+h11>=0.16.0
