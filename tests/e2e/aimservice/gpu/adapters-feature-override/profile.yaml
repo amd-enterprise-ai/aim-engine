@@ -19,7 +19,7 @@ spec:
   acceleratorModel: MI300X
   acceleratorType: gpu
   acceleratorCount: 1
-  image: amdenterpriseai/aim-base:0.13
+  image: amdenterpriseai/aim-base:2026.42.0@sha256:b66e0e9a84a0332d4e4e8325c709864b68fd886d17f82226b8f4c3344eb345ad
   modelSources:
     - modelId: Qwen/Qwen2.5-0.5B-Instruct
       sourceUri: hf://Qwen/Qwen2.5-0.5B-Instruct

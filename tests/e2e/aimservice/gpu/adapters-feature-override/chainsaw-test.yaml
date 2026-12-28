@@ -5,7 +5,12 @@
 # This reproduces the validated live setup with public Hugging Face artifacts:
 #   base model: Qwen/Qwen2.5-0.5B-Instruct (~1.0 GB)
 #   adapter:    closestfriend/brie-qwen2.5-0.5b (4.3 MB weights, rank 16)
-#   image:      amdenterpriseai/aim-base:0.13
+#   image:      amdenterpriseai/aim-base:2026.42.0
+#
+# The profile is hand-authored without a profile-yaml-contract annotation, so
+# AIM Engine writes the runtime profile in the strict accelerator_* format. Only
+# aim-base 2026.9 and later accept that format; older images require
+# metadata.manual_selection_only.
 #
 # The seed AIMProfile intentionally does NOT advertise features: [adapters].
 # The service explicitly sets profileOverrides.features: [adapters], which must:
@@ -277,8 +282,8 @@ spec:
         reconcile within 20 seconds of the last fetch reuses it. The script
         therefore waits past that reuse window, then annotates the AIMService so
         it reconciles and fetches the served models again. The predictor's
-        adapter watcher reloads an unloaded adapter by itself after about two
-        minutes on aim-base:0.13, so the assertion has to pass before then.
+        adapter watcher reloads an unloaded adapter by itself on a later
+        refresh, so the assertion has to pass soon after the unload.
       try:
         - script:
             timeout: 2m

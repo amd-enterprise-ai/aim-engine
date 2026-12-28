@@ -1,6 +1,6 @@
 # v1alpha2 AIMService that serves the Llama-2-7b profile with one LoRA adapter.
 # spec.adapters drives the per-service subtree + staging onto the base model's
-# adapter disk; imagePullSecrets lets the ISVC pull the silogenai base image.
+# adapter disk.
 apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMService
 metadata:
@@ -12,6 +12,4 @@ spec:
   adapters:
     - name: fingpt-lora
       kind: AIMArtifact
-  imagePullSecrets:
-    - name: dockerio-silogen
   replicas: 1

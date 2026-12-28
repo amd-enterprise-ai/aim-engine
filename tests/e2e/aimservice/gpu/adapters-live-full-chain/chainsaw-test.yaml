@@ -28,7 +28,6 @@
 # - GPU cluster with an MI300X node (amd.com/gpu schedulable).
 # - longhorn (RWX) for the shared adapter disk.
 # - HF_TOKEN exported for the shared per-test Secret setup.
-# - Docker Hub pull secret for docker.io/silogenai (DOCKER_PULL_SECRET_FILE).
 #
 # Run it:
 #   make test-chainsaw ENV=gpu \
@@ -52,24 +51,6 @@ spec:
   steps:
     - use:
         template: ../../../_shared/hf-token-step.yaml
-
-    - name: Create the Docker Hub pull secret for the silogenai image
-      try:
-        - script:
-            env:
-              - name: NAMESPACE
-                value: ($namespace)
-            content: |
-              SRC="${DOCKER_PULL_SECRET_FILE:-$HOME/workspace/silogen/dockerio_silogen_pullsecret.json}"
-              if [ ! -f "$SRC" ]; then
-                echo "ERROR: docker pull secret file not found at $SRC" >&2
-                echo "Set DOCKER_PULL_SECRET_FILE to a docker config json with auth for docker.io/silogenai." >&2
-                exit 1
-              fi
-              kubectl -n "$NAMESPACE" create secret generic dockerio-silogen \
-                --type=kubernetes.io/dockerconfigjson \
-                --from-file=.dockerconfigjson="$SRC" \
-                --dry-run=client -o yaml | kubectl -n "$NAMESPACE" apply -f -
 
     - name: Create the runtime config (routing)
       try:
