@@ -274,7 +274,7 @@ func TestComposeStaticPreservesLastResolvedRankDuringArtifactGap(t *testing.T) {
 	}
 
 	status := svc.Status
-	DecorateStatus(&status, st)
+	DecorateStatus(&status, nil, st)
 	if status.AdapterMaxRank != svc.Status.AdapterMaxRank {
 		t.Errorf("status.AdapterMaxRank = %d, want previously resolved %d", status.AdapterMaxRank, svc.Status.AdapterMaxRank)
 	}
@@ -361,7 +361,7 @@ func TestDecorateStatusKeepsLastValidRankWhenConfigInvalid(t *testing.T) {
 	}
 
 	status := aimv1alpha1.AIMServiceStatus{AdapterMaxRank: 64}
-	DecorateStatus(&status, st)
+	DecorateStatus(&status, nil, st)
 	if status.AdapterMaxRank != 64 {
 		t.Errorf("status.AdapterMaxRank = %d, want the last valid 64 (not the rejected 8)", status.AdapterMaxRank)
 	}
@@ -448,7 +448,7 @@ func TestComposeDynamicDefersRankResolutionWhenRuntimeConfigFetchFails(t *testin
 		}
 
 		status := svc.Status
-		DecorateStatus(&status, st)
+		DecorateStatus(&status, nil, st)
 		if status.AdapterMaxRank != 64 {
 			t.Errorf("status.AdapterMaxRank = %d, want preserved 64", status.AdapterMaxRank)
 		}
@@ -467,7 +467,7 @@ func TestComposeDynamicDefersRankResolutionWhenRuntimeConfigFetchFails(t *testin
 		}
 
 		status := svc.Status
-		DecorateStatus(&status, st)
+		DecorateStatus(&status, nil, st)
 		if status.AdapterMaxRank != 0 {
 			t.Errorf("status.AdapterMaxRank = %d, want status left unset", status.AdapterMaxRank)
 		}
@@ -786,7 +786,7 @@ func TestComposeFailedStagingJob(t *testing.T) {
 	}
 
 	status := &aimv1alpha1.AIMServiceStatus{}
-	DecorateStatus(status, st)
+	DecorateStatus(status, nil, st)
 	if len(status.Adapters) != 1 ||
 		status.Adapters[0].State != aimv1alpha1.AdapterStateFailed ||
 		status.Adapters[0].LastError != wantError {
@@ -1495,7 +1495,7 @@ func TestFetchAndComposeReportParentWithoutAdapterDisk(t *testing.T) {
 					st.MountedAdapterDiskPVC(), PreserveExistingMount(svc, st), st.Ready, recorded)
 			}
 			status := svc.Status.DeepCopy()
-			DecorateStatus(status, st)
+			DecorateStatus(status, nil, st)
 			if status.AdapterDiskPersistentVolumeClaim != recorded || status.AdapterDiskPersistentVolumeClaimUID != testOldAdapterPVCUID {
 				t.Errorf("recorded adapter disk = %s (%s), want %s (%s)", status.AdapterDiskPersistentVolumeClaim,
 					status.AdapterDiskPersistentVolumeClaimUID, recorded, testOldAdapterPVCUID)
@@ -1715,7 +1715,7 @@ func TestComposeHoldsAdapterDiskMoveUntilStaged(t *testing.T) {
 					st.BindingSwitchable, st.MountedAdapterDiskPVC(), PreserveExistingMount(svc, st), !tt.wantHeld, wantMounted)
 			}
 			status := svc.Status.DeepCopy()
-			DecorateStatus(status, st)
+			DecorateStatus(status, nil, st)
 			if status.AdapterDiskPersistentVolumeClaim != wantMounted {
 				t.Errorf("recorded adapter disk = %q, want %s", status.AdapterDiskPersistentVolumeClaim, wantMounted)
 			}
@@ -1778,7 +1778,7 @@ func TestHeldMoveStagesAddedAdapterOnMountedDisk(t *testing.T) {
 	// lora-b lands on the new disk only; status keeps describing the mounted disk.
 	deps.StagingJobs["lora-b"] = controllerutils.FetchResult[*batchv1.Job]{Value: succeededJob("b")}
 	st = Compose(svc, deps)
-	DecorateStatus(&svc.Status, st)
+	DecorateStatus(&svc.Status, nil, st)
 	if got := stateOf(&svc.Status, "lora-a"); got != aimv1alpha1.AdapterStateDownloaded {
 		t.Errorf("lora-a = %q on the mounted disk, want Downloaded", got)
 	}
@@ -2211,7 +2211,7 @@ func TestAddVolumeMountDynamicSetsRefreshInterval(t *testing.T) {
 func TestDecorateStatusReportsResolvedRank(t *testing.T) {
 	status := &aimv1alpha1.AIMServiceStatus{AdapterMaxRank: 32}
 
-	DecorateStatus(status, State{MaxRank: 64})
+	DecorateStatus(status, nil, State{MaxRank: 64})
 	if status.AdapterMaxRank != 64 {
 		t.Errorf("status.AdapterMaxRank = %d, want resolved 64", status.AdapterMaxRank)
 	}
@@ -2371,7 +2371,7 @@ func TestComposeDropsRemovedAdapterAfterPrune(t *testing.T) {
 	}
 
 	status := &aimv1alpha1.AIMServiceStatus{}
-	DecorateStatus(status, st)
+	DecorateStatus(status, nil, st)
 	if len(status.Adapters) != 1 || status.Adapters[0].Name != "lora-a" {
 		t.Errorf("status must list only lora-a after prune, got %+v", status.Adapters)
 	}
@@ -2435,7 +2435,7 @@ func TestComposeDropToZeroDeletingThenPruned(t *testing.T) {
 		t.Error("subtree must stay mountable at zero adapters in Dynamic mode")
 	}
 	status := &aimv1alpha1.AIMServiceStatus{}
-	DecorateStatus(status, st)
+	DecorateStatus(status, nil, st)
 	if len(status.Adapters) != 0 {
 		t.Errorf("status adapters must be empty after drop-to-zero prune, got %+v", status.Adapters)
 	}
@@ -2487,7 +2487,7 @@ func TestComposeFreshPVCWinsOverSticky(t *testing.T) {
 // never clears the previous mountable generation on a transient gap.
 func TestDecorateStatusPersistsAdapterDiskPVC(t *testing.T) {
 	status := &aimv1alpha1.AIMServiceStatus{}
-	DecorateStatus(status, State{
+	DecorateStatus(status, nil, State{
 		AdapterDiskPVC:    "pvc-1",
 		AdapterDiskPVCUID: "uid-1",
 		DesiredKey:        "key-1",
@@ -2502,7 +2502,7 @@ func TestDecorateStatusPersistsAdapterDiskPVC(t *testing.T) {
 	}
 
 	// A replacement that is not switchable must not advance or clear the binding.
-	DecorateStatus(status, State{AdapterDiskPVC: "pvc-2", AdapterDiskPVCUID: "uid-2"})
+	DecorateStatus(status, nil, State{AdapterDiskPVC: "pvc-2", AdapterDiskPVCUID: "uid-2"})
 	if status.AdapterDiskPersistentVolumeClaim != "pvc-1" {
 		t.Errorf("sticky PVC must not be cleared on an empty cycle, got %q", status.AdapterDiskPersistentVolumeClaim)
 	}
@@ -2562,7 +2562,7 @@ func TestDecorateStatusMirrorsObservations(t *testing.T) {
 		},
 	}
 	status := &aimv1alpha1.AIMServiceStatus{}
-	DecorateStatus(status, st)
+	DecorateStatus(status, nil, st)
 
 	if len(status.Adapters) != 2 {
 		t.Fatalf("expected 2 status adapters, got %d", len(status.Adapters))

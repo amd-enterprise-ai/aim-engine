@@ -64,16 +64,19 @@ remove capabilities advertised by the source profile.
 Serving adapters still requires an inference image that honours the
 `AIM_ADAPTER_*` container contract — **AIM images from 0.13 onwards**. Older
 images ignore the adapter env vars entirely: the disk is mounted and the bytes
-are staged, but no adapter is ever loaded. AIM Engine cannot inspect an image to
-verify this, so the container remains the final authority.
+are staged, but no adapter is ever loaded, and status never reports one
+`Loaded`. AIM Engine cannot inspect an image to verify this, so the container
+remains the final authority.
 :::
 
 :::{admonition} Minimal MVP scope
 :class: warning
 
 This release ships **reference-only** adapter support: adapters are plain
-references to existing `AIMArtifact` objects, and status reflects disk-side
-staging only (`Pending` / `Downloading` / `Downloaded` / `Failed`). The list is editable
+references to existing `AIMArtifact` objects. Status reports each adapter's
+staging state (`Pending` / `Downloading` / `Downloaded` / `Failed`) and whether
+every ready serving replica has loaded it (`Loaded`; see
+[Load state](#load-state)). The list is editable
 — adding an adapter stages it and the runtime hot-loads it. Removing an entry
 is reconciled: a controller-managed subtree-sync Job atomically moves the
 removed adapter's directory out of the service subtree, then deletes it (the
@@ -84,8 +87,8 @@ in static mode the bytes are removed from disk but the running pod keeps the
 adapter until restart. The controller sets the `AIM_ADAPTER_*` container env
 (`AIM_ADAPTER_SOURCE`, `AIM_ADAPTER_MODE`, the `MAX_*` caps, and a dynamic-mode
 refresh interval), which images from 0.13 onwards honour. Inline self-healing
-(`sourceUri` on the service), engine-reported `Loaded` / `LoadRejected` states,
-and dynamic namespace opt-in are deferred.
+(`sourceUri` on the service), an engine-reported `LoadRejected` state, and
+dynamic namespace opt-in are deferred.
 :::
 
 ## Concepts
@@ -317,12 +320,13 @@ resolved artifact name. Compatible adapters then stage asynchronously. In
 dynamic mode the runtime loads them as they land without holding back base-model
 serving; in static mode the InferenceService waits until every declared adapter
 is `Downloaded`. The service exposes a single aggregate `Adapters` condition
-(rather than one condition per adapter) and per-adapter disk-side states under
+(rather than one condition per adapter) and per-adapter states under
 `status.adapters[]`. Once the subtree exists the aggregate condition is `Ready`
 even if an individual adapter is still downloading or has failed. A `Failed`
 entry carries the staging Job's reason and message in `lastError`. Configuration
 errors block both modes; in static mode any adapter not yet `Downloaded` also
-blocks InferenceService creation:
+blocks InferenceService creation. Once every ready serving replica has loaded a
+staged adapter, its state is `Loaded` (see [Load state](#load-state)):
 
 ```yaml
 status:
@@ -330,7 +334,9 @@ status:
     - name: cs-tone-v3
       adapterPath: cs-tone-v3
       modelId: acme/cs-tone-v3
-      state: Downloaded
+      state: Loaded
+      loadedReplicas: 2/2
+      lastObserved: "2026-01-12T09:30:04Z"
 ```
 
 | Reason | Meaning |
@@ -340,6 +346,79 @@ status:
 | `AdapterConfigInvalid` | Multiple model sources, an incompatible model ID, an exact-parent mismatch, a duplicate adapter path, or a non-adapter artifact was referenced (`Failed`, blocks the ISVC). |
 | `AdaptersStaging` | The subtree is ready but one or more adapters are not `Downloaded` (`Ready` aggregate condition). Dynamic serving continues; static ISVC creation remains gated. Also reported while the service moves to a new adapter disk PVC and keeps the previous one mounted; the message names the PVC still mounted. |
 | `AdaptersStaged` | All declared adapters are staged (`Ready`). |
+
+### Load state
+
+Once an adapter is `Downloaded`, AIM Engine asks each **ready** serving replica
+which models it serves. It calls the OpenAI-compatible `/v1/models` endpoint of
+the inference container directly on each pod, at
+`http://<podIP>:<port>/v1/models`. The port is the container's port named
+`http`, else its first declared port, else 8000; AIM Engine's serving
+containers declare 8000 as `http`. This
+works for services served as an InferenceService (the `kserve-container`
+container of the predictor pods) and as an LLMInferenceService (the `main`
+container of the workload pods).
+
+- **`Loaded`**: every ready serving replica lists the adapter. The inference
+  engine lists an adapter under its `adapterPath`, which is also the `model`
+  value of an inference request for the adapter.
+- **`loadedReplicas`** is `loaded/ready`: how many ready replicas list the
+  adapter, out of the replicas that are ready. The denominator counts ready
+  replicas, not the desired replica count. A partial load stays `Downloaded`
+  with a fraction such as `1/2`.
+- **No ready replica** (scaled to zero, starting, or crash-looping): a staged
+  adapter is `Downloaded` without `loadedReplicas`.
+- **`LoadRejected`** stays reserved for an explicit rejection signal from the
+  inference engine. An adapter missing from `/v1/models` is reported
+  `Downloaded`, not rejected.
+- **`lastObserved`** records when the adapter's entry (`state`,
+  `loadedReplicas`, `adapterPath`, `modelId` or `lastError`) last changed. It
+  does not advance while observations stay the same, so it does not tell how
+  recently the state was confirmed; the `AdapterLoadObserved` condition does.
+
+A healthy adapter shows `Loaded`, not `Downloaded`. Scripts and dashboards that
+wait for or filter on `state == Downloaded` must also accept `Loaded`.
+
+AIM Engine checks the served models about every 30 seconds while a staged
+adapter is missing from a ready replica or the last check failed, and about
+every 5 minutes once every ready replica lists every staged adapter, so an
+adapter unloaded inside the inference engine is reported `Downloaded` with a
+fraction such as `1/2` within that interval. It does not poll while no serving
+replica is ready; a pod becoming ready triggers the next check. Each check is
+bounded to about one second, and AIM Engine reuses a check from the last 20
+seconds when other changes to the service trigger a reconcile.
+
+The informational `AdapterLoadObserved` condition reports whether the last
+check reached every ready replica. It never affects `Ready`.
+
+| Status | Reason | Meaning |
+|--------|--------|---------|
+| `True` | `ObservationComplete` | Every ready serving replica returned its served models. |
+| `False` | `ReplicasUnreachable` | At least one ready serving replica did not answer; the message gives the number of failed replicas and the first error. Staged adapters keep their last reported state for five minutes from the condition's `lastTransitionTime`, then are reported `Downloaded` without `loadedReplicas`. A Warning event and one operator log line are emitted when the condition turns to this reason. |
+| `False` | `NoReadyReplicas` | No serving replica is ready, so staged adapters are reported `Downloaded`. |
+
+#### Network requirements
+
+AIM Engine connects from its own pod to each serving pod's IP address and
+serving port. `Loaded` never appears, and `AdapterLoadObserved` reports
+`ReplicasUnreachable` with the error, when:
+
+- a NetworkPolicy blocks ingress to the serving pods from AIM Engine's
+  namespace;
+- a service mesh requires mutual TLS for that connection;
+- the inference endpoint requires an API key. API-key-protected inference
+  endpoints are not supported: the request carries no credentials.
+
+AIM Engine does not follow redirects from `/v1/models`; a redirect counts as a
+failed check.
+
+The requests honour AIM Engine's `HTTP_PROXY` and `NO_PROXY` environment
+variables; its manifests set neither. If you set `HTTP_PROXY` on the AIM Engine
+Deployment, add the pod IP range to `NO_PROXY`, in CIDR notation such as
+`10.244.0.0/16`. Otherwise the requests go to the proxy and `Loaded` never
+appears. The first time a request goes through a proxy, AIM Engine logs
+`/v1/models requests to serving pods go through an HTTP proxy; add the pod IP
+range to NO_PROXY unless this is intended`, with the proxy host.
 
 ### Service stays at `AdaptersReady=False`
 
@@ -439,5 +518,6 @@ The container is expected to load every adapter directory it finds under
 inference container (`AIM_ADAPTER_SOURCE`, `AIM_ADAPTER_MODE`, the `MAX_*` caps,
 and a dynamic-mode refresh interval). Static maximum rank is inferred from the
 declared artifacts; dynamic maximum rank is resolved from service/runtime
-configuration. Engine-reported load state remains to be completed alongside the
-inference container.
+configuration. To report load state, the container serves the OpenAI-compatible
+`/v1/models` endpoint on its `http` port without authentication, and lists each
+loaded adapter under its `adapterPath`; see [Load state](#load-state).

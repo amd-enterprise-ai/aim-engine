@@ -148,10 +148,10 @@ type State struct {
 	AdapterDiskPVC        string
 	AdapterDiskPVCUID     string
 	StorageBindingChanged bool
-	// Runtime is the latest complete or partial /v1/models observation across
-	// ready predictor replicas. It is report-only and never gates staging or
-	// InferenceService readiness.
-	Runtime RuntimeObservation
+	// ServedModels is this cycle's /v1/models observation across the ready
+	// serving replicas. It is report-only and never gates staging or serving
+	// readiness.
+	ServedModels ServedModelObservation
 	// ParentName is the resolved base model artifact, empty until it resolves.
 	ParentName string
 	// ParentRequestsAdapterDisk reports whether the parent sets spec.adapterDisk.
@@ -1588,23 +1588,25 @@ func PreserveExistingMount(service *aimv1alpha2.AIMService, st State) bool {
 			(st.StorageBindingChanged && !st.BindingSwitchable && st.HeldAdapterDiskPVC == ""))
 }
 
-// DecorateStatus mirrors the disk-side adapter state onto the AIMService and
-// folds in a complete runtime observation when one is available. Incomplete
-// runtime observations preserve the last confirmed load state rather than
-// turning a transient timeout into a false unload. While a move is held,
-// status.adapters describes the mounted disk; the move's progress is reported
-// by Health.
-func DecorateStatus(status *aimv1alpha1.AIMServiceStatus, st State) {
+// DecorateStatus mirrors the disk-side adapter state onto the AIMService, folds
+// in the served-model observation, and sets the AdapterLoadObserved condition
+// on cm. An incomplete observation keeps the last reported load state, so a
+// transient timeout is not reported as an unload, until the condition has
+// reported unreachable replicas for servedModelsUnreachableBound. While a move
+// is held, status.adapters describes the mounted disk; the move's progress is
+// reported by Health.
+func DecorateStatus(status *aimv1alpha1.AIMServiceStatus, cm *controllerutils.ConditionManager, st State) {
 	now := metav1.Now()
+	loadObserved := setLoadObservedCondition(cm, st)
+	deadline, unreachable := loadStateDeadline(loadObserved)
+	keepLoadState := !unreachable || now.Time.Before(deadline)
+
 	previous := make(map[string]aimv1alpha1.AIMServiceAdapterStatus, len(status.Adapters))
 	for _, adapter := range status.Adapters {
 		previous[adapter.Name] = adapter
 	}
 
-	observed := st.Adapters
-	if st.HeldAdapterDiskPVC != "" {
-		observed = st.RecordedAdapters
-	}
+	observed := st.statusAdapters()
 	adapters := make([]aimv1alpha1.AIMServiceAdapterStatus, 0, len(observed))
 	for _, ad := range observed {
 		old, hadOld := previous[ad.Name]
@@ -1618,27 +1620,16 @@ func DecorateStatus(status *aimv1alpha1.AIMServiceStatus, st State) {
 		}
 
 		if ad.State == aimv1alpha1.AdapterStateDownloaded {
-			if st.Runtime.Complete && st.Runtime.Replicas > 0 {
-				loaded := st.Runtime.LoadedReplicas[ad.AdapterPath]
-				item.LoadedReplicas = fmt.Sprintf("%d/%d", loaded, st.Runtime.Replicas)
-				item.LastObserved = st.Runtime.ObservedAt.DeepCopy()
-				if loaded == st.Runtime.Replicas {
-					item.State = aimv1alpha1.AdapterStateLoaded
-				}
-			} else if hadOld && old.AdapterPath == ad.AdapterPath {
-				item.LoadedReplicas = old.LoadedReplicas
-				if old.LastObserved != nil {
-					item.LastObserved = old.LastObserved.DeepCopy()
-				}
-				if old.State == aimv1alpha1.AdapterStateLoaded {
-					item.State = aimv1alpha1.AdapterStateLoaded
-				}
+			var oldItem *aimv1alpha1.AIMServiceAdapterStatus
+			if hadOld {
+				oldItem = &old
 			}
+			foldServedModels(&item, oldItem, st.ServedModels, keepLoadState)
 		}
 
-		// LastObserved tracks the latest reported state transition, not every
-		// identical poll. Preserving it for a stable observation prevents the
-		// status write from immediately retriggering another reconcile/poll.
+		// LastObserved records when the reported entry last changed, not every
+		// identical poll, so the status write does not trigger another
+		// reconcile and poll.
 		if hadOld &&
 			old.AdapterPath == item.AdapterPath &&
 			old.ModelID == item.ModelID &&

@@ -12,8 +12,10 @@
 #   1. fork a service-owned overlay carrying the asserted adapter feature;
 #   2. project the explicit dynamic-mode AIM_ADAPTER_MAX_RANK=16 ceiling;
 #   3. stage and mount the adapter subtree read-only at /adapters; and
-#   4. load the adapter dynamically; and
-#   5. keep vLLM's runtime load/unload APIs inaccessible through the Gateway.
+#   4. load the adapter dynamically and report it Loaded on AIMService status;
+#   5. keep vLLM's dynamic LoRA load/unload APIs inaccessible through the Gateway; and
+#   6. report the adapter Downloaded after an in-pod unload, and Loaded again
+#      after it is reloaded.
 #
 # Requires:
 # - AMD MI300X GPU capacity.
@@ -36,7 +38,8 @@ spec:
     Serve a public Qwen2.5-0.5B LoRA through the full v1alpha2 pipeline from a
     seed profile without the adapters feature, using an explicit profile
     override; verify overlay materialisation, rank projection, disk mounting,
-    /v1/models registration, and Gateway blocking of runtime LoRA mutations.
+    /v1/models registration, Gateway blocking of dynamic LoRA mutations, and
+    adapter load state on AIMService status through an unload and a reload.
   timeouts:
     assert: 600s
   steps:
@@ -217,10 +220,10 @@ spec:
                 value: (join('', ['/integration/adapters-feature-override/', $namespace, '/qwen25-05b-lora/v1']))
             content: bash ../_shared/validate-adapter-loaded.sh
 
-    - name: Assert runtime adapter loading reaches AIMService status
+    - name: Assert the loaded adapter reaches AIMService status
       description: |
-        The controller polls each ready predictor's /v1/models endpoint and
-        promotes a fully observed adapter from Downloaded to Loaded.
+        The controller fetches each ready predictor pod's /v1/models response
+        and reports an adapter that every ready replica lists as Loaded.
       try:
         - assert:
             timeout: 2m
@@ -232,8 +235,20 @@ spec:
               status:
                 (adapters[?name == 'qwen25-05b-lora']):
                   - state: Loaded
+                    adapterPath: qwen25-05b-lora
                     loadedReplicas: 1/1
                     (lastObserved != null): true
+                (conditions[?type == 'AdapterLoadObserved']):
+                  - status: "True"
+                    reason: ObservationComplete
+      catch:
+        - script:
+            env:
+              - name: NAMESPACE
+                value: ($namespace)
+              - name: AIM_SERVICE
+                value: qwen25-05b-lora
+            content: bash ../_shared/dump-adapter-load-state.sh
 
     - name: Verify the Gateway blocks dynamic LoRA mutation APIs
       description: |
@@ -253,3 +268,84 @@ spec:
               - name: HTTP_SERVICE_PATH
                 value: (join('', ['/integration/adapters-feature-override/', $namespace, '/qwen25-05b-lora']))
             content: bash ../_shared/validate-adapter-mutation-routes-blocked.sh
+
+    - name: Unload the adapter in the predictor and assert status demotes to Downloaded
+      description: |
+        The unload call goes to the predictor pod directly, because the Gateway
+        blocks the LoRA mutation APIs. Once every staged adapter is Loaded, the
+        controller fetches the served models only every five minutes, and a
+        reconcile within 20 seconds of the last fetch reuses it. The script
+        therefore waits past that reuse window, then annotates the AIMService so
+        it reconciles and fetches the served models again. The predictor's
+        adapter watcher reloads an unloaded adapter by itself after about two
+        minutes on aim-base:0.13, so the assertion has to pass before then.
+      try:
+        - script:
+            timeout: 2m
+            env:
+              - name: NAMESPACE
+                value: ($namespace)
+            content: |
+              set -eu
+              POD=$(kubectl get pods -n "$NAMESPACE" -l aim.eai.amd.com/service.name=qwen25-05b-lora,app.kubernetes.io/component=inference -o jsonpath='{.items[0].metadata.name}')
+              kubectl exec -n "$NAMESPACE" "$POD" -c kserve-container -- python3 -c 'import json,urllib.request as u; r=u.Request("http://127.0.0.1:8000/v1/unload_lora_adapter", data=json.dumps({"lora_name":"qwen25-05b-lora"}).encode(), headers={"Content-Type":"application/json"}); print(u.urlopen(r, timeout=10).getcode())'
+              sleep 25
+              kubectl annotate aimservice -n "$NAMESPACE" qwen25-05b-lora \
+                aim.eai.amd.com/test-nudge="$(date +%s)" --overwrite
+        - assert:
+            timeout: 60s
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: qwen25-05b-lora
+              status:
+                (adapters[?name == 'qwen25-05b-lora']):
+                  - state: Downloaded
+                    loadedReplicas: 0/1
+      catch:
+        - script:
+            env:
+              - name: NAMESPACE
+                value: ($namespace)
+              - name: AIM_SERVICE
+                value: qwen25-05b-lora
+            content: bash ../_shared/dump-adapter-load-state.sh
+
+    - name: Reload the adapter in the predictor and assert status returns to Loaded
+      description: |
+        While an adapter is missing from a ready replica, the controller fetches
+        the served models about every 30 seconds, so no annotation is needed.
+        The predictor's adapter watcher may already have reloaded the adapter,
+        in which case the load call fails; the script tolerates that and the
+        assertion decides.
+      try:
+        - script:
+            timeout: 1m
+            env:
+              - name: NAMESPACE
+                value: ($namespace)
+            content: |
+              set -eu
+              POD=$(kubectl get pods -n "$NAMESPACE" -l aim.eai.amd.com/service.name=qwen25-05b-lora,app.kubernetes.io/component=inference -o jsonpath='{.items[0].metadata.name}')
+              kubectl exec -n "$NAMESPACE" "$POD" -c kserve-container -- python3 -c 'import json,urllib.request as u; r=u.Request("http://127.0.0.1:8000/v1/load_lora_adapter", data=json.dumps({"lora_name":"qwen25-05b-lora","lora_path":"/adapters/qwen25-05b-lora"}).encode(), headers={"Content-Type":"application/json"}); print(u.urlopen(r, timeout=10).getcode())' \
+                || echo "load request failed; the adapter watcher may already have reloaded the adapter"
+        - assert:
+            timeout: 90s
+            resource:
+              apiVersion: aim.eai.amd.com/v1alpha2
+              kind: AIMService
+              metadata:
+                name: qwen25-05b-lora
+              status:
+                (adapters[?name == 'qwen25-05b-lora']):
+                  - state: Loaded
+                    loadedReplicas: 1/1
+      catch:
+        - script:
+            env:
+              - name: NAMESPACE
+                value: ($namespace)
+              - name: AIM_SERVICE
+                value: qwen25-05b-lora
+            content: bash ../_shared/dump-adapter-load-state.sh

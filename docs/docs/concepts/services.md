@@ -392,7 +392,7 @@ The v1alpha2 service reports these component conditions:
 | `HPAReady` | KEDA-managed autoscaler health (only when autoscaling is enabled) |
 | `Ready` | Aggregate of all above |
 
-Two informational conditions are not part of `Ready`: `ActivationMetricAvailable` (scale-from-zero activation signal) and `ProfileContractIntact` (see [Additional LLMInferenceServiceConfigs](#additional-llminferenceserviceconfigs)).
+Three informational conditions are not part of `Ready`: `ActivationMetricAvailable` (scale-from-zero activation signal), `ProfileContractIntact` (see [Additional LLMInferenceServiceConfigs](#additional-llminferenceserviceconfigs)), and `AdapterLoadObserved` (whether the last observation of the adapters loaded in the inference engine reached every ready replica; see [LoRA adapters](../guides/lora-adapters.md#load-state)).
 
 When `ProfileReady=False` (profile not found, or resolved to a base profile), the controller **suppresses** the downstream `InferenceServiceReady` / `HTTPRouteReady` entries — those resources aren't being created until the profile resolves, so reporting them as "Creating" would be misleading.
 

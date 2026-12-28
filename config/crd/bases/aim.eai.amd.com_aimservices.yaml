@@ -2684,14 +2684,18 @@ spec:
                         failing reason from the underlying artifact).
                       type: string
                     lastObserved:
-                      description: LastObserved is when the reported adapter state
-                        or replica summary last changed.
+                      description: |-
+                        LastObserved is when this entry's state, loadedReplicas, adapterPath,
+                        modelId or lastError last changed, not when it was last confirmed; the
+                        AdapterLoadObserved condition reports that.
                       format: date-time
                       type: string
                     loadedReplicas:
                       description: |-
-                        LoadedReplicas reports the last complete observation of how many ready
-                        serving replicas have the adapter loaded, as "loaded/total" (e.g. "3/3").
+                        LoadedReplicas reports, from the last complete observation, how many
+                        ready serving replicas list the adapter, as "loaded/ready" (e.g. "3/3").
+                        The denominator counts ready replicas, not desired ones. Empty while no
+                        serving replica is ready.
                       type: string
                     modelId:
                       description: ModelID is the adapter's canonical model id (mirrored
@@ -2701,8 +2705,9 @@ spec:
                       description: Name is the adapter reference name.
                       type: string
                     state:
-                      description: State is the staged and runtime-observed state
-                        of the adapter for this service.
+                      description: |-
+                        State is the adapter's staged state for this service, and whether each
+                        ready serving replica lists the adapter in its /v1/models response.
                       enum:
                       - Pending
                       - Downloading
@@ -5749,14 +5754,18 @@ spec:
                         failing reason from the underlying artifact).
                       type: string
                     lastObserved:
-                      description: LastObserved is when the reported adapter state
-                        or replica summary last changed.
+                      description: |-
+                        LastObserved is when this entry's state, loadedReplicas, adapterPath,
+                        modelId or lastError last changed, not when it was last confirmed; the
+                        AdapterLoadObserved condition reports that.
                       format: date-time
                       type: string
                     loadedReplicas:
                       description: |-
-                        LoadedReplicas reports the last complete observation of how many ready
-                        serving replicas have the adapter loaded, as "loaded/total" (e.g. "3/3").
+                        LoadedReplicas reports, from the last complete observation, how many
+                        ready serving replicas list the adapter, as "loaded/ready" (e.g. "3/3").
+                        The denominator counts ready replicas, not desired ones. Empty while no
+                        serving replica is ready.
                       type: string
                     modelId:
                       description: ModelID is the adapter's canonical model id (mirrored
@@ -5766,8 +5775,9 @@ spec:
                       description: Name is the adapter reference name.
                       type: string
                     state:
-                      description: State is the staged and runtime-observed state
-                        of the adapter for this service.
+                      description: |-
+                        State is the adapter's staged state for this service, and whether each
+                        ready serving replica lists the adapter in its /v1/models response.
                       enum:
                       - Pending
                       - Downloading

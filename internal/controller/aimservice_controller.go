@@ -241,7 +241,7 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		APIReader:                    mgr.GetAPIReader(),
 		LLMInferenceService:          r.LLMInferenceService,
 		OpenTelemetryCollectorServed: r.OpenTelemetryCollectorServed,
-		RuntimeModelClient:           aimadapter.NewHTTPRuntimeModelClient(),
+		ServedModelLister:            aimadapter.NewHTTPServedModelLister(),
 	}
 	r.profilePipeline = &controllerutils.Pipeline[
 		*aimv1alpha2.AIMService,

@@ -1656,9 +1656,9 @@ _Appears in:_
 | `name` _string_ | Name is the adapter reference name. |  |  |
 | `adapterPath` _string_ | AdapterPath is the on-disk directory name (mirrored from the artifact). |  | Optional: \{\} |
 | `modelId` _string_ | ModelID is the adapter's canonical model id (mirrored from the artifact). |  | Optional: \{\} |
-| `state` _[AIMAdapterState](#aimadapterstate)_ | State is the staged and runtime-observed state of the adapter for this service. |  | Enum: [Pending Downloading Downloaded Failed Deleting Loaded LoadRejected] <br />Optional: \{\} |
-| `loadedReplicas` _string_ | LoadedReplicas reports the last complete observation of how many ready serving replicas have the adapter loaded, as "loaded/total" (e.g. "3/3"). |  | Optional: \{\} |
-| `lastObserved` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#time-v1-meta)_ | LastObserved is when the reported adapter state or replica summary last changed. |  | Optional: \{\} |
+| `state` _[AIMAdapterState](#aimadapterstate)_ | State is the adapter's staged state for this service, and whether each ready serving replica lists the adapter in its /v1/models response. |  | Enum: [Pending Downloading Downloaded Failed Deleting Loaded LoadRejected] <br />Optional: \{\} |
+| `loadedReplicas` _string_ | LoadedReplicas reports, from the last complete observation, how many ready serving replicas list the adapter, as "loaded/ready" (e.g. "3/3"). The denominator counts ready replicas, not desired ones. Empty while no serving replica is ready. |  | Optional: \{\} |
+| `lastObserved` _[Time](https://kubernetes.io/docs/reference/generated/kubernetes-api/v1.32/#time-v1-meta)_ | LastObserved is when this entry's state, loadedReplicas, adapterPath, modelId or lastError last changed, not when it was last confirmed; the AdapterLoadObserved condition reports that. |  | Optional: \{\} |
 | `lastError` _string_ | LastError carries the most recent error for this adapter (e.g. a mirrored failing reason from the underlying artifact). |  | Optional: \{\} |
 
 

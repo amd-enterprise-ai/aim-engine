@@ -92,9 +92,12 @@ type ProfileServiceReconciler struct {
 	// matching lists the DRA devices only when it does.
 	DRAAPIServed bool
 
-	// RuntimeModelClient lists the models each ready predictor replica serves,
-	// which promotes staged adapters to Loaded.
-	RuntimeModelClient aimadapter.RuntimeModelClient
+	// ServedModelLister lists the models each ready serving replica serves,
+	// which promotes staged adapters to Loaded. Without it the served models
+	// are not fetched and adapters report their staged state only.
+	ServedModelLister aimadapter.ServedModelLister
+
+	recentServedModels aimadapter.RecentServedModels
 }
 
 // GetApplyOptions returns apply options derived from the merged
@@ -211,8 +214,23 @@ type ServiceFetchResult struct {
 	// adapterDeps holds the per-adapter artifacts, staging Jobs, and resolved
 	// base-model artifact for spec.adapters. Populated only when the service
 	// declares adapters. See internal/aimadapter.
-	adapterDeps    aimadapter.Dependencies
-	adapterRuntime aimadapter.RuntimeObservation
+	adapterDeps  aimadapter.Dependencies
+	servedModels aimadapter.ServedModelObservation
+}
+
+// servingPods returns the pods of the workload that serves the service: the
+// LLMInferenceService workload pods or the InferenceService predictor pods. A
+// serving workload confirmed absent has no pods; nil means the pods are
+// unknown this cycle.
+func (f *ServiceFetchResult) servingPods() *controllerutils.FetchResult[*corev1.PodList] {
+	pods, workloadAbsent := f.inferenceServicePods, f.inferenceService.IsNotFound()
+	if f.servesLLM {
+		pods, workloadAbsent = f.llmInferenceServicePods, f.llmInferenceService.IsNotFound()
+	}
+	if pods == nil && workloadAbsent {
+		return &controllerutils.FetchResult[*corev1.PodList]{Value: &corev1.PodList{}}
+	}
+	return pods
 }
 
 // ServiceObservation holds state derived from the fetch result plus any
@@ -977,7 +995,7 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 		parent, parentErr := resolveAdapterParent(&seedObs, &result)
 		result.adapterDeps = aimadapter.Fetch(ctx, c, service, parent)
 		result.adapterDeps.ParentResolutionErr = parentErr
-		result.adapterRuntime = r.observeAdapterRuntime(ctx, logger, service, result.inferenceServicePods)
+		result.servedModels = r.fetchServedModels(ctx, logger, service, result.servingPods())
 	}
 
 	logger.V(1).Info("Fetch complete",
@@ -989,22 +1007,24 @@ func (r *ProfileServiceReconciler) FetchRemoteState(
 	return result
 }
 
-// observeAdapterRuntime lists the models served by each ready predictor
-// replica once an adapter has been staged. It returns an empty observation
-// while no predictor pods were fetched.
-func (r *ProfileServiceReconciler) observeAdapterRuntime(
+// fetchServedModels lists the models each ready serving replica serves once
+// status records a staged adapter, reusing an observation from within the
+// reuse window. It returns an unfetched observation when no lister is
+// configured or the serving pods are unknown.
+func (r *ProfileServiceReconciler) fetchServedModels(
 	ctx context.Context,
 	logger logr.Logger,
 	service *aimv1alpha2.AIMService,
 	pods *controllerutils.FetchResult[*corev1.PodList],
-) aimadapter.RuntimeObservation {
-	if !aimadapter.ShouldObserveRuntime(service) || pods == nil || !pods.OK() || pods.Value == nil {
-		return aimadapter.RuntimeObservation{}
+) aimadapter.ServedModelObservation {
+	if r.ServedModelLister == nil || !aimadapter.ShouldFetchServedModels(service) ||
+		pods == nil || !pods.OK() || pods.Value == nil {
+		return aimadapter.ServedModelObservation{}
 	}
-	observation := aimadapter.ObserveRuntimeModels(ctx, r.RuntimeModelClient, pods.Value)
+	observation := r.recentServedModels.Fetch(ctx, r.ServedModelLister, service.UID, pods.Value)
 	if observation.FailedReplicas > 0 {
 		logger.V(1).Info(
-			"Runtime adapter observation incomplete; preserving last confirmed state",
+			"Served-model observation incomplete; keeping the last reported adapter load state",
 			"replicas", observation.Replicas,
 			"failedReplicas", observation.FailedReplicas,
 			"failures", observation.Failures,
@@ -1123,7 +1143,7 @@ func (r *ProfileServiceReconciler) ComposeState(
 			fetch.mergedRuntimeConfig.Value,
 			fetch.mergedRuntimeConfig.Error,
 		)
-		obs.adapterState.Runtime = fetch.adapterRuntime
+		obs.adapterState.ServedModels = fetch.servedModels
 	}
 
 	if migrationPreservationPinActive(fetch.service) {
@@ -1472,7 +1492,10 @@ func (r *ProfileServiceReconciler) PlanResources(
 	if switchAt := obs.allocation.switchAt; switchAt != nil {
 		planResult.RequestRequeueAfter(time.Until(switchAt.Time))
 	}
-	planResult.RequestRequeueAfter(aimadapter.RuntimePollRequeueAfter(service, obs.adapterState))
+	// Requested before the early returns below: an existing serving workload
+	// keeps serving through a configuration error, and adapters can still be
+	// loaded and unloaded in it, so their reported load state stays accurate.
+	planResult.RequestRequeueAfter(aimadapter.ServedModelPollRequeueAfter(service, obs.adapterState, time.Now()))
 
 	if obs.configErr != nil {
 		logger.V(1).Info("Config error, skipping resource planning", "err", obs.configErr.Error())
@@ -2011,7 +2034,9 @@ func (r *ProfileServiceReconciler) DecorateStatus(
 	}
 
 	if aimadapter.IsActive(obs.service) {
-		aimadapter.DecorateStatus(status, obs.adapterState)
+		aimadapter.DecorateStatus(status, cm, obs.adapterState)
+	} else if cm != nil {
+		cm.Delete(aimv1alpha1.AIMServiceConditionAdapterLoadObserved)
 	}
 }
 

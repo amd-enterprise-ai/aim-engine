@@ -291,6 +291,16 @@ Informational; it never affects `Ready`. Set only while `spec.resources` sets me
 |---|---|---|
 | `False` | `MemoryLimitBelowFloor` | The message names the effective limit and the amount the profile needs. Raise `spec.resources.limits.memory` or remove it to use the profile's limit. |
 
+### AdapterLoadObserved
+
+Informational; it never affects `Ready`. Set only while an adapter in `status.adapters` is staged and AIM Engine observes the serving pods, whether the service is served as an InferenceService or an LLMInferenceService. It reports whether the last `/v1/models` observation, from which `Loaded` and `loadedReplicas` are derived, reached every ready serving replica. See [Load state](../guides/lora-adapters.md#load-state).
+
+| Status | Reason | Description |
+|---|---|---|
+| `True` | `ObservationComplete` | Every ready serving replica returned its served models |
+| `False` | `ReplicasUnreachable` | At least one ready serving replica did not return its served models; the message gives the number of failed replicas and the first error. Staged adapters keep their last reported state for five minutes from the condition's `lastTransitionTime`, then are reported `Downloaded` without `loadedReplicas`. Emits a warning event on transition |
+| `False` | `NoReadyReplicas` | No serving replica is ready, for example after scaling to zero, so staged adapters are reported `Downloaded` without `loadedReplicas` |
+
 ## AIMModel / AIMClusterModel conditions (v1alpha2)
 
 ### DiscoveryReady
