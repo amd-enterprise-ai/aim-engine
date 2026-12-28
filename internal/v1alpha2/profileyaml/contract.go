@@ -182,6 +182,22 @@ func CanonicalContract(spec *aimv1alpha2.AIMProfileSpecCommon) Contract {
 	return newContract(CodecV1, fields, Extensions{})
 }
 
+// ForCopy returns the contract for a profile copied from the one c describes,
+// where spec is the copy after overrides. Overrides can give the copy features
+// its source never had, and the renderer writes only the metadata fields a
+// contract lists, so features becomes a modeled field whenever spec has any. An
+// older contract may hold features as an opaque extension; the copy's typed
+// value replaces it.
+func (c Contract) ForCopy(spec *aimv1alpha2.AIMProfileSpecCommon) Contract {
+	if spec == nil || len(spec.Features) == 0 || c.HasMetadataField(fieldFeatures) {
+		return c
+	}
+	extensions := c.extensions()
+	delete(extensions.Metadata, fieldFeatures)
+	fields := append(append([]string(nil), c.metadataFields...), fieldFeatures)
+	return newContract(c.codec, fields, extensions)
+}
+
 // Inspect detects the source wire codec from the profile document itself,
 // records every AIM Engine-owned metadata field that was present, and captures
 // only unmodeled fields as opaque extensions.

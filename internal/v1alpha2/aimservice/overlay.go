@@ -182,10 +182,11 @@ func buildServiceOverlayProfile(
 	overlaySpec.ImagePullSecrets = inheritedOverlayPullSecrets(*obs.resolvedProfileSpec)
 	overlaySpec.ServiceAccountName = inheritedOverlayServiceAccount(*obs.resolvedProfileSpec)
 
-	yamlContract, err := seedProfileYAMLContract(obs)
+	seedContract, err := seedProfileYAMLContract(obs)
 	if err != nil {
 		return nil, aimv1alpha2.AIMProfileSpecCommon{}, err
 	}
+	yamlContract := seedContract.ForCopy(&overlaySpec)
 
 	overlayAnnotations := map[string]string{
 		AnnotationOverlayService: service.Name,

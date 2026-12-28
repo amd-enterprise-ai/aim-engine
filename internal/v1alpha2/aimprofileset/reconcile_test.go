@@ -682,6 +682,69 @@ func TestBuildDesiredProfiles_OutputPolicyMarksCopiesCopyable(t *testing.T) {
 	}
 }
 
+func TestBuildDesiredProfiles_FeatureOverrideReachesYAMLContract(t *testing.T) {
+	t.Parallel()
+
+	spec := aimv1alpha1.AIMProfileSetSpec{
+		VersionPolicy: aimv1alpha1.ProfileVersionPolicyAll,
+		Overrides:     &aimv1alpha1.ProfileOverrides{Features: []string{"adapters"}},
+	}
+	source := aimprofile.ProfileCopyCandidate{
+		Name:         "source",
+		YAMLContract: profileyaml.DefaultContract(),
+		Spec: aimv1alpha2.AIMProfileSpecCommon{
+			AimId:     "qwen/Qwen3-32B",
+			ModelId:   "qwen/Qwen3-32B",
+			ProfileId: "tp2",
+		},
+	}
+
+	tests := []struct {
+		name  string
+		build func() ([]desiredProfile, error)
+	}{
+		{
+			name: "namespace",
+			build: func() ([]desiredProfile, error) {
+				return buildDesiredNamespaceProfiles(&aimv1alpha2.AIMProfileSet{
+					ObjectMeta: metav1.ObjectMeta{Name: "qwen-profiles", Namespace: "team-a", UID: "set-uid"},
+					Spec:       spec,
+				}, []aimprofile.ProfileCopyCandidate{source}, "")
+			},
+		},
+		{
+			name: "cluster",
+			build: func() ([]desiredProfile, error) {
+				return buildDesiredClusterProfiles(&aimv1alpha2.AIMClusterProfileSet{
+					ObjectMeta: metav1.ObjectMeta{Name: "qwen-profiles", UID: "set-uid"},
+					Spec:       spec,
+				}, []aimprofile.ProfileCopyCandidate{source}, "")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			desired, err := tt.build()
+			if err != nil {
+				t.Fatalf("build desired profiles: %v", err)
+			}
+			if len(desired) != 1 {
+				t.Fatalf("len(desired) = %d, want 1", len(desired))
+			}
+			contract, found, err := profileyaml.FromAnnotations(desired[0].Object.GetAnnotations())
+			if err != nil || !found {
+				t.Fatalf("derived YAML contract: found=%v err=%v", found, err)
+			}
+			if !contract.HasMetadataField("features") {
+				t.Fatalf("derived YAML contract must list the overridden features: %s", contract.Encode())
+			}
+		})
+	}
+}
+
 func TestBuildDesiredNamespaceProfiles_FineTuneOfCustomModelKeepsAIMRuntimeImage(t *testing.T) {
 	t.Parallel()
 

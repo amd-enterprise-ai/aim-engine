@@ -25,6 +25,7 @@ package aimservice
 import (
 	"context"
 	"encoding/json"
+	"slices"
 	"strings"
 	"testing"
 
@@ -34,6 +35,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/utils/ptr"
+	"sigs.k8s.io/yaml"
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
@@ -42,6 +44,7 @@ import (
 	"github.com/amd-enterprise-ai/aim-engine/internal/trust"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/aimprofile"
 	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/profileyaml"
+	"github.com/amd-enterprise-ai/aim-engine/internal/v1alpha2/serving"
 )
 
 // TestHasProfileOverrides_DetectsRealOverrides asserts hasProfileOverrides
@@ -261,6 +264,113 @@ func assertInheritedOverlayContract(t *testing.T, annotations map[string]string)
 	if _, ok := extensions.Metadata["capabilities"]; !ok {
 		t.Errorf("overlay dropped inherited capabilities: %#v", extensions.Metadata)
 	}
+}
+
+// TestBuildServiceOverlayProfile_RendersFeaturesTheSeedLacked covers a service
+// that enables adapters on a seed without features. The overlay starts from the
+// seed's YAML contract, and the runtime only enables dynamic adapter mode when
+// the rendered profile file lists the feature.
+func TestBuildServiceOverlayProfile_RendersFeaturesTheSeedLacked(t *testing.T) {
+	seedAnnotations := map[string]map[string]string{
+		"hand-authored seed":            nil,
+		"seed with a recorded contract": profileyaml.Mark(nil, strictSeedContract(t)),
+	}
+	for name, annotations := range seedAnnotations {
+		t.Run(name, func(t *testing.T) {
+			overlay, overlaySpec := buildOverlayFromSeed(t, annotations, &aimv1alpha1.AIMServiceProfileOverrides{
+				Features: []string{"adapters"},
+			})
+
+			contract, found, err := profileyaml.FromAnnotations(overlay.Annotations)
+			if err != nil || !found {
+				t.Fatalf("overlay YAML contract: found=%v err=%v", found, err)
+			}
+			if !contract.HasMetadataField("features") {
+				t.Fatalf("overlay YAML contract must list features: %s", contract.Encode())
+			}
+
+			rendered, _, err := serving.AssembleProfileYAMLForContract(&overlaySpec, contract)
+			if err != nil {
+				t.Fatalf("render overlay profile YAML: %v", err)
+			}
+			var profile struct {
+				Metadata struct {
+					Features []string `json:"features"`
+				} `json:"metadata"`
+			}
+			if err := yaml.Unmarshal(rendered, &profile); err != nil {
+				t.Fatalf("parse rendered profile YAML: %v", err)
+			}
+			if !slices.Equal(profile.Metadata.Features, []string{"adapters"}) {
+				t.Errorf("rendered metadata.features = %v, want [adapters]\n%s", profile.Metadata.Features, rendered)
+			}
+		})
+	}
+}
+
+// TestBuildServiceOverlayProfile_KeepsSeedContractWithoutFeatures pins that an
+// overlay which adds no features renders with exactly the seed's contract.
+func TestBuildServiceOverlayProfile_KeepsSeedContractWithoutFeatures(t *testing.T) {
+	seedContract := strictSeedContract(t)
+	overlay, _ := buildOverlayFromSeed(t, profileyaml.Mark(nil, seedContract), &aimv1alpha1.AIMServiceProfileOverrides{
+		AcceleratorModel: "MI325X",
+	})
+	if got := overlay.Annotations[profileyaml.AnnotationContract]; got != seedContract.Encode() {
+		t.Errorf("overlay YAML contract changed:\n got %s\nwant %s", got, seedContract.Encode())
+	}
+}
+
+func strictSeedContract(t *testing.T) profileyaml.Contract {
+	t.Helper()
+
+	contract, err := profileyaml.Inspect([]byte(`metadata:
+  engine: vllm
+  accelerator_model: MI300X
+  accelerator_type: gpu
+  accelerator_count: 1
+  metric: latency
+  precision: fp8
+  type: optimized
+`))
+	if err != nil {
+		t.Fatalf("Inspect seed profile YAML: %v", err)
+	}
+	return contract
+}
+
+func buildOverlayFromSeed(
+	t *testing.T,
+	seedAnnotations map[string]string,
+	overrides *aimv1alpha1.AIMServiceProfileOverrides,
+) (*aimv1alpha2.AIMProfile, aimv1alpha2.AIMProfileSpecCommon) {
+	t.Helper()
+
+	seed := sampleProfileSpec()
+	service := &aimv1alpha2.AIMService{
+		ObjectMeta: metav1.ObjectMeta{Name: testServiceName, Namespace: "ns", UID: types.UID("service-uid")},
+		Spec: aimv1alpha1.AIMServiceSpec{
+			Profile:          &aimv1alpha1.AIMServiceProfileConfig{Name: testProfileA},
+			ProfileOverrides: overrides,
+		},
+	}
+	obs := ServiceObservation{
+		ServiceFetchResult: ServiceFetchResult{
+			service: service,
+			profile: controllerutils.FetchResult[*aimv1alpha2.AIMProfile]{Value: &aimv1alpha2.AIMProfile{
+				ObjectMeta: metav1.ObjectMeta{Name: testProfileA, Annotations: seedAnnotations},
+				Spec:       aimv1alpha2.AIMProfileSpec{AIMProfileSpecCommon: *seed},
+			}},
+		},
+		resolvedProfileSpec:   seed,
+		resolvedProfileStatus: &aimv1alpha2.AIMProfileStatus{},
+		profileName:           testProfileA,
+		profileScope:          aimv1alpha1.AIMResolutionScopeNamespace,
+	}
+	overlay, overlaySpec, err := buildServiceOverlayProfile(service, obs)
+	if err != nil {
+		t.Fatalf("buildServiceOverlayProfile: %v", err)
+	}
+	return overlay, overlaySpec
 }
 
 // TestBuildServiceOverlayProfile_NameSurvivesRecreate guarantees an AIMService

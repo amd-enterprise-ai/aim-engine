@@ -5,8 +5,11 @@
 # is what the runtime gates LoRA loading on (supports_adapters). Without it the
 # image serves the base model but silently ignores staged adapters.
 #
-# image is the LoRA-capable base inference image. The profile resolves to a
-# single model source (Llama-2-7b), so adapters bind unambiguously to it.
+# image is the public LoRA-capable aim-base runtime. The profile has no
+# profile-yaml-contract annotation, so AIM Engine writes the strict
+# accelerator_* format, which aim-base 2026.9 and later accept. The profile
+# resolves to a single model source (Llama-2-7b), so adapters bind
+# unambiguously to it.
 apiVersion: aim.eai.amd.com/v1alpha2
 kind: AIMProfile
 metadata:
@@ -22,7 +25,7 @@ spec:
   acceleratorModel: MI300X
   acceleratorType: gpu
   acceleratorCount: 1
-  image: docker.io/silogenai/aim-instinct-base:0.12-rc54
+  image: amdenterpriseai/aim-base:2026.42.0@sha256:b66e0e9a84a0332d4e4e8325c709864b68fd886d17f82226b8f4c3344eb345ad
   features:
     - adapters
   modelSources:
