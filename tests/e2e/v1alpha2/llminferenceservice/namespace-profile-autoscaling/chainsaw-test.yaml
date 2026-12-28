@@ -21,6 +21,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: llminferenceservice-namespace-profile-autoscaling
+  labels:
+    real-pods: required
 spec:
   timeouts:
     assert: 180s

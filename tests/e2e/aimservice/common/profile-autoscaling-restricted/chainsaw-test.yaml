@@ -25,6 +25,7 @@ metadata:
   name: profile-autoscaling-restricted
   labels:
     hf-access: live
+    real-pods: required
 spec:
   description: Autoscaled v1alpha2 AIMService runs and scales in a namespace that enforces restricted Pod Security
   namespaceTemplate:

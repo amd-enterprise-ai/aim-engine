@@ -2,6 +2,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: credential-resolution-s3
+  labels:
+    real-pods: required
 spec:
   description: >
     Pins when the S3 downloader is allowed to fall back to anonymous (unsigned)

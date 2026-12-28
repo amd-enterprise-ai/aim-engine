@@ -8,6 +8,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: adapters-staging-failed
+  labels:
+    real-pods: required
 spec:
   description: >-
     Exhaust a simulated adapter download, then verify that the failed staging

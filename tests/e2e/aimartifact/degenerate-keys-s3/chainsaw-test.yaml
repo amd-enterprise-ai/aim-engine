@@ -2,6 +2,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: degenerate-keys-s3
+  labels:
+    real-pods: required
 spec:
   description: >
     Verifies that an object key containing a "../" segment cannot make the

@@ -20,6 +20,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: profile-cache-shared-artifact-wakes-every-adopter
+  labels:
+    real-pods: required
 spec:
   description: |
     Two caching profiles for one model dedupe onto a single ownerless AIMArtifact.

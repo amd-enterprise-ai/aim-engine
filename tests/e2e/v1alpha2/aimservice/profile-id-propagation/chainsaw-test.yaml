@@ -16,6 +16,7 @@ metadata:
   name: v1alpha2-aimservice-profile-id-propagation
   labels:
     hf-access: live
+    real-pods: required
 spec:
   timeouts:
     assert: 180s

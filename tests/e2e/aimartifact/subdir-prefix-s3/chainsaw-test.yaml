@@ -2,6 +2,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: subdir-prefix-s3
+  labels:
+    real-pods: required
 spec:
   description: >
     Verifies that an s3:// source downloads the WHOLE prefix, including nested

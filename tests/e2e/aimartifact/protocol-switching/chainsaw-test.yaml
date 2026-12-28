@@ -2,6 +2,8 @@ apiVersion: chainsaw.kyverno.io/v1alpha1
 kind: Test
 metadata:
   name: protocol-switching
+  labels:
+    real-pods: required
 spec:
   description: Test AIM_DOWNLOADER_PROTOCOL switching between protocols and status.download metadata
   timeouts:
