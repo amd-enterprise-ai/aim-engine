@@ -92,6 +92,7 @@ spec:
           - { name: UCX_NET_DEVICES, value: "mlx5_0:1" }   # cluster: rail 0's RDMA device inside the pod
         securityContext:
           runAsNonRoot: false
+          runAsUser: 0          # KServe's presets set 2000 since kserve#6705, and IPC_LOCK works only as root
           capabilities:
             add: ["IPC_LOCK"]
         resources:
@@ -156,6 +157,7 @@ spec:
             - { name: UCX_NET_DEVICES, value: "mlx5_0:1" }   # cluster
           securityContext:
             runAsNonRoot: false
+            runAsUser: 0
             capabilities:
               add: ["IPC_LOCK"]
           resources:

@@ -212,7 +212,8 @@ You need:
    NetworkAttachmentDefinition (host-device or ipvlan L2; macvlan doesn't work)
    and the RDMA device plugin's `rdma/railN` resource, which allows one pod per
    rail per node. Pods need only the rail annotation, `rdma/railN` and the
-   `IPC_LOCK` capability: no privileged mode, no host network.
+   `IPC_LOCK` capability, running as root (see "Things that bite"): no
+   privileged mode, no host network.
 2. **Envoy Gateway 1.8 and Envoy AI Gateway 1.0**, with a Gateway `ai-gateway` in
    `envoy-gateway-system` and a 50 Mi client buffer (long prompts get HTTP 413
    otherwise). `../dependencies/helmfile.yaml.gotmpl` and
@@ -317,6 +318,20 @@ The counter shows the prompt's tokens up to its last full 64-token block.
   reach each other. The store needs a NIC on every rail its engines use.
 - **Pin each rail's RDMA device** (`UCX_NET_DEVICES`, Mooncake `device_name`).
   Pods see every Mellanox device.
+- **vLLM must run as root, with `IPC_LOCK`.** Pods on these RKE2 nodes get a
+  memlock limit of 8 MiB, and only `IPC_LOCK` lets UCX and Mooncake register
+  more. A non-root process doesn't get the capability, even when the pod adds it.
+  KServe's presets run vLLM as UID 2000 since kserve#6705 (on master, not in
+  v0.22.0-rc1), and `runAsNonRoot: false` leaves that in place, hence
+  `runAsUser: 0` in these files. Without it, UCX repeats `ibv_reg_mr(...)
+  failed: Cannot allocate memory ... (current: 8192 kbytes)` and vLLM never
+  becomes ready. Raising memlock in the nodes' container runtime would allow
+  non-root; we haven't tried it.
+- **From KServe v0.21.0, KServe's own vLLM command turns NIXL on for P/D only
+  if `import nixl` works.** ROCm images ship the module as `nixl_rocm`, so P/D
+  comes up Ready with no KV transfer. With that command, set
+  `--kv-transfer-config` in `VLLM_ADDITIONAL_ARGS`. These files replace the
+  command, so they aren't affected.
 - **All engines on one store need the same `PYTHONHASHSEED`**, or their block keys
   differ and they never hit each other's KV.
 - **Set `kv_load_failure_policy: recompute`.** With vLLM's default, a failed store

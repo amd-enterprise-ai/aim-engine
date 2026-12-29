@@ -53,6 +53,7 @@ spec:
           - { name: DO_NOT_TRACK, value: "1" }
         securityContext:
           runAsNonRoot: false                   # AIM images run as root
+          runAsUser: 0                          # KServe's presets set 2000 since kserve#6705, and IPC_LOCK works only as root
         startupProbe:
           periodSeconds: 10
           timeoutSeconds: 5

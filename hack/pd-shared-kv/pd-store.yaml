@@ -1,6 +1,7 @@
-# pd.yaml plus a Mooncake Store for the prefill side. Ran as written on
-# 2026-12-15 (results in README.md, setup 3). The connector settings follow vLLM
-# v0.35.0's source and llm-d's Kimi-K3.1 guide.
+# pd.yaml plus a Mooncake Store for the prefill side. Ran on 2026-12-15 (results
+# in README.md, setup 3); runAsUser: 0 came later and changes nothing on KServe
+# v0.20.0, which already runs the AIM image as root. The connector settings
+# follow vLLM v0.35.0's source and llm-d's Kimi-K3.1 guide.
 #
 # Prefill uses vLLM's MultiConnector: NixlConnector first, MooncakeStoreConnector
 # second. Before computing a prompt, prefill looks it up in the store and loads
@@ -231,6 +232,7 @@ spec:
           - { name: UCX_NET_DEVICES, value: "mlx5_0:1" }   # cluster
         securityContext:
           runAsNonRoot: false
+          runAsUser: 0          # KServe's presets set 2000 since kserve#6705, and IPC_LOCK works only as root
           capabilities:
             add: ["IPC_LOCK"]
         resources:
@@ -299,6 +301,7 @@ spec:
             - { name: MC_ENABLE_DEST_DEVICE_AFFINITY, value: "1" }
           securityContext:
             runAsNonRoot: false
+            runAsUser: 0
             capabilities:
               add: ["IPC_LOCK"]
           volumeMounts:
