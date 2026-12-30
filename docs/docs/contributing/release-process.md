@@ -148,10 +148,10 @@ never run.
 
 The App is owned by the organization and installed only on this repository.
 It needs the repository permissions Contents and Pull requests, both read and
-write, and no webhook. Store its App ID in the repository variable
-`PR_APP_ID` and a private key in the repository secret `PR_APP_PRIVATE_KEY`.
-Until both are set, `propose` fails with an error that names them; re-run the
-job once they are.
+write, and no webhook. Store its Client ID in the repository secret
+`PR_APP_CLIENT_ID` and a private key in the repository secret
+`PR_APP_PRIVATE_KEY`. Until both are set, `propose` fails with an error that
+names them; re-run the job once they are.
 
 A patch release cut from `main` after the refresh is merged ships the
 refreshed lock with less than a cycle on `main`. While a patch release is

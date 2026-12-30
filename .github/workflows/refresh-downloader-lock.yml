@@ -118,19 +118,19 @@ jobs:
     steps:
       - name: Check the GitHub App is configured
         env:
-          APP_ID: ${{ vars.PR_APP_ID }}
+          HAS_CLIENT_ID: ${{ secrets.PR_APP_CLIENT_ID != '' }}
           HAS_PRIVATE_KEY: ${{ secrets.PR_APP_PRIVATE_KEY != '' }}
         run: |
-          if [[ -z "${APP_ID}" || "${HAS_PRIVATE_KEY}" != "true" ]]; then
-            echo "::error::Set the PR_APP_ID variable and the PR_APP_PRIVATE_KEY secret for the GitHub App that opens this pull request, then re-run this job. See \"Artifact Downloader Lock\" in docs/docs/contributing/release-process.md."
+          if [[ "${HAS_CLIENT_ID}" != "true" || "${HAS_PRIVATE_KEY}" != "true" ]]; then
+            echo "::error::Set the PR_APP_CLIENT_ID and PR_APP_PRIVATE_KEY secrets for the GitHub App that opens this pull request, then re-run this job. See \"Artifact Downloader Lock\" in docs/docs/contributing/release-process.md."
             exit 1
           fi
 
       - name: Create a token for the GitHub App
         id: app
-        uses: actions/create-github-app-token@v2
+        uses: actions/create-github-app-token@v3
         with:
-          app-id: ${{ vars.PR_APP_ID }}
+          client-id: ${{ secrets.PR_APP_CLIENT_ID }}
           private-key: ${{ secrets.PR_APP_PRIVATE_KEY }}
           permission-contents: write
           permission-pull-requests: write
