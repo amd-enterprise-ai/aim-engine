@@ -44,6 +44,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/controller"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -54,6 +55,7 @@ import (
 
 	aimv1alpha1 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha1"
 	aimv1alpha2 "github.com/amd-enterprise-ai/aim-engine/api/v1alpha2"
+	"github.com/amd-enterprise-ai/aim-engine/internal/aimadapter"
 	"github.com/amd-enterprise-ai/aim-engine/internal/constants"
 	controllerutils "github.com/amd-enterprise-ai/aim-engine/internal/controller/utils"
 	"github.com/amd-enterprise-ai/aim-engine/internal/utils"
@@ -64,6 +66,11 @@ import (
 
 const (
 	serviceName = "service"
+
+	// serviceMaxConcurrentReconciles lets other AIMServices reconcile while one
+	// waits out its served-model check, which can take about a second on every
+	// poll when the service's replicas drop packets.
+	serviceMaxConcurrentReconciles = 4
 
 	// finalizerCacheCleanup guards the AIMService against deletion until any
 	// non-Ready AIMProfileCaches it created and their non-Ready shared
@@ -240,6 +247,7 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 		APIReader:                    mgr.GetAPIReader(),
 		LLMInferenceService:          r.LLMInferenceService,
 		OpenTelemetryCollectorServed: r.OpenTelemetryCollectorServed,
+		ServedModelLister:            aimadapter.NewHTTPServedModelLister(),
 	}
 	r.profilePipeline = &controllerutils.Pipeline[
 		*aimv1alpha2.AIMService,
@@ -327,6 +335,7 @@ func (r *AIMServiceReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			&gatewayapiv1.Gateway{},
 			handler.EnqueueRequestsFromMapFunc(r.findServicesForGateway),
 		).
+		WithOptions(controller.Options{MaxConcurrentReconciles: serviceMaxConcurrentReconciles}).
 		Named(serviceName).
 		Complete(r)
 }

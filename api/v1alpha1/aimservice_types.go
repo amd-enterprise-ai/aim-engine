@@ -125,10 +125,10 @@ type AIMServiceAdapterReference struct {
 	Rank *int32 `json:"rank,omitempty"`
 }
 
-// AIMAdapterState is the disk-side lifecycle state of an adapter within a service's
-// subtree. The controller tracks staging and removal directly; the engine-reported
-// states (Loaded/LoadRejected) are reserved until the inference container exposes a
-// per-adapter load-status surface.
+// AIMAdapterState is the lifecycle state of an adapter within a service. The
+// controller tracks staging and removal directly and derives Loaded from each
+// ready replica's /v1/models response. LoadRejected remains reserved for an
+// explicit engine rejection signal.
 // +kubebuilder:validation:Enum=Pending;Downloading;Downloaded;Failed;Deleting;Loaded;LoadRejected
 type AIMAdapterState string
 
@@ -146,11 +146,12 @@ const (
 	// bytes are being reclaimed from the service subtree by the subtree-sync Job.
 	// The entry is dropped from status once the prune completes.
 	AdapterStateDeleting AIMAdapterState = "Deleting"
-	// AdapterStateLoaded means the inference engine has the adapter in memory.
-	// RESERVED: engine-reported, not yet populated by the controller.
+	// AdapterStateLoaded means every ready serving replica reported the adapter
+	// through its /v1/models endpoint.
 	AdapterStateLoaded AIMAdapterState = "Loaded"
 	// AdapterStateLoadRejected means the bytes are present but the engine declined
-	// to load the adapter. RESERVED: engine-reported, not yet populated.
+	// to load the adapter. Reserved for an explicit engine rejection signal;
+	// absence from /v1/models alone does not imply rejection.
 	AdapterStateLoadRejected AIMAdapterState = "LoadRejected"
 )
 
@@ -167,16 +168,21 @@ type AIMServiceAdapterStatus struct {
 	// +optional
 	ModelID string `json:"modelId,omitempty"`
 
-	// State is the disk-side state of the adapter for this service.
+	// State is the adapter's staged state for this service, and whether each
+	// ready serving replica lists the adapter in its /v1/models response.
 	// +optional
 	State AIMAdapterState `json:"state,omitempty"`
 
-	// LoadedReplicas reports how many serving replicas have the adapter loaded,
-	// as "loaded/total" (e.g. "3/3"). RESERVED: engine-reported, not yet populated.
+	// LoadedReplicas reports, from the last complete observation, how many
+	// ready serving replicas list the adapter, as "loaded/ready" (e.g. "3/3").
+	// The denominator counts ready replicas, not desired ones. Empty while no
+	// serving replica is ready.
 	// +optional
 	LoadedReplicas string `json:"loadedReplicas,omitempty"`
 
-	// LastObserved is when the controller last observed this adapter's state.
+	// LastObserved is when this entry's state, loadedReplicas, adapterPath,
+	// modelId or lastError last changed, not when it was last confirmed; the
+	// AdapterLoadObserved condition reports that.
 	// +optional
 	LastObserved *metav1.Time `json:"lastObserved,omitempty"`
 
@@ -872,6 +878,14 @@ const (
 	// informational only and never participates in the Ready rollup. Present
 	// only while the limit is below the floor, with status False.
 	AIMServiceConditionHostMemoryFloorMet = "HostMemoryFloorMet"
+
+	// AIMServiceConditionAdapterLoadObserved reports whether the last
+	// /v1/models observation reached every ready serving replica, which is
+	// what status.adapters[].state Loaded and loadedReplicas are derived from.
+	// It is informational only and never participates in the Ready rollup.
+	// Present only while an adapter is staged and the serving pods are
+	// observed.
+	AIMServiceConditionAdapterLoadObserved = "AdapterLoadObserved"
 )
 
 // Condition reasons for AIMService
@@ -986,6 +1000,19 @@ const (
 	// AIMServiceReasonMemoryLimitBelowFloor indicates spec.resources sets a
 	// memory limit below the resolved profile's host memory floor.
 	AIMServiceReasonMemoryLimitBelowFloor = "MemoryLimitBelowFloor"
+
+	// Adapter load observation (AdapterLoadObserved).
+	// AIMServiceReasonObservationComplete indicates every ready serving replica
+	// returned its /v1/models response.
+	AIMServiceReasonObservationComplete = "ObservationComplete"
+	// AIMServiceReasonReplicasUnreachable indicates at least one ready serving
+	// replica did not return its /v1/models response. Staged adapters keep
+	// their last reported load state for five minutes after the condition
+	// turns False with this reason, then are reported Downloaded.
+	AIMServiceReasonReplicasUnreachable = "ReplicasUnreachable"
+	// AIMServiceReasonNoReadyReplicas indicates no serving replica is ready, so
+	// staged adapters are reported Downloaded.
+	AIMServiceReasonNoReadyReplicas = "NoReadyReplicas"
 
 	// AIMServiceReasonServingAPIUnsupported indicates the requested
 	// spec.servingAPI cannot serve the service: its CRDs are not installed, or
