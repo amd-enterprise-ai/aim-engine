@@ -26,6 +26,7 @@ set -eu
 URL="$1"
 TARGET_DIR="$2"
 MODEL_PATH="${URL#hf://}"
+applied_protocol=""
 
 # ── Status patching helper ──────────────────────────────────
 patch_download_status() {
@@ -39,25 +40,25 @@ patch_download_status() {
 }
 
 # ── Apply protocol env vars ─────────────────────────────────
+# huggingface_hub 2.x has no hf_transfer downloader, so HF_TRANSFER downloads
+# over plain HTTP like HTTP. It reads HF_HUB_ENABLE_HF_TRANSFER only to print a
+# deprecation warning, so the variable is unset. applied_protocol names the
+# protocol for simulation mode.
 apply_protocol() {
     case "$1" in
         XET)
             export HF_HUB_DISABLE_XET=0
-            export HF_HUB_ENABLE_HF_TRANSFER=0
             ;;
-        HF_TRANSFER)
+        HF_TRANSFER|HTTP)
             export HF_HUB_DISABLE_XET=1
-            export HF_HUB_ENABLE_HF_TRANSFER=1
-            ;;
-        HTTP)
-            export HF_HUB_DISABLE_XET=1
-            export HF_HUB_ENABLE_HF_TRANSFER=0
             ;;
         *)
             echo "WARNING: Unknown protocol '$1'" >&2
             return 1
             ;;
     esac
+    unset HF_HUB_ENABLE_HF_TRANSFER
+    applied_protocol="$1"
 }
 
 # ── Clean incomplete files (between protocol switches) ──────
@@ -73,20 +74,22 @@ clean_incomplete() {
 }
 
 # ── Clean stale lock files (before every attempt) ───────────
-# A SIGKILL'd download (stall-guard, OOM, lost node) can leave a huggingface_hub
-# lock file behind. On filesystems without flock support these are SoftFileLocks
-# where the file itself is the lock, so a stale one blocks every later attempt
-# forever; on flock filesystems the file is inert and deleting it is a no-op.
+# A SIGKILL'd download (stall-guard, OOM, lost node) can leave huggingface_hub
+# lock files behind. On filesystems without flock support huggingface_hub falls
+# back to a SoftFileLock, where the file's existence is the lock: <file>.lock.soft
+# since 2.5, <file>.lock before. A stale one blocks every later attempt, and
+# filelock only breaks it when it was written in the same container. On flock
+# filesystems the files are inert and deleting them is harmless.
 # Sweep broadly since lock placement varies across HF versions. Safe only
 # because the download Job is the sole writer of its cache volume.
 clean_locks() {
     _total=0
-    for _root in "$TARGET_DIR" "${HF_HOME:-}" "${HF_HUB_CACHE:-}" "${HF_XET_CACHE:-}" "/tmp"; do
+    for _root in "$TARGET_DIR" "${HF_HOME:-}" "${HF_HUB_CACHE:-}" "${HF_XET_CACHE:-}" "${TMPDIR:-/tmp}"; do
         [ -n "$_root" ] || continue
         [ -d "$_root" ] || continue
-        _n=$(find "$_root" -type f -iname '*.lock' 2>/dev/null | wc -l)
+        _n=$(find "$_root" -type f \( -iname '*.lock' -o -iname '*.lock.soft' \) 2>/dev/null | wc -l)
         if [ "$_n" -gt 0 ]; then
-            find "$_root" -type f -iname '*.lock' -delete 2>/dev/null || true
+            find "$_root" -type f \( -iname '*.lock' -o -iname '*.lock.soft' \) -delete 2>/dev/null || true
             _total=$((_total + _n))
         fi
     done
@@ -112,7 +115,7 @@ build_filter_args() {
 
 # ── Download + verify ───────────────────────────────────────
 do_hf_download() {
-    echo "Environment: HF_HUB_DISABLE_XET=${HF_HUB_DISABLE_XET:-unset} HF_HUB_ENABLE_HF_TRANSFER=${HF_HUB_ENABLE_HF_TRANSFER:-unset}"
+    echo "Environment: HF_HUB_DISABLE_XET=${HF_HUB_DISABLE_XET:-unset}"
     echo "Download filter: include=[${AIM_HF_INCLUDE:-}] exclude=[${AIM_HF_EXCLUDE:-}]"
     FILTER_ARGS=$(build_filter_args)
 
@@ -122,13 +125,15 @@ do_hf_download() {
     # bypass the code path the original bug lived in, making the test
     # unable to catch a regression of that bug.
     if [ -n "${AIM_DEBUG_SIMULATE_HF_DOWNLOAD:-}" ]; then
-        _current_proto="${HF_HUB_DISABLE_XET:-0}:${HF_HUB_ENABLE_HF_TRANSFER:-0}"
-        case "$_current_proto" in
-            0:0) _proto_name="XET" ;;
-            1:1) _proto_name="HF_TRANSFER" ;;
-            1:0) _proto_name="HTTP" ;;
-            *)   _proto_name="UNKNOWN" ;;
-        esac
+        _proto_name="${applied_protocol:-}"
+        if [ -z "$_proto_name" ]; then
+            # The single-attempt mode applies no protocol.
+            case "${HF_HUB_DISABLE_XET:-0}" in
+                0) _proto_name="XET" ;;
+                1) _proto_name="HTTP" ;;
+                *) _proto_name="UNKNOWN" ;;
+            esac
+        fi
         hf() {
             _fail_protos="${AIM_DEBUG_SIMULATE_HF_FAIL_PROTOCOLS:-}"
             _hang_protos="${AIM_DEBUG_SIMULATE_HF_HANG_PROTOCOLS:-}"

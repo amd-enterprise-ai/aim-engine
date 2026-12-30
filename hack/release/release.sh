@@ -57,6 +57,17 @@ fi
 
 bash "$(dirname "$0")/check-version.sh" "$VERSION"
 
+# compile-release builds nothing for a release or candidate whose downloader
+# lock fails this check, and a pushed tag can't be retried, so check first.
+DOWNLOADER_LOCK="images/artifact-downloader/requirements.txt"
+echo "Checking ${DOWNLOADER_LOCK}..."
+if ! make downloader-lock-check; then
+    echo "ERROR: ${DOWNLOADER_LOCK} failed make downloader-lock-check (see above), so compile-release wouldn't build ${VERSION}."
+    echo "Fix it on main through a pull request, then tag a new release candidate: the final release must ship what the candidates were tested with."
+    echo "If PyPI couldn't be reached, just rerun."
+    exit 1
+fi
+
 IS_RELEASE=false
 if [[ "$VERSION" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
     IS_RELEASE=true

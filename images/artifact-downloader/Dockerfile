@@ -1,26 +1,39 @@
 # syntax=docker/dockerfile:1
 # cloudpathlib 0.20.0 uses pathlib internals removed in 3.14, so pin 3.12.
+# The Makefile's lock targets resolve requirements.txt for the version here.
 FROM python:3.12-slim
+
+# Keeps apt-get from prompting. An ARG applies only while building; an ENV
+# would stay set in the image.
+ARG DEBIAN_FRONTEND=noninteractive
 
 # Optional build secret id=pip_ca: a CA bundle used only to let pip validate TLS
 # behind an intercepting proxy. Never copied into the image; absent on clean
 # networks, where pip's default bundle is used.
+# requirements.txt is generated from requirements.in by `make downloader-lock`
+# and pins every package with hashes, so rebuilding the same commit installs
+# the same Python packages. Wheels only: building an sdist would install build
+# dependencies that are not hash-checked.
 RUN --mount=type=secret,id=pip_ca \
-    apt-get update && apt-get install -y --no-install-recommends \
+    --mount=type=bind,source=requirements.txt,target=/tmp/requirements.txt \
+    apt-get update && apt-get upgrade -y \
+    && apt-get install -y --no-install-recommends \
     kubectl \
     procps \
     && rm -rf /var/lib/apt/lists/* \
     && if [ -f /run/secrets/pip_ca ]; then export PIP_CERT=/run/secrets/pip_ca; fi \
-    # hf CLI imports click directly but typer no longer pulls it in.
-    && pip install --no-cache-dir -U huggingface_hub==1.11.0 hf_transfer hf_xet click \
-    # Pin boto3/botocore (not just transitively) for reproducible signing.
-    && pip install --no-cache-dir \
-        "cloudpathlib[s3]==0.20.0" \
-        "boto3==1.35.99" \
-        "botocore==1.35.99" \
-        "tenacity==9.0.0"
+    && pip install --no-cache-dir --require-hashes --only-binary=:all: -r /tmp/requirements.txt \
+    # Nothing runs pip at runtime, so the image doesn't ship it.
+    && pip uninstall -y pip
 
 ENV PYTHONUNBUFFERED=1
+# The hf CLI otherwise checks PyPI for newer releases on every run.
+ENV HF_HUB_DISABLE_UPDATE_CHECK=1
+# Also turns off hf_xet's download-summary reports to the Xet servers.
+ENV HF_HUB_DISABLE_TELEMETRY=1
+# The hf CLI colours error lines even when not writing to a terminal; the
+# operator copies those lines into AIMArtifact condition messages.
+ENV NO_COLOR=1
 # Make the s3_downloader package importable via `python -m s3_downloader`.
 ENV PYTHONPATH=/opt
 

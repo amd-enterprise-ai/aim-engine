@@ -392,6 +392,8 @@ func TestCategorizeErrorFromLogs(t *testing.T) {
 		name     string
 		logs     string
 		expected errorCategory
+		// Matched line returned for the condition message; checked when set.
+		line string
 	}{
 		{
 			name: "HF gated repo without token -> auth",
@@ -399,6 +401,19 @@ func TestCategorizeErrorFromLogs(t *testing.T) {
 			// approved token. Regression guard for failure-auth-hf.
 			logs:     "Fetching 10 files: 0%\nError: Access denied. This repository requires approval.\n",
 			expected: errorCategoryAuth,
+		},
+		{
+			name: "HF gated repo without token (huggingface_hub 2.x) -> auth",
+			logs: "Fetching 13 files: 0%\nError: Access denied. " +
+				"Model 'meta-llama/Llama-3.2-1B-Instruct' requires approval.\n",
+			expected: errorCategoryAuth,
+			line:     "Error: Access denied. Model 'meta-llama/Llama-3.2-1B-Instruct' requires approval.",
+		},
+		{
+			name:     "HF nonexistent repo (huggingface_hub 2.x) -> resource not found",
+			logs:     "Error: Model 'does-not-exist/nope' not found.\n",
+			expected: errorCategoryResourceNotFound,
+			line:     "Error: Model 'does-not-exist/nope' not found.",
 		},
 		{
 			name:     "HF restricted model -> auth",
@@ -461,9 +476,68 @@ func TestCategorizeErrorFromLogs(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got, _ := categorizeErrorFromLogs(tt.logs)
+			got, line := categorizeErrorFromLogs(tt.logs)
 			if got != tt.expected {
 				t.Errorf("categorizeErrorFromLogs() category = %v, want %v", got, tt.expected)
+			}
+			if tt.line != "" && line != tt.line {
+				t.Errorf("categorizeErrorFromLogs() line = %q, want %q", line, tt.line)
+			}
+		})
+	}
+}
+
+func TestCategorizePodLogs(t *testing.T) {
+	tests := []struct {
+		name     string
+		logs     string
+		expected errorCategory
+		snippet  string
+	}{
+		{
+			// The hf CLI in huggingface_hub 2.x colours its error lines.
+			name: "coloured matching line -> stripped line",
+			logs: "Fetching 13 files: 0%\n\x1b[1m\x1b[31mError: Access denied. " +
+				"Model 'meta-llama/Llama-3.2-1B-Instruct' requires approval.\x1b[0m\n",
+			expected: errorCategoryAuth,
+			snippet:  "Error: Access denied. Model 'meta-llama/Llama-3.2-1B-Instruct' requires approval.",
+		},
+		{
+			name:     "coloured resource-not-found line -> stripped line",
+			logs:     "\x1b[1m\x1b[31mError: Model 'does-not-exist/nope' not found.\x1b[0m\n",
+			expected: errorCategoryResourceNotFound,
+			snippet:  "Error: Model 'does-not-exist/nope' not found.",
+		},
+		{
+			name: "no match -> last three lines, stripped",
+			logs: "Fetching 13 files: 0%\nAttempt 1/2 with XET\n" +
+				"\x1b[1m\x1b[31mError: Connection reset by peer.\x1b[0m\n" +
+				"\x1b[33mWarning: retrying\x1b[0m\nGiving up\n",
+			expected: errorCategoryUnknown,
+			snippet:  "Error: Connection reset by peer.\nWarning: retrying\nGiving up",
+		},
+		{
+			name:     "no match, fewer than three lines -> all lines",
+			logs:     "\x1b[1mStarting download\x1b[0m\nKilled\n",
+			expected: errorCategoryUnknown,
+			snippet:  "Starting download\nKilled",
+		},
+		{
+			name:     "empty logs -> no snippet",
+			logs:     "",
+			expected: errorCategoryUnknown,
+			snippet:  "",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, snippet := categorizePodLogs(tt.logs)
+			if got != tt.expected {
+				t.Errorf("categorizePodLogs() category = %v, want %v", got, tt.expected)
+			}
+			if snippet != tt.snippet {
+				t.Errorf("categorizePodLogs() snippet = %q, want %q", snippet, tt.snippet)
 			}
 		})
 	}

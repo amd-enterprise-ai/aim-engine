@@ -252,7 +252,7 @@ spec:
 | Protocol | Description |
 |---|---|
 | `XET` | HuggingFace content-addressable chunk protocol. Default in `huggingface_hub >= 0.32`. Efficient for large files with deduplication. |
-| `HF_TRANSFER` | Rust-based parallel HTTP downloader (deprecated upstream in favour of XET). |
+| `HF_TRANSFER` | Accepted for compatibility. `huggingface_hub` 1.0 dropped the Rust-based `hf_transfer` downloader in favour of XET, so this downloads over plain HTTP. |
 | `HTTP` | Plain HTTP range requests. Most compatible, no extra dependencies. |
 
 ### Configuration
@@ -319,7 +319,7 @@ kubectl get aimart my-model -o yaml
 ### How protocol switching works
 
 1. The downloader iterates through the protocol sequence left to right.
-2. For each protocol, the appropriate HuggingFace environment variables are set (`HF_HUB_DISABLE_XET`, `HF_HUB_ENABLE_HF_TRANSFER`).
+2. For each protocol, the downloader sets `HF_HUB_DISABLE_XET`: `0` for `XET`, `1` for `HF_TRANSFER` and `HTTP`. It removes `HF_HUB_ENABLE_HF_TRANSFER`, which `huggingface_hub` 2.x no longer uses.
 3. If a protocol fails, any `.incomplete` files are cleaned before switching to the next protocol.
 4. Already-completed files are skipped regardless of protocol (metadata-based).
 5. If all protocols are exhausted, the Job fails and Kubernetes retries via `backoffLimit`.
