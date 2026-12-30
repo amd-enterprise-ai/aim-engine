@@ -339,18 +339,18 @@ Re-running a failed workflow does not re-run `all-checks`. Re-run the **All chec
 
 ## Vulnerability scans
 
-Two scanners report known vulnerabilities. Both report critical findings only, and neither fails on a finding yet: a scan fails only when it can't run.
+Two scanners report known vulnerabilities. Both report critical findings only. In the `Vulnerability scan` workflow a critical finding fails the job, as does a scan that can't run. The `make` targets and the pre-commit hook only report, unless `SCAN_FAIL_ON_CRITICAL=1` is set.
 
 | Scanner | What it scans | Where it runs |
 |---|---|---|
 | [OSV-Scanner](https://google.github.io/osv-scanner/) | The tracked `go.mod` and `requirements*.txt` files. For Go, call analysis leaves out advisories in functions the code never calls. | `make scan-deps`; the `Vulnerability scan` workflow; a pre-commit hook when one of those files changes, which skips the call analysis and so lists every critical advisory in a dependency. |
 | [Trivy](https://trivy.dev/) | A built image: the operating-system packages and the Go binary or Python packages inside it. | `make scan-image SCAN_IMG=<image>`; the `Vulnerability scan` workflow, for the operator and artifact-downloader images. |
 
-The workflow (`.github/workflows/scan.yml`) runs on pull requests that change a dependency file or an image, and once a day on `main`, because new advisories appear without a change in the repository. Findings are in the run's summary and, for dependencies, as warnings on the pull request.
+The workflow (`.github/workflows/scan.yml`) runs on pull requests that change a dependency file or an image, and once a day on `main`, because new advisories appear without a change in the repository. Findings are in the run's summary and, for dependencies, as errors on the pull request. The scheduled run fails when a new advisory affects `main`, and so does the next pull request that triggers the workflow, until the dependency is updated.
 
-"Critical" is a CVSS score of 9.0 or higher for OSV-Scanner and the `CRITICAL` severity for Trivy. The two take the score from different sources, so they can disagree about the same advisory.
+"Critical" is a CVSS score of 9.0 or higher for OSV-Scanner and the `CRITICAL` severity for Trivy. The two take the score from different sources, so they can disagree about the same advisory. Some advisories have no CVSS score, for example some that are only in the Go vulnerability database. `make scan-deps` prints their IDs but never fails on them, so check those by hand.
 
-To make a finding fail the target, for example to try it locally:
+To make a finding fail the target locally, as the workflow does:
 
 ```bash
 make scan-deps SCAN_FAIL_ON_CRITICAL=1
